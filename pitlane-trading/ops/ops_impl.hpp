@@ -70,6 +70,7 @@
 #include "ops/ops_attention.hpp"
 #include "ops/proc_stats.hpp"
 #include "study/cross_section.hpp"
+#include "study/option_analytics.hpp"
 #include "pitlane/ops/seats.hpp"
 #include "pitlane/ops/series.hpp"
 #include "pitlane/ops/status.hpp"
@@ -7388,6 +7389,12 @@ private:
             if (!allow(sess, pitlane::kPermMarket, resp)) return true;
             return tape_describe(req, resp);
         }
+        if (std::strcmp(req.path, "/api/research/option") == 0) {
+            if (std::strcmp(req.method, "POST") != 0) return method_denied(resp);
+            if (!allow(sess, pitlane::kPermOpsView, resp)) return true;
+            post_research_option(req, resp);
+            return true;
+        }
         if (std::strcmp(req.path, "/api/research/cross") == 0) {
             if (std::strcmp(req.method, "POST") != 0) return method_denied(resp);
             if (!allow(sess, pitlane::kPermOpsView, resp)) return true;
@@ -8270,6 +8277,83 @@ private:
         return pitlane::dq_load_ticks_csv(path, dq_rows_, 4096);
     }
 
+    bool post_research_option(const pitlane::HttpReq& req, pitlane::HttpResp& resp) noexcept {
+        char type[16]{};
+        if (!trading_ops::key_str(req.body, req.body_len, "type", type, sizeof type) || !type[0])
+            return bad(resp, "type");
+        bool call = false;
+        if (std::strcmp(type, "C") == 0 || std::strcmp(type, "c") == 0 || std::strcmp(type, "call") == 0 ||
+            std::strcmp(type, "CALL") == 0)
+            call = true;
+        else if (std::strcmp(type, "P") == 0 || std::strcmp(type, "p") == 0 || std::strcmp(type, "put") == 0 ||
+                 std::strcmp(type, "PUT") == 0)
+            call = false;
+        else
+            return bad(resp, "type");
+        int64_t spot4 = 0, strike4 = 0, days = 0, rate_ppm = 0, carry_ppm = 0, vol_ppm = 0, price4 = 0;
+        int64_t call_price4 = 0, put_price4 = 0;
+        if (!trading_ops::key_i64(req.body, req.body_len, "spot_x10000", spot4) || spot4 <= 0)
+            return bad(resp, "spot_x10000");
+        if (!trading_ops::key_i64(req.body, req.body_len, "strike_x10000", strike4) || strike4 <= 0)
+            return bad(resp, "strike_x10000");
+        if (!trading_ops::key_i64(req.body, req.body_len, "ttm_days", days) || days <= 0 || days > 36500)
+            return bad(resp, "ttm_days");
+        (void)trading_ops::key_i64(req.body, req.body_len, "rate_ppm", rate_ppm);
+        (void)trading_ops::key_i64(req.body, req.body_len, "carry_ppm", carry_ppm);
+        (void)trading_ops::key_i64(req.body, req.body_len, "vol_ppm", vol_ppm);
+        (void)trading_ops::key_i64(req.body, req.body_len, "price_x10000", price4);
+        (void)trading_ops::key_i64(req.body, req.body_len, "call_x10000", call_price4);
+        (void)trading_ops::key_i64(req.body, req.body_len, "put_x10000", put_price4);
+        if (rate_ppm < -500000 || rate_ppm > 500000 || carry_ppm < -500000 || carry_ppm > 500000 ||
+            vol_ppm < 0 || vol_ppm > 5000000 || price4 < 0 || call_price4 < 0 || put_price4 < 0)
+            return bad(resp, "option params");
+        if (vol_ppm <= 0 && price4 <= 0) return bad(resp, "vol_ppm or price_x10000");
+        trading_study::OptionInputs in{};
+        in.call = call;
+        in.spot = static_cast<long double>(spot4) / 10000.0L;
+        in.strike = static_cast<long double>(strike4) / 10000.0L;
+        in.ttm_years = static_cast<long double>(days) / 365.0L;
+        in.rate = static_cast<long double>(rate_ppm) / 1000000.0L;
+        in.carry = static_cast<long double>(carry_ppm) / 1000000.0L;
+        trading_study::OptionOutputs out{};
+        bool ok = false;
+        const bool use_iv = price4 > 0;
+        if (use_iv) {
+            ok = trading_study::option_implied(in, static_cast<long double>(price4) / 10000.0L, out);
+        } else {
+            in.vol = static_cast<long double>(vol_ppm) / 1000000.0L;
+            ok = trading_study::option_eval(in, out);
+        }
+        if (!ok) {
+            return fail(resp, out.note[0] ? out.note : "option calculation failed");
+        }
+        long double par_fwd = out.synthetic_fwd;
+        long double par_carry = in.carry;
+        bool par_ok = false;
+        if (call_price4 > 0 && put_price4 > 0) {
+            char pnote[64]{};
+            par_ok = trading_study::option_parity_forward(static_cast<long double>(call_price4) / 10000.0L,
+                                                         static_cast<long double>(put_price4) / 10000.0L, in.strike,
+                                                         in.rate, in.ttm_years, in.spot, par_fwd, par_carry, pnote,
+                                                         sizeof pnote);
+        }
+        Out o{json_, kJsonCap, 0};
+        o.add("{\"code\":0,\"type\":\"%s\",\"mode\":\"%s\",\"price\":%.8f,\"intrinsic\":%.8f,"
+              "\"time_value\":%.8f,\"iv_pct\":%.6f,\"delta\":%.8f,\"gamma\":%.10f,\"vega\":%.8f,"
+              "\"theta\":%.8f,\"rho\":%.8f,\"synthetic_fwd\":%.8f,\"implied_carry_pct\":%.6f,"
+              "\"parity\":%u,\"note\":",
+              call ? "C" : "P", use_iv ? "iv" : "price", static_cast<double>(out.price),
+              static_cast<double>(out.intrinsic), static_cast<double>(out.time_value),
+              static_cast<double>(out.iv * 100.0L), static_cast<double>(out.delta), static_cast<double>(out.gamma),
+              static_cast<double>(out.vega / 100.0L), static_cast<double>(out.theta / 365.0L),
+              static_cast<double>(out.rho / 100.0L), static_cast<double>(par_fwd),
+              static_cast<double>(par_carry * 100.0L), par_ok ? 1u : 0u);
+        json_str(o, par_ok ? "put-call parity forward" : (use_iv ? "implied vol solved" : "bsm price/greeks"));
+        o.add("}");
+        resp.json(200, json_, static_cast<uint32_t>(o.n));
+        return true;
+    }
+
     void render_data_dictionary() noexcept {
         struct F { const char* name; const char* type; const char* unit; const char* desc; };
         struct D { const char* dataset; const F* fields; int n; };
@@ -8309,13 +8393,37 @@ private:
         };
         static const F ref_f[] = {
             {"start_us", "int64", "us", "window start inclusive"}, {"end_us", "int64", "us", "window end exclusive"},
-            {"name", "uint32", "id", "instrument code (0 = wildcard)"}, {"flags", "uint8", "mask", "1 suspended, 2 limit up, 4 limit down"},
+            {"name", "uint32", "id", "instrument code (0 = wildcard)"}, {"flags", "uint8", "mask", "1 suspended, 2 limit up, 4 limit down, 8 no buy, 16 no sell"},
             {"industry", "int16", "id", "industry bucket (-1 unknown)"}, {"size_bucket", "int16", "id", "size bucket (-1 unknown)"},
         };
         static const F option_f[] = {
             {"strike", "int64", "price_1e4", "option strike"}, {"expiry", "int32", "yyyymmdd", "expiry date"},
             {"option_type", "uint8", "enum", "call/put"}, {"multiplier", "int64", "multiplier", "contract multiplier"},
             {"underlying", "uint32", "id", "underlying instrument id"}, {"open_interest", "int64", "contracts", "open interest"},
+        };
+        static const F opt_greeks_f[] = {
+            {"datetime", "timestamp", "local_time", "quote timestamp"}, {"symbol", "string", "id", "option contract code"},
+            {"IV", "float", "annualized", "implied volatility"}, {"Delta", "float", "ratio", "spot delta"},
+            {"Gamma", "float", "1/price", "gamma"}, {"Vega", "float", "per_vol", "vega (per 1.0 vol)"},
+            {"Theta", "float", "per_year", "theta"}, {"Rho", "float", "per_rate", "rho"},
+            {"Vanna", "float", "second", "dDelta/dVol"}, {"Vomma", "float", "second", "dVega/dVol"},
+            {"Veta", "float", "second", "dVega/dTime"}, {"Charm", "float", "second", "dDelta/dTime"},
+            {"Vera", "float", "second", "dRho/dVol"}, {"Speed", "float", "third", "dGamma/dSpot"},
+            {"Color", "float", "third", "dGamma/dTime"}, {"Ultima", "float", "third", "d(Vomma)/dVol"},
+            {"Zomma", "float", "third", "dGamma/dVol"},
+        };
+        static const F synfut_f[] = {
+            {"datetime", "timestamp", "local_time", "quote timestamp"}, {"maturity", "int32", "yyyymmdd", "option expiry"},
+            {"annual_ttm", "float", "years", "annualized time to maturity"}, {"future_prc", "float", "price", "synthetic futures price"},
+            {"q", "float", "annualized", "implied carry / dividend yield"},
+        };
+        static const F atmiv_f[] = {
+            {"datetime", "timestamp", "local_time", "quote timestamp"}, {"iv", "float", "annualized", "at-the-money implied volatility"},
+        };
+        static const F margin_f[] = {
+            {"symbol", "string", "id", "instrument code"}, {"TRADE_DT", "int32", "yyyymmdd", "trading date"},
+            {"can_buy", "uint8", "flag", "buy eligibility"}, {"margin_rate", "float", "ratio", "margin rate"},
+            {"can_hold", "uint8", "flag", "holding eligibility"}, {"conver_rate", "float", "ratio", "conversion / pledge rate"},
         };
         static const D dict[] = {
             {"quote", quote_f, static_cast<int>(sizeof quote_f / sizeof quote_f[0])},
@@ -8325,6 +8433,10 @@ private:
             {"daybar", daybar_f, static_cast<int>(sizeof daybar_f / sizeof daybar_f[0])},
             {"reference", ref_f, static_cast<int>(sizeof ref_f / sizeof ref_f[0])},
             {"option", option_f, static_cast<int>(sizeof option_f / sizeof option_f[0])},
+            {"option_greeks", opt_greeks_f, static_cast<int>(sizeof opt_greeks_f / sizeof opt_greeks_f[0])},
+            {"synthetic_future", synfut_f, static_cast<int>(sizeof synfut_f / sizeof synfut_f[0])},
+            {"atm_iv", atmiv_f, static_cast<int>(sizeof atmiv_f / sizeof atmiv_f[0])},
+            {"margin", margin_f, static_cast<int>(sizeof margin_f / sizeof margin_f[0])},
         };
         Out o{json_, kJsonCap, 0};
         o.add("{\"code\":0,\"price_scale\":10000,\"qty_unit\":\"venue_lot_or_share\",\"count\":%d,\"datasets\":[",

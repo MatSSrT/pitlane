@@ -506,6 +506,20 @@ int main(int argc, char** argv) {
     if (opt.data_preview)
         return trading_app::run_data_preview(opt.data_preview, opt.data_preview_limit, opt.data_preview_offset,
                                              opt.data_preview_fields);
+    if (opt.option_calc) {
+        trading_app::OptionCliOpts oo{};
+        oo.type = opt.opt_type;
+        oo.spot = opt.opt_spot;
+        oo.strike = opt.opt_strike;
+        oo.days = opt.opt_days;
+        oo.rate_pct = opt.opt_rate_pct;
+        oo.carry_pct = opt.opt_carry_pct;
+        oo.vol_pct = opt.opt_vol_pct;
+        oo.price = opt.opt_price;
+        oo.call_px = opt.opt_call_px;
+        oo.put_px = opt.opt_put_px;
+        return trading_app::run_option_calc(oo);
+    }
     if (opt.cross_panel) {
         trading_app::CrossCliOpts cross{};
         cross.groups = opt.cross_groups;

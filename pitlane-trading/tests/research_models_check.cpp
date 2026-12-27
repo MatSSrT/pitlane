@@ -168,6 +168,12 @@ void test_reference_and_portfolio() {
     check(ref_blocked(ref, 3, 1, 150, true) && !ref_blocked(ref, 3, 1, 150, false), "limit up blocks buy only");
     check(!ref_blocked(ref, 3, 1, 250, true) && ref_blocked(ref, 3, 1, 250, false), "limit down blocks sell only");
     check(!ref_blocked(ref, 3, 2, 50, true), "other name not blocked");
+    RefWindow elig[2]{};
+    elig[0] = {0, 100, 1, kRefNoBuy, -1, -1};
+    elig[1] = {0, 100, 1, kRefNoSell, -1, -1};
+    check(ref_blocked(elig, 1, 1, 50, true) && !ref_blocked(elig, 1, 1, 50, false), "eligibility no-buy blocks buy");
+    check(!ref_blocked(elig + 1, 1, 1, 50, true) && ref_blocked(elig + 1, 1, 1, 50, false),
+          "eligibility no-sell blocks sell");
 
     const char* ref_path = "/tmp/pitlane_ref_check.csv";
     std::FILE* rf = std::fopen(ref_path, "w");

@@ -18,6 +18,8 @@ enum RefFlags : uint8_t {
     kRefSuspended = 1,
     kRefLimitUp = 2,
     kRefLimitDown = 4,
+    kRefNoBuy = 8,   // eligibility / margin rule forbids opening buys
+    kRefNoSell = 16, // eligibility / hold rule forbids sells
 };
 
 struct RefWindow {
@@ -36,8 +38,8 @@ inline bool ref_blocked(const RefWindow* ref, int ref_n, uint32_t name, int64_t 
         if (r.name != 0 && name != 0 && r.name != name) continue;
         if (ts_us < r.start_us || ts_us >= r.end_us) continue;
         if (r.flags & kRefSuspended) return true;
-        if (buy && (r.flags & kRefLimitUp)) return true;
-        if (!buy && (r.flags & kRefLimitDown)) return true;
+        if (buy && (r.flags & (kRefLimitUp | kRefNoBuy))) return true;
+        if (!buy && (r.flags & (kRefLimitDown | kRefNoSell))) return true;
     }
     return false;
 }

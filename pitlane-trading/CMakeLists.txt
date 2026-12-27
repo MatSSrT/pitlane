@@ -383,6 +383,16 @@ if(PITLANE_TRADING_BUILD_TESTS AND BUILD_TESTING)
     add_test(NAME trading_ops_models COMMAND pitlane_trading_test_ops_models)
     set_tests_properties(trading_ops_models PROPERTIES RUN_SERIAL TRUE)
 
+    add_executable(pitlane_trading_test_option_models tests/option_models_check.cpp)
+    target_link_libraries(pitlane_trading_test_option_models PRIVATE pitlane_trading_core)
+    target_include_directories(pitlane_trading_test_option_models PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    set_target_properties(pitlane_trading_test_option_models PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+    target_compile_options(pitlane_trading_test_option_models PRIVATE ${PITLANE_TRADING_FLAGS})
+    pitlane_trading_pgo(pitlane_trading_test_option_models)
+    add_test(NAME trading_option_models COMMAND pitlane_trading_test_option_models)
+    set_tests_properties(trading_option_models PROPERTIES RUN_SERIAL TRUE)
+
     # XTP Pro stock adapter checks: conf, ticker/exchange/shareholder-card and
     # price-type mapping, and ten-level snapshot decode. Header-only, no session.
     add_executable(pitlane_trading_test_xtp tests/xtp_check.cpp)
@@ -623,6 +633,9 @@ if(PITLANE_TRADING_BUILD_TESTS AND BUILD_TESTING AND TARGET pitlane_trading)
         COMMAND pitlane_trading --config-diff ${CMAKE_CURRENT_SOURCE_DIR}/run/data/cross_panel.csv
                 ${CMAKE_CURRENT_SOURCE_DIR}/run/data/ref_ci.csv)
     add_test(NAME trading_proc_stats COMMAND pitlane_trading --proc-stats self)
+    add_test(NAME trading_option_calc
+        COMMAND pitlane_trading --option-calc --opt-type C --opt-spot 100 --opt-strike 100 --opt-days 365
+                --opt-rate-pct 5 --opt-carry-pct 2 --opt-vol-pct 20)
     # A live conf without --full/--serve must be refused before any adapter work.
     add_test(NAME trading_live_guard
         COMMAND pitlane_trading ${CMAKE_CURRENT_SOURCE_DIR}/conf/live.conf.example)
@@ -632,7 +645,7 @@ if(PITLANE_TRADING_BUILD_TESTS AND BUILD_TESTING AND TARGET pitlane_trading)
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
         RUN_SERIAL TRUE)
     set_tests_properties(trading_data_catalog trading_data_preview trading_data_dictionary trading_cross_section_cli
-                         trading_config_diff trading_proc_stats
+                         trading_config_diff trading_proc_stats trading_option_calc
                          PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} RUN_SERIAL TRUE)
     set_tests_properties(trading_record PROPERTIES FIXTURES_SETUP tape_ci)
     set_tests_properties(trading_research PROPERTIES FIXTURES_REQUIRED tape_ci FIXTURES_SETUP study_ci)

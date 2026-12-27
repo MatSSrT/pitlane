@@ -105,5 +105,18 @@ struct CrossCliOpts {
 int run_cross_section_cli(const char* panel, const CrossCliOpts& opts);
 int run_config_diff(const char* old_path, const char* new_path);
 int run_proc_stats(const char* pid_arg);
+struct OptionCliOpts {
+    char type{'C'};
+    double spot{0};
+    double strike{0};
+    double days{0};
+    double rate_pct{0};
+    double carry_pct{0};
+    double vol_pct{0};
+    double price{0};
+    double call_px{0};
+    double put_px{0};
+};
+int run_option_calc(const OptionCliOpts& opts);
 
 }  // namespace trading_app

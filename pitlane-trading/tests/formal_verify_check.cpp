@@ -11,6 +11,7 @@
 #include "pitlane/study/factor.hpp"
 #include "study/backtest_report.hpp"
 #include "ops/config_history.hpp"
+#include "study/option_analytics.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -1110,6 +1111,58 @@ void check_config_diff_model() {
     std::printf("[formal] config diff cases=%d\n", cases);
 }
 
+// ---------------------------------------------------------------------------
+// 9. Option analytics model: randomized put-call parity, no-arbitrage bounds,
+//    implied-vol round trip and synthetic forward parity.
+// ---------------------------------------------------------------------------
+void check_option_model() {
+    uint64_t seed = 0x0a71f00d5eedull;
+    int cases = 0;
+    for (int iter = 0; iter < 500; ++iter) {
+        const long double u = static_cast<long double>(xorshift(seed) % 1000000) / 1000000.0L;
+        const long double u2 = static_cast<long double>(xorshift(seed) % 1000000) / 1000000.0L;
+        const long double u3 = static_cast<long double>(xorshift(seed) % 1000000) / 1000000.0L;
+        trading_study::OptionInputs c{};
+        c.call = true;
+        c.spot = 50.0L + u * 150.0L;
+        c.strike = 50.0L + u2 * 150.0L;
+        c.ttm_years = 0.05L + u3 * 1.95L;
+        c.rate = -0.02L + u * 0.10L;
+        c.carry = u2 * 0.06L;
+        c.vol = 0.05L + u3 * 1.45L;
+        trading_study::OptionInputs p = c;
+        p.call = false;
+        trading_study::OptionOutputs co{}, po{};
+        expect(trading_study::option_eval(c, co) && co.ok, "option call eval");
+        expect(trading_study::option_eval(p, po) && po.ok, "option put eval");
+        const long double parity = c.spot * std::exp(-c.carry * c.ttm_years) -
+                                   c.strike * std::exp(-c.rate * c.ttm_years);
+        expect(std::fabs((co.price - po.price) - parity) < 1e-7L, "option put-call parity");
+        expect(co.price >= co.intrinsic - 1e-9L && po.price >= po.intrinsic - 1e-9L, "option intrinsic bounds");
+        expect(co.delta >= 0 && co.delta <= 1 && po.delta >= -1 && po.delta <= 0, "option delta bounds");
+        expect(co.gamma >= 0 && co.vega >= 0, "option gamma/vega non-negative");
+        trading_study::OptionOutputs io{};
+        expect(trading_study::option_implied(c, co.price, io) && io.ok, "option implied solve");
+        // Deep ITM options whose time value is below long-double resolution
+        // carry no recoverable volatility information; only check round trip
+        // when the time value is numerically meaningful.
+        if (co.time_value > 1e-9L * c.spot) {
+            expect(std::fabs(io.iv - c.vol) < 5e-4L, "option implied round trip");
+        } else {
+            expect(io.iv > 0 && io.iv <= 5.0L, "option implied low-bound");
+        }
+        long double fwd = 0, carry = 0;
+        char note[32]{};
+        expect(trading_study::option_parity_forward(co.price, po.price, c.strike, c.rate, c.ttm_years, c.spot, fwd,
+                                                     carry, note, sizeof note),
+               "option parity forward");
+        expect(std::fabs(fwd - co.synthetic_fwd) < 1e-6L, "option parity forward model match");
+        expect(std::fabs(carry - c.carry) < 1e-6L, "option implied carry match");
+        ++cases;
+    }
+    std::printf("[formal] option analytics cases=%d\n", cases);
+}
+
 }  // namespace
 
 int main() {
@@ -1122,6 +1175,7 @@ int main() {
     check_factor_model();
     check_backtest_report_model();
     check_config_diff_model();
+    check_option_model();
     if (g_fails != 0) {
         std::fprintf(stderr, "formal verification checks failed: %d\n", g_fails);
         return 1;

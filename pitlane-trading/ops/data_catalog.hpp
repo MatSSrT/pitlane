@@ -88,6 +88,21 @@ inline bool catalog_classify(const char* name, const char* first_line, char* kin
         return true;
     }
     if (columns && ccap > 0) std::snprintf(columns, static_cast<std::size_t>(ccap), "%s", hdr);
+    // Reference / option analytics CSVs get explicit kinds before the generic
+    // market-data schema checks below.
+    const bool has_time = std::strstr(hdr, "datetime") != nullptr || std::strstr(hdr, "time") != nullptr;
+    const bool has_iv = std::strstr(hdr, "IV") != nullptr || std::strstr(hdr, "iv") != nullptr;
+    const bool has_greeks = has_time && has_iv && std::strstr(hdr, "Delta") != nullptr &&
+                            std::strstr(hdr, "Gamma") != nullptr;
+    const bool has_synfut = has_time && std::strstr(hdr, "maturity") != nullptr &&
+                            std::strstr(hdr, "annual_ttm") != nullptr && std::strstr(hdr, "future_prc") != nullptr;
+    const bool has_atmiv = has_time && std::strstr(hdr, "iv") != nullptr && std::strstr(hdr, "Delta") == nullptr;
+    const bool has_margin = std::strstr(hdr, "symbol") != nullptr && std::strstr(hdr, "can_buy") != nullptr &&
+                            std::strstr(hdr, "margin_rate") != nullptr;
+    if (has_greeks) { set("option-greeks-csv"); schema_ok = true; return true; }
+    if (has_synfut) { set("synthetic-future-csv"); schema_ok = true; return true; }
+    if (has_margin) { set("margin-csv"); schema_ok = true; return true; }
+    if (has_atmiv) { set("atm-iv-csv"); schema_ok = true; return true; }
     // Data-quality marker columns must be present in a machine-readable CSV.
     const bool has_quote = std::strstr(hdr, "ts_us") != nullptr && std::strstr(hdr, "bid") != nullptr &&
                            std::strstr(hdr, "ask") != nullptr && std::strstr(hdr, "last") != nullptr;

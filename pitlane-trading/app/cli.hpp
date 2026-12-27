@@ -91,6 +91,17 @@ struct Options {
     const char* config_diff_a = nullptr;
     const char* config_diff_b = nullptr;
     const char* proc_stats = nullptr;
+    bool option_calc = false;
+    char opt_type = 'C';
+    double opt_spot = 0;
+    double opt_strike = 0;
+    double opt_days = 0;
+    double opt_rate_pct = 0;
+    double opt_carry_pct = 0;
+    double opt_vol_pct = 0;
+    double opt_price = 0;
+    double opt_call_px = 0;
+    double opt_put_px = 0;
 
     // Role process selection.
     const char* role = nullptr;

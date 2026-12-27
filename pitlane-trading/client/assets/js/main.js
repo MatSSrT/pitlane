@@ -270,6 +270,13 @@ const I18N = {
     btThresholdSkips: "阈值跳过", btSignalDelay: "信号延迟 bars", btParticipation: "参与率 ppm",
     btImpact: "冲击系数 ppm", btRef: "参考数据 CSV", btPnlRatio: "盈亏比", btTrackingError: "跟踪误差",
     btBeta: "Beta", btAlpha: "Alpha", btExcessDd: "超额回撤", btRoundTrips: "回合数",
+    optTitle: "期权定价与希腊字母", optType: "类型", optCall: "看涨 C", optPut: "看跌 P",
+    optSpot: "标的价格", optStrike: "行权价", optDays: "到期天数", optRate: "无风险利率 %",
+    optCarry: "持有收益率 %", optVol: "波动率 %", optPrice: "期权市价（可选，反推 IV）",
+    optCallPx: "看涨市价（可选）", optPutPx: "看跌市价（可选）", optRun: "计算期权指标",
+    optHint: "看涨/看跌市价同时填写时，用买卖权平价计算合成远期与隐含持有收益率；期权市价非零时优先按市价反推隐含波动率。",
+    optPriceK: "理论价", optIV: "隐含波动率", optDelta: "Delta", optGamma: "Gamma", optVega: "Vega / 1%",
+    optTheta: "Theta / 日", optRho: "Rho / 1%", optSynFwd: "合成远期", optCarryImp: "隐含 Carry",
     crossTitle: "截面因子评估", crossPanel: "面板 CSV", crossGroups: "分组数", crossLong: "多头组",
     crossShort: "空头组", crossTopK: "Top-K", crossFee: "成本 ppm", crossWinsor: "去极值 K",
     crossPreprocess: "预处理", crossPpWinsor: "MAD 去极值", crossPpInd: "行业中性", crossPpSize: "规模中性",
@@ -622,6 +629,13 @@ const I18N = {
     btSignalDelay: "signal delay bars", btParticipation: "participation ppm", btImpact: "impact coeff ppm",
     btRef: "reference CSV", btPnlRatio: "pnl ratio", btTrackingError: "tracking error", btBeta: "Beta",
     btAlpha: "Alpha", btExcessDd: "excess drawdown", btRoundTrips: "round trips",
+    optTitle: "Option pricing & Greeks", optType: "Type", optCall: "Call C", optPut: "Put P",
+    optSpot: "Spot", optStrike: "Strike", optDays: "Days to expiry", optRate: "Risk-free rate %",
+    optCarry: "Carry / dividend %", optVol: "Volatility %", optPrice: "Option price (optional, solve IV)",
+    optCallPx: "Call price (optional)", optPutPx: "Put price (optional)", optRun: "Calculate",
+    optHint: "When both call and put prices are given, synthetic forward and implied carry use put-call parity; a non-zero option price solves implied volatility first.",
+    optPriceK: "Theoretical price", optIV: "Implied vol", optDelta: "Delta", optGamma: "Gamma", optVega: "Vega / 1%",
+    optTheta: "Theta / day", optRho: "Rho / 1%", optSynFwd: "Synthetic forward", optCarryImp: "Implied carry",
     crossTitle: "Cross-section factor evaluation", crossPanel: "Panel CSV", crossGroups: "Groups",
     crossLong: "Long groups", crossShort: "Short groups", crossTopK: "Top-K", crossFee: "Cost ppm",
     crossWinsor: "Winsor K", crossPreprocess: "Preprocess", crossPpWinsor: "MAD winsorize",
@@ -1371,7 +1385,7 @@ async function uniGet(path) {
     return uniResp(200, base);
   }
   if (p0 === "/api/tape/meta" || p0 === "/api/tape/rows" || p0 === "/api/tape/describe" ||
-      p0 === "/api/research" || p0 === "/api/research/cross" || p0 === "/api/research/factors" || p0 === "/api/jobs/history" ||
+      p0 === "/api/research" || p0 === "/api/research/cross" || p0 === "/api/research/option" || p0 === "/api/research/factors" || p0 === "/api/jobs/history" ||
       p0 === "/api/backtest" || p0.startsWith("/api/data/") || p0 === "/api/following") {
     const sys = query.get("sys") || uniDataSys();
     const r = await uniJson(sys, path);
@@ -1538,7 +1552,8 @@ async function uniPost(path, body, opt) {
       if (qn && UNI.appSys[qn]) sys = UNI.appSys[qn];
     }
   }
-  if (p0 === "/api/file-order" || p0.startsWith("/api/tape/") || p0 === "/api/research" || p0 === "/api/research/apply" || p0 === "/api/research/cross" ||
+  if (p0 === "/api/file-order" || p0.startsWith("/api/tape/") || p0 === "/api/research" || p0 === "/api/research/apply" ||
+      p0 === "/api/research/cross" || p0 === "/api/research/option" ||
       p0 === "/api/backtest" || p0 === "/api/md-export" || p0 === "/api/data/clean" || p0 === "/api/following") {
     if (body && body.sys) { sys = body.sys; delete payload.sys; }
     else if (UNI.dataSys) sys = UNI.dataSys;
@@ -8769,6 +8784,49 @@ function renderCross(j) {
   }
   drawCurve($("cross_equity"), j.curve || [], "eq", "#58a6ff");
 }
+async function runOption(ev) {
+  if (ev) ev.preventDefault();
+  const body = {
+    type: $("opt_type").value || "C",
+    spot_x10000: Math.round(num("opt_spot") * 10000),
+    strike_x10000: Math.round(num("opt_strike") * 10000),
+    ttm_days: Math.round(num("opt_days")),
+    rate_ppm: Math.round(num("opt_rate") * 10000),
+    carry_ppm: Math.round(num("opt_carry") * 10000),
+    vol_ppm: Math.round(num("opt_vol") * 10000),
+    price_x10000: Math.round(num("opt_price") * 10000),
+    call_x10000: Math.round(num("opt_call_px") * 10000),
+    put_x10000: Math.round(num("opt_put_px") * 10000)
+  };
+  const res = await call("/api/research/option", body, t("optRun"));
+  if (res.ok) {
+    renderOption(res.j);
+    setPill("opt_status", "done");
+  } else {
+    setPill("opt_status", "failed");
+  }
+  return false;
+}
+function renderOption(j) {
+  const box = $("opt_kpis");
+  if (!box) return;
+  const n = (v) => (v === undefined || v === null) ? "-" : v;
+  box.innerHTML =
+    kpi(t("optPriceK"), numFmt(n(j.price), 4)) +
+    kpi(t("optIV"), numFmt(n(j.iv_pct), 3) + "%") +
+    kpi(t("optDelta"), numFmt(n(j.delta), 4)) +
+    kpi(t("optGamma"), numFmt(n(j.gamma), 6)) +
+    kpi(t("optVega"), numFmt(n(j.vega), 4)) +
+    kpi(t("optTheta"), numFmt(n(j.theta), 4)) +
+    kpi(t("optRho"), numFmt(n(j.rho), 4)) +
+    kpi(t("optSynFwd"), numFmt(n(j.synthetic_fwd), 4)) +
+    kpi(t("optCarryImp"), numFmt(n(j.implied_carry_pct), 3) + "%");
+}
+function numFmt(v, d) {
+  if (typeof v !== "number" || !isFinite(v)) return "-";
+  return v.toFixed(d);
+}
+
 async function dqQuality() {
   const p = $("dq_q_path").value.trim();
   if (!p) { toast(t("dqPath"), false); return; }
@@ -9558,6 +9616,7 @@ Object.assign(window, {
     dqCatalog,
     dqPreview,
     runCross,
+    runOption,
     ctLoad,
     ctStart,
     ctRun,

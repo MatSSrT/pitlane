@@ -7,6 +7,7 @@ it small deterministic CSV/conf fixtures, and asserts the API contracts.
 """
 
 import json
+import math
 import os
 import shutil
 import socket
@@ -347,7 +348,8 @@ def main():
             st, j = cl.req("GET", "/api/data/dictionary")
             ds = {x.get("dataset"): x for x in j.get("datasets", [])}
             check(st == 200 and j.get("code") == 0 and int(j.get("price_scale", 0)) == 10000 and
-                  all(k in ds for k in ("quote", "trade", "order", "minbar", "daybar", "reference", "option")),
+                  all(k in ds for k in ("quote", "trade", "order", "minbar", "daybar", "reference", "option",
+                                        "option_greeks", "synthetic_future", "atm_iv", "margin")),
                   "data dictionary datasets: %s" % sorted(ds))
             qfields = {f.get("name"): f for f in ds.get("quote", {}).get("fields", [])}
             check("bid_px" in qfields and qfields["bid_px"].get("unit") == "price_1e4",
@@ -380,6 +382,30 @@ def main():
                   "cross-section preprocess chain: %s" % j)
             st, j = cl.req("POST", "/api/research/cross", {"panel": "run/data/cross_panel.csv", "groups": 1})
             check(st == 400 and j.get("code") == 1, "cross-section rejects bad groups: %s %s" % (st, j))
+
+            # Option pricing / Greeks / implied vol / synthetic forward.
+            st, j = cl.req("POST", "/api/research/option",
+                           {"type": "C", "spot_x10000": 1000000, "strike_x10000": 1000000, "ttm_days": 365,
+                            "rate_ppm": 50000, "carry_ppm": 20000, "vol_ppm": 200000})
+            check(st == 200 and j.get("code") == 0 and j.get("mode") == "price" and
+                  j.get("price", 0) > 0 and 0 < j.get("delta", 0) < 1 and j.get("gamma", 0) > 0 and
+                  abs(j.get("iv_pct", 0) - 20.0) < 1e-3, "option price/greeks: %s" % j)
+            call_px = j.get("price", 0)
+            st, j = cl.req("POST", "/api/research/option",
+                           {"type": "C", "spot_x10000": 1000000, "strike_x10000": 1000000, "ttm_days": 365,
+                            "rate_ppm": 50000, "carry_ppm": 20000, "price_x10000": int(round(call_px * 10000))})
+            check(st == 200 and j.get("code") == 0 and j.get("mode") == "iv" and
+                  abs(j.get("iv_pct", 0) - 20.0) < 0.05, "option implied vol: %s" % j)
+            st, j = cl.req("POST", "/api/research/option",
+                           {"type": "P", "spot_x10000": 1000000, "strike_x10000": 1000000, "ttm_days": 365,
+                            "rate_ppm": 50000, "carry_ppm": 20000, "vol_ppm": 200000,
+                            "call_x10000": 1000, "put_x10000": 500})
+            check(st == 200 and j.get("code") == 0 and j.get("parity") == 1 and
+                  abs(j.get("synthetic_fwd", 0) - (100.0 + 0.05 * math.exp(0.05))) < 0.01,
+                  "option parity forward: %s" % j)
+            st, j = cl.req("POST", "/api/research/option",
+                           {"type": "C", "spot_x10000": 1000000, "strike_x10000": 1000000, "ttm_days": 30})
+            check(st == 400 and j.get("code") == 1, "option rejects missing vol/price")
 
             # Factor metadata covers the 12 supported factor kinds.
             st, j = cl.req("GET", "/api/research/factors")
@@ -555,7 +581,8 @@ def main():
                   and "btModePortfolio" in mjs2 and "kindFlowPressure" in mjs2 and
                   "async function dqPreview" in mjs2 and "async function runCross" in mjs2 and
                   "btTrackingError" in mjs2 and "crossTitle" in mjs2 and "function appConfRollback" in mjs2 and
-                  "function renderDiffBox" in mjs2 and "function procResText" in mjs2 and "appHist" in mjs2,
+                  "function renderDiffBox" in mjs2 and "function procResText" in mjs2 and "appHist" in mjs2 and
+                  "async function runOption" in mjs2 and "optTitle" in mjs2 and "/api/research/option" in mjs2,
                   "console new feature code")
 
             # Operator attention: one ranked list shared by every console layout.

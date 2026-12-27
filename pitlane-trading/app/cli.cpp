@@ -90,6 +90,28 @@ void parse_args(int argc, char** argv, Options& out) noexcept {
             out.config_diff_b = argv[++i];
         } else if (std::strcmp(argv[i], "--proc-stats") == 0 && i + 1 < argc)
             out.proc_stats = argv[++i];
+        else if (std::strcmp(argv[i], "--option-calc") == 0)
+            out.option_calc = true;
+        else if (std::strcmp(argv[i], "--opt-type") == 0 && i + 1 < argc)
+            out.opt_type = argv[++i][0];
+        else if (std::strcmp(argv[i], "--opt-spot") == 0 && i + 1 < argc)
+            out.opt_spot = std::strtod(argv[++i], nullptr);
+        else if (std::strcmp(argv[i], "--opt-strike") == 0 && i + 1 < argc)
+            out.opt_strike = std::strtod(argv[++i], nullptr);
+        else if (std::strcmp(argv[i], "--opt-days") == 0 && i + 1 < argc)
+            out.opt_days = std::strtod(argv[++i], nullptr);
+        else if (std::strcmp(argv[i], "--opt-rate-pct") == 0 && i + 1 < argc)
+            out.opt_rate_pct = std::strtod(argv[++i], nullptr);
+        else if (std::strcmp(argv[i], "--opt-carry-pct") == 0 && i + 1 < argc)
+            out.opt_carry_pct = std::strtod(argv[++i], nullptr);
+        else if (std::strcmp(argv[i], "--opt-vol-pct") == 0 && i + 1 < argc)
+            out.opt_vol_pct = std::strtod(argv[++i], nullptr);
+        else if (std::strcmp(argv[i], "--opt-price") == 0 && i + 1 < argc)
+            out.opt_price = std::strtod(argv[++i], nullptr);
+        else if (std::strcmp(argv[i], "--opt-call-px") == 0 && i + 1 < argc)
+            out.opt_call_px = std::strtod(argv[++i], nullptr);
+        else if (std::strcmp(argv[i], "--opt-put-px") == 0 && i + 1 < argc)
+            out.opt_put_px = std::strtod(argv[++i], nullptr);
         else if (std::strcmp(argv[i], "--maker-qty") == 0 && i + 1 < argc)
             out.maker_qty = std::strtoll(argv[++i], nullptr, 10);
         else if (std::strcmp(argv[i], "--maker-join") == 0 && i + 1 < argc)
@@ -185,6 +207,9 @@ void print_usage() noexcept {
                  "[--cross-top-k N] [--cross-preprocess MASK] [--cross-fee-ppm N] [--cross-winsor-k N]\n"
                  "  config diff: --config-diff OLD NEW\n"
                  "  process stats: --proc-stats PID|self\n"
+                 "  option calc: --option-calc --opt-type C|P --opt-spot S --opt-strike K --opt-days D "
+                 "[--opt-rate-pct R] [--opt-carry-pct Q] [--opt-vol-pct V | --opt-price P] "
+                 "[--opt-call-px C --opt-put-px P]\n"
                  "  access layer: --mbo-feed TAPE|UNIX_SOCKET|udp://GROUP:PORT "
                  "[--mbo-feed-alt UNIX_SOCKET|udp://GROUP:PORT] "
                  "--mbo-snapshot FILE --mbo-venue N --mbo-tick N --mbo-slots N\n"

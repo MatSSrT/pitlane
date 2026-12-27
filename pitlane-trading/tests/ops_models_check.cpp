@@ -3,6 +3,7 @@
 
 #include "ops/config_history.hpp"
 #include "ops/proc_stats.hpp"
+#include "ops/data_catalog.hpp"
 
 #include <cstdint>
 #include <cstdio>
@@ -109,11 +110,28 @@ void test_proc_helpers() {
     check(!read_proc_stats(-1).ok, "invalid pid");
 }
 
+void test_catalog_option_kinds() {
+    using namespace trading_data;
+    char kind[48]{};
+    char cols[256]{};
+    bool ok = false;
+    catalog_classify("g.csv", "datetime,symbol,IV,Delta,Gamma,Vega,Theta", kind, sizeof kind, cols, sizeof cols, ok);
+    check(ok && std::strcmp(kind, "option-greeks-csv") == 0, "catalog option greeks csv");
+    catalog_classify("s.csv", "datetime,maturity,annual_ttm,future_prc,q", kind, sizeof kind, cols, sizeof cols, ok);
+    check(ok && std::strcmp(kind, "synthetic-future-csv") == 0, "catalog synthetic future csv");
+    catalog_classify("a.csv", "datetime,iv", kind, sizeof kind, cols, sizeof cols, ok);
+    check(ok && std::strcmp(kind, "atm-iv-csv") == 0, "catalog atm iv csv");
+    catalog_classify("m.csv", "symbol,TRADE_DT,can_buy,margin_rate,can_hold,conver_rate", kind, sizeof kind, cols,
+                     sizeof cols, ok);
+    check(ok && std::strcmp(kind, "margin-csv") == 0, "catalog margin csv");
+}
+
 }  // namespace
 
 int main() {
     test_config_helpers();
     test_proc_helpers();
+    test_catalog_option_kinds();
     if (g_fails != 0) {
         std::fprintf(stderr, "ops model checks failed: %d\n", g_fails);
         return 1;

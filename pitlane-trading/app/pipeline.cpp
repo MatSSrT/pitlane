@@ -19,6 +19,7 @@
 #include "same_strat.hpp"
 #include "study/backtest_report.hpp"
 #include "study/cross_section.hpp"
+#include "study/option_analytics.hpp"
 #include "study/portfolio_backtest.hpp"
 #include "study_conf.hpp"
 #include "pitlane/book/kernel_lane.hpp"
@@ -1207,6 +1208,52 @@ int run_proc_stats(const char* pid_arg) {
                 static_cast<long long>(pid), ps.ok ? 1 : 0, ps.state, static_cast<long long>(ps.rss_kb),
                 ps.rss_known ? 1 : 0, ps.threads, ps.fds, ps.fds_known ? 1 : 0,
                 static_cast<long long>(ps.cpu_ticks));
+    return 0;
+}
+
+int run_option_calc(const OptionCliOpts& opts) {
+    const char t = static_cast<char>(std::toupper(static_cast<unsigned char>(opts.type)));
+    if (t != 'C' && t != 'P') {
+        std::fprintf(stderr, "option-calc: --opt-type must be C or P\n");
+        return 2;
+    }
+    if (opts.spot <= 0 || opts.strike <= 0 || opts.days <= 0 || (opts.vol_pct <= 0 && opts.price <= 0)) {
+        std::fprintf(stderr, "option-calc: need spot, strike, days and vol-pct or price\n");
+        return 2;
+    }
+    trading_study::OptionInputs in{};
+    in.call = t == 'C';
+    in.spot = opts.spot;
+    in.strike = opts.strike;
+    in.ttm_years = opts.days / 365.0L;
+    in.rate = opts.rate_pct / 100.0L;
+    in.carry = opts.carry_pct / 100.0L;
+    trading_study::OptionOutputs out{};
+    bool ok = false;
+    if (opts.price > 0) ok = trading_study::option_implied(in, static_cast<long double>(opts.price), out);
+    else {
+        in.vol = opts.vol_pct / 100.0L;
+        ok = trading_study::option_eval(in, out);
+    }
+    if (!ok) {
+        std::fprintf(stderr, "option-calc: %s\n", out.note[0] ? out.note : "calculation failed");
+        return 2;
+    }
+    long double par_fwd = out.synthetic_fwd;
+    long double par_carry = in.carry;
+    bool par_ok = false;
+    if (opts.call_px > 0 && opts.put_px > 0) {
+        char note[64]{};
+        par_ok = trading_study::option_parity_forward(opts.call_px, opts.put_px, in.strike, in.rate, in.ttm_years,
+                                                     in.spot, par_fwd, par_carry, note, sizeof note);
+    }
+    std::printf("type=%c mode=%s price=%.6Lf intrinsic=%.6Lf time_value=%.6Lf iv_pct=%.4Lf\n", t,
+                opts.price > 0 ? "iv" : "price", out.price, out.intrinsic, out.time_value, out.iv * 100.0L);
+    std::printf("delta=%.6Lf gamma=%.8Lf vega_1pct=%.6Lf theta_1d=%.6Lf rho_1pct=%.6Lf\n", out.delta, out.gamma,
+                out.vega / 100.0L, out.theta / 365.0L, out.rho / 100.0L);
+    std::printf("synthetic_fwd=%.6Lf implied_carry_pct=%.4Lf parity=%s\n", par_fwd, par_carry * 100.0L,
+                par_ok ? "put-call-parity" : "model");
+    std::printf("result  PASS\n");
     return 0;
 }
 

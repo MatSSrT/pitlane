@@ -261,6 +261,28 @@
         <canvas id="cross_equity" class="chart mini"></canvas>
       </div>
     </div>
+    <div class="card span12">
+      <h2 data-t="optTitle">期权定价与希腊字母</h2>
+      <form id="opt_form" onsubmit="return runOption(event)" class="toolbar" style="flex-wrap:wrap">
+        <label><span data-t="optType">类型</span><select id="opt_type">
+          <option value="C" data-t="optCall">看涨 C</option>
+          <option value="P" data-t="optPut">看跌 P</option>
+        </select></label>
+        <label><span data-t="optSpot">标的价格</span><input id="opt_spot" type="number" step="any" value="100"></label>
+        <label><span data-t="optStrike">行权价</span><input id="opt_strike" type="number" step="any" value="100"></label>
+        <label><span data-t="optDays">到期天数</span><input id="opt_days" type="number" min="1" value="30"></label>
+        <label><span data-t="optRate">无风险利率 %</span><input id="opt_rate" type="number" step="any" value="2"></label>
+        <label><span data-t="optCarry">持有收益率 %</span><input id="opt_carry" type="number" step="any" value="0"></label>
+        <label><span data-t="optVol">波动率 %</span><input id="opt_vol" type="number" step="any" min="0" value="20"></label>
+        <label><span data-t="optPrice">期权市价（可选，反推 IV）</span><input id="opt_price" type="number" step="any" min="0" value="0"></label>
+        <label><span data-t="optCallPx">看涨市价（可选）</span><input id="opt_call_px" type="number" step="any" min="0" value="0"></label>
+        <label><span data-t="optPutPx">看跌市价（可选）</span><input id="opt_put_px" type="number" step="any" min="0" value="0"></label>
+        <button type="submit" data-t="optRun">计算期权指标</button>
+        <span id="opt_status" class="pill">-</span>
+      </form>
+      <div class="hint" data-t="optHint">看涨/看跌市价同时填写时，用买卖权平价计算合成远期与隐含持有收益率；期权市价非零时优先按市价反推隐含波动率。</div>
+      <div class="kpis" id="opt_kpis"></div>
+    </div>
   </section>
 
   <!-- ================= backtest ================= -->
