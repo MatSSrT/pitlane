@@ -262,12 +262,47 @@
       </div>
     </div>
     <div class="card span12">
+      <h2 data-t="indTitle">日线波动率与流动性指标</h2>
+      <form id="ind_form" onsubmit="return runIndicators(event)" class="toolbar" style="flex-wrap:wrap">
+        <label style="width:280px"><span data-t="indPath">日线 CSV</span><input id="ind_path" value="run/data/ohlc_panel.csv" placeholder="run/data/ohlc_panel.csv"></label>
+        <label><span data-t="indWindow">滚动窗口</span><input id="ind_window" type="number" min="2" max="1024" value="20"></label>
+        <label><span data-t="indPeriods">年化周期</span><input id="ind_periods" type="number" min="1" max="10000" value="252"></label>
+        <label><span data-t="indHorizons">波动率锥期限</span><input id="ind_horizons" value="5,10,20,60,120"></label>
+        <label><span data-t="indSymbol">标的筛选</span><input id="ind_symbol" placeholder="留空=全部"></label>
+        <button type="submit" data-t="indRun">计算指标</button>
+        <span id="ind_status" class="pill">-</span>
+      </form>
+      <div class="hint" data-t="indHint">CSV 列：symbol,name 或 symbol,date,open,high,low,close,volume[,amount/prev_close]；计算 C2C/Parkinson/GK/RSY/Yang-Zhang 年化波动率、Amihud 非流动性、Corwin-Schultz 高低价差与波动率锥历史分位。</div>
+      <div class="kpis" id="ind_kpis"></div>
+      <div class="card span12">
+        <h2 data-t="indVolTable">最新波动率与流动性指标</h2>
+        <table><thead><tr><th data-t="indSymbolCol">标的</th><th data-t="indBars">样本</th>
+          <th data-t="indC2C">C2C 波动率</th><th data-t="indParkinson">Parkinson</th>
+          <th data-t="indGK">Garman-Klass</th><th data-t="indRSY">Rogers-Satchell</th>
+          <th data-t="indYZ">Yang-Zhang</th><th data-t="indPct">分位</th><th data-t="indAmihud">Amihud</th>
+          <th data-t="indCS">高低价差 ppm</th><th data-t="indAmp">振幅 ppm</th></tr></thead>
+          <tbody id="ind_rows"></tbody></table>
+      </div>
+      <div class="card span12">
+        <h2 data-t="indConeTitle">波动率锥（首个标的）</h2>
+        <table><thead><tr><th data-t="indHorizon">期限</th><th data-t="indCurrent">当前</th>
+          <th data-t="indMin">最小</th><th data-t="indP25">P25</th><th data-t="indMedian">中位</th>
+          <th data-t="indP75">P75</th><th data-t="indMax">最大</th><th data-t="indPct">分位</th></tr></thead>
+          <tbody id="ind_cone_rows"></tbody></table>
+      </div>
+    </div>
+    <div class="card span12">
       <h2 data-t="optTitle">期权定价与希腊字母</h2>
       <form id="opt_form" onsubmit="return runOption(event)" class="toolbar" style="flex-wrap:wrap">
         <label><span data-t="optType">类型</span><select id="opt_type">
           <option value="C" data-t="optCall">看涨 C</option>
           <option value="P" data-t="optPut">看跌 P</option>
         </select></label>
+        <label><span data-t="optStyle">行权方式</span><select id="opt_style">
+          <option value="E" data-t="optEuropean">欧式 E</option>
+          <option value="A" data-t="optAmerican">美式 A</option>
+        </select></label>
+        <label><span data-t="optSteps">二叉树步数</span><input id="opt_steps" type="number" min="16" max="1024" value="200"></label>
         <label><span data-t="optSpot">标的价格</span><input id="opt_spot" type="number" step="any" value="100"></label>
         <label><span data-t="optStrike">行权价</span><input id="opt_strike" type="number" step="any" value="100"></label>
         <label><span data-t="optDays">到期天数</span><input id="opt_days" type="number" min="1" value="30"></label>
@@ -280,7 +315,7 @@
         <button type="submit" data-t="optRun">计算期权指标</button>
         <span id="opt_status" class="pill">-</span>
       </form>
-      <div class="hint" data-t="optHint">看涨/看跌市价同时填写时，用买卖权平价计算合成远期与隐含持有收益率；期权市价非零时优先按市价反推隐含波动率。</div>
+      <div class="hint" data-t="optHint">欧式采用广义 BSM 解析式，美式采用 CRR 二叉树含提前行权；看涨/看跌市价同时填写时，用买卖权平价计算合成远期与隐含持有收益率；期权市价非零时优先按市价反推隐含波动率。</div>
       <div class="kpis" id="opt_kpis"></div>
     </div>
   </section>

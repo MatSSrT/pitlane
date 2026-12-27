@@ -116,7 +116,18 @@ struct OptionCliOpts {
     double price{0};
     double call_px{0};
     double put_px{0};
+    char style{'E'};
+    int steps{200};
 };
 int run_option_calc(const OptionCliOpts& opts);
+struct BarCliOpts {
+    int window{20};
+    double alpha{0.34};
+    double periods_per_year{252};
+    const char* horizons{nullptr};
+    const char* symbol{nullptr};
+    int max_symbols{32};
+};
+int run_bar_indicators(const char* path, const BarCliOpts& opts);
 
 }  // namespace trading_app

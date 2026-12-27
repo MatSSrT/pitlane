@@ -102,6 +102,15 @@ struct Options {
     double opt_price = 0;
     double opt_call_px = 0;
     double opt_put_px = 0;
+    char opt_style = 'E';
+    int64_t opt_steps = 200;
+    const char* bar_indicators = nullptr;
+    int64_t bar_window = 20;
+    double bar_alpha = 0.34;
+    int64_t bar_periods = 252;
+    const char* bar_horizons = "5,10,20,60,120";
+    const char* bar_symbol = nullptr;
+    int64_t bar_max_symbols = 32;
 
     // Role process selection.
     const char* role = nullptr;

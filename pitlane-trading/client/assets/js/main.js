@@ -271,12 +271,14 @@ const I18N = {
     btImpact: "冲击系数 ppm", btRef: "参考数据 CSV", btPnlRatio: "盈亏比", btTrackingError: "跟踪误差",
     btBeta: "Beta", btAlpha: "Alpha", btExcessDd: "超额回撤", btRoundTrips: "回合数",
     optTitle: "期权定价与希腊字母", optType: "类型", optCall: "看涨 C", optPut: "看跌 P",
+    optStyle: "行权方式", optEuropean: "欧式 E", optAmerican: "美式 A", optSteps: "二叉树步数",
     optSpot: "标的价格", optStrike: "行权价", optDays: "到期天数", optRate: "无风险利率 %",
     optCarry: "持有收益率 %", optVol: "波动率 %", optPrice: "期权市价（可选，反推 IV）",
     optCallPx: "看涨市价（可选）", optPutPx: "看跌市价（可选）", optRun: "计算期权指标",
-    optHint: "看涨/看跌市价同时填写时，用买卖权平价计算合成远期与隐含持有收益率；期权市价非零时优先按市价反推隐含波动率。",
+    optHint: "欧式采用广义 BSM 解析式，美式采用 CRR 二叉树含提前行权；看涨/看跌市价同时填写时，用买卖权平价计算合成远期与隐含持有收益率；期权市价非零时优先按市价反推隐含波动率。",
     optPriceK: "理论价", optIV: "隐含波动率", optDelta: "Delta", optGamma: "Gamma", optVega: "Vega / 1%",
     optTheta: "Theta / 日", optRho: "Rho / 1%", optSynFwd: "合成远期", optCarryImp: "隐含 Carry",
+    optEarlyPrem: "提前行权溢价",
     crossTitle: "截面因子评估", crossPanel: "面板 CSV", crossGroups: "分组数", crossLong: "多头组",
     crossShort: "空头组", crossTopK: "Top-K", crossFee: "成本 ppm", crossWinsor: "去极值 K",
     crossPreprocess: "预处理", crossPpWinsor: "MAD 去极值", crossPpInd: "行业中性", crossPpSize: "规模中性",
@@ -285,6 +287,16 @@ const I18N = {
     crossSide: "方向", crossSymbol: "标的", crossWeight: "权重 ppm", crossEquity: "多空净值曲线",
     crossRankIC: "RankIC", crossHit: "IC 命中", crossLongMean: "多头均值", crossShortMean: "空头均值",
     crossLsMean: "多空均值", crossLsTotal: "多空净收益", crossCost: "成本合计", crossPeriods: "期数",
+    crossICIR: "ICIR", crossWin: "胜率", crossPnlRatio: "盈亏比", crossTurnover: "换手",
+    indTitle: "日线波动率与流动性指标", indPath: "日线 CSV", indWindow: "滚动窗口",
+    indPeriods: "年化周期", indHorizons: "波动率锥期限", indSymbol: "标的筛选", indRun: "计算指标",
+    indHint: "CSV 列：symbol,name 或 symbol,date,open,high,low,close,volume[,amount/prev_close]；计算 C2C/Parkinson/GK/RSY/Yang-Zhang 年化波动率、Amihud 非流动性、Corwin-Schultz 高低价差与波动率锥历史分位。",
+    indVolTable: "最新波动率与流动性指标", indConeTitle: "波动率锥（首个标的）",
+    indSymbolCol: "标的", indBars: "样本", indC2C: "C2C 波动率", indParkinson: "Parkinson",
+    indGK: "Garman-Klass", indRSY: "Rogers-Satchell", indYZ: "Yang-Zhang", indPct: "分位",
+    indAmihud: "Amihud", indCS: "高低价差 ppm", indAmp: "振幅 ppm",
+    indHorizon: "期限", indCurrent: "当前", indMin: "最小", indP25: "P25", indMedian: "中位",
+    indP75: "P75", indMax: "最大",
     dqRange: "时间范围", dqPreviewTitle: "数据预览", dqPreviewPath: "文件路径", dqPreviewLimit: "行数",
     dqPreviewFields: "字段", dqPreviewRun: "预览",
     dqCatalogTitle: "数据目录与血缘", dqCatalogDir: "数据目录",
@@ -630,12 +642,14 @@ const I18N = {
     btRef: "reference CSV", btPnlRatio: "pnl ratio", btTrackingError: "tracking error", btBeta: "Beta",
     btAlpha: "Alpha", btExcessDd: "excess drawdown", btRoundTrips: "round trips",
     optTitle: "Option pricing & Greeks", optType: "Type", optCall: "Call C", optPut: "Put P",
+    optStyle: "Exercise style", optEuropean: "European E", optAmerican: "American A", optSteps: "Tree steps",
     optSpot: "Spot", optStrike: "Strike", optDays: "Days to expiry", optRate: "Risk-free rate %",
     optCarry: "Carry / dividend %", optVol: "Volatility %", optPrice: "Option price (optional, solve IV)",
     optCallPx: "Call price (optional)", optPutPx: "Put price (optional)", optRun: "Calculate",
-    optHint: "When both call and put prices are given, synthetic forward and implied carry use put-call parity; a non-zero option price solves implied volatility first.",
+    optHint: "European uses generalized BSM and American uses a CRR binomial tree with early exercise; when both call and put prices are given, synthetic forward and implied carry use put-call parity; a non-zero option price solves implied volatility first.",
     optPriceK: "Theoretical price", optIV: "Implied vol", optDelta: "Delta", optGamma: "Gamma", optVega: "Vega / 1%",
     optTheta: "Theta / day", optRho: "Rho / 1%", optSynFwd: "Synthetic forward", optCarryImp: "Implied carry",
+    optEarlyPrem: "Early exercise premium",
     crossTitle: "Cross-section factor evaluation", crossPanel: "Panel CSV", crossGroups: "Groups",
     crossLong: "Long groups", crossShort: "Short groups", crossTopK: "Top-K", crossFee: "Cost ppm",
     crossWinsor: "Winsor K", crossPreprocess: "Preprocess", crossPpWinsor: "MAD winsorize",
@@ -646,6 +660,17 @@ const I18N = {
     crossWeight: "Weight ppm", crossEquity: "Long/short equity", crossRankIC: "RankIC",
     crossHit: "IC hit", crossLongMean: "Long mean", crossShortMean: "Short mean", crossLsMean: "L/S mean",
     crossLsTotal: "L/S net return", crossCost: "Total cost", crossPeriods: "Periods",
+    crossICIR: "ICIR", crossWin: "Win rate", crossPnlRatio: "PnL ratio", crossTurnover: "Turnover",
+    indTitle: "Daily vol & liquidity indicators", indPath: "Daily CSV", indWindow: "Rolling window",
+    indPeriods: "Periods per year", indHorizons: "Vol cone horizons", indSymbol: "Symbol filter",
+    indRun: "Compute indicators",
+    indHint: "CSV columns: symbol,name or symbol,date,open,high,low,close,volume[,amount/prev_close]; computes annualized C2C/Parkinson/GK/RSY/Yang-Zhang volatility, Amihud illiquidity, Corwin-Schultz high-low spread and volatility-cone percentiles.",
+    indVolTable: "Latest volatility & liquidity indicators", indConeTitle: "Volatility cone (first symbol)",
+    indSymbolCol: "Symbol", indBars: "Bars", indC2C: "C2C vol", indParkinson: "Parkinson",
+    indGK: "Garman-Klass", indRSY: "Rogers-Satchell", indYZ: "Yang-Zhang", indPct: "Percentile",
+    indAmihud: "Amihud", indCS: "HL spread ppm", indAmp: "Amplitude ppm",
+    indHorizon: "Horizon", indCurrent: "Current", indMin: "Min", indP25: "P25", indMedian: "Median",
+    indP75: "P75", indMax: "Max",
     dqRange: "Time range", dqPreviewTitle: "Data preview", dqPreviewPath: "File path",
     dqPreviewLimit: "Rows", dqPreviewFields: "Fields", dqPreviewRun: "Preview",
     dqCatalogDir: "Data directory", dqCatalogAge: "Fresh max age s", dqCatalogRefresh: "Scan directory",
@@ -1385,7 +1410,8 @@ async function uniGet(path) {
     return uniResp(200, base);
   }
   if (p0 === "/api/tape/meta" || p0 === "/api/tape/rows" || p0 === "/api/tape/describe" ||
-      p0 === "/api/research" || p0 === "/api/research/cross" || p0 === "/api/research/option" || p0 === "/api/research/factors" || p0 === "/api/jobs/history" ||
+      p0 === "/api/research" || p0 === "/api/research/cross" || p0 === "/api/research/option" ||
+      p0 === "/api/research/indicators" || p0 === "/api/research/factors" || p0 === "/api/jobs/history" ||
       p0 === "/api/backtest" || p0.startsWith("/api/data/") || p0 === "/api/following") {
     const sys = query.get("sys") || uniDataSys();
     const r = await uniJson(sys, path);
@@ -1553,7 +1579,7 @@ async function uniPost(path, body, opt) {
     }
   }
   if (p0 === "/api/file-order" || p0.startsWith("/api/tape/") || p0 === "/api/research" || p0 === "/api/research/apply" ||
-      p0 === "/api/research/cross" || p0 === "/api/research/option" ||
+      p0 === "/api/research/cross" || p0 === "/api/research/option" || p0 === "/api/research/indicators" ||
       p0 === "/api/backtest" || p0 === "/api/md-export" || p0 === "/api/data/clean" || p0 === "/api/following") {
     if (body && body.sys) { sys = body.sys; delete payload.sys; }
     else if (UNI.dataSys) sys = UNI.dataSys;
@@ -8768,7 +8794,11 @@ function renderCross(j) {
     kpi(t("crossLsMean"), m(j.ls_mean_ppm, (v) => pctPpm(v, 4))) +
     kpi(t("crossLsTotal"), m(j.ls_net_total_ppm, (v) => pctPpm(v, 4))) +
     kpi(t("crossCost"), m(j.cost_total_ppm, (v) => pctPpm(v, 4))) +
-    kpi(t("crossPeriods"), m(j.periods, fmt));
+    kpi(t("crossPeriods"), m(j.periods, fmt)) +
+    kpi(t("crossICIR"), m(j.ic_ir_milli, (v) => (v / 1000).toFixed(2))) +
+    kpi(t("crossWin"), m(j.win_ppm, (v) => pctPpm(v, 1))) +
+    kpi(t("crossPnlRatio"), m(j.pnl_ratio_milli, (v) => (v / 1000).toFixed(2))) +
+    kpi(t("crossTurnover"), m(j.ls_turnover_ppm, (v) => pctPpm(v, 1)));
   const gr = j.group_mean || [];
   const gl = j.group_last || [];
   if ($("cross_groups_rows")) {
@@ -8788,6 +8818,8 @@ async function runOption(ev) {
   if (ev) ev.preventDefault();
   const body = {
     type: $("opt_type").value || "C",
+    style: $("opt_style").value || "E",
+    steps: Math.round(num("opt_steps") || 200),
     spot_x10000: Math.round(num("opt_spot") * 10000),
     strike_x10000: Math.round(num("opt_strike") * 10000),
     ttm_days: Math.round(num("opt_days")),
@@ -8820,11 +8852,70 @@ function renderOption(j) {
     kpi(t("optTheta"), numFmt(n(j.theta), 4)) +
     kpi(t("optRho"), numFmt(n(j.rho), 4)) +
     kpi(t("optSynFwd"), numFmt(n(j.synthetic_fwd), 4)) +
-    kpi(t("optCarryImp"), numFmt(n(j.implied_carry_pct), 3) + "%");
+    kpi(t("optCarryImp"), numFmt(n(j.implied_carry_pct), 3) + "%") +
+    kpi(t("optEarlyPrem"), numFmt(n(j.early_exercise_premium), 4));
 }
 function numFmt(v, d) {
   if (typeof v !== "number" || !isFinite(v)) return "-";
   return v.toFixed(d);
+}
+function volPct(v) {
+  if (typeof v !== "number" || !isFinite(v)) return "-";
+  return (v * 100).toFixed(2) + "%";
+}
+function sciFmt(v, d) {
+  if (typeof v !== "number" || !isFinite(v)) return "-";
+  return v.toExponential(d);
+}
+async function runIndicators(ev) {
+  if (ev) ev.preventDefault();
+  const body = {
+    path: ($("ind_path").value || "").trim(),
+    window: Math.round(num("ind_window") || 20),
+    periods_per_year: Math.round(num("ind_periods") || 252),
+    horizons: ($("ind_horizons").value || "").trim(),
+    symbol: ($("ind_symbol").value || "").trim(),
+    alpha_ppm: 340000
+  };
+  const res = await call("/api/research/indicators", body, t("indRun"));
+  if (res.ok) {
+    renderIndicators(res.j);
+    setPill("ind_status", "done");
+  } else {
+    setPill("ind_status", "failed");
+  }
+  return false;
+}
+function renderIndicators(j) {
+  const syms = j.symbols || [];
+  const s = syms[0] || {};
+  const kbox = $("ind_kpis");
+  if (kbox) {
+    kbox.innerHTML =
+      kpi(t("indC2C"), volPct(s.c2c_vol)) + kpi(t("indParkinson"), volPct(s.parkinson_vol)) +
+      kpi(t("indGK"), volPct(s.garman_klass_vol)) + kpi(t("indRSY"), volPct(s.rogers_satchell_vol)) +
+      kpi(t("indYZ"), volPct(s.yang_zhang_vol)) + kpi(t("indPct"), pctPpm(s.vol_rank_ppm, 1)) +
+      kpi(t("indAmihud"), sciFmt(s.amihud, 3)) + kpi(t("indCS"), pctPpm(s.corwin_schultz_ppm, 3)) +
+      kpi(t("indAmp"), pctPpm(s.amplitude_ppm, 3));
+  }
+  if ($("ind_rows")) {
+    $("ind_rows").innerHTML = syms.length ? syms.map((x) =>
+      "<tr><td>" + esc(x.symbol) + "</td><td>" + fmt(x.bars) + "</td><td>" + volPct(x.c2c_vol) +
+      "</td><td>" + volPct(x.parkinson_vol) + "</td><td>" + volPct(x.garman_klass_vol) +
+      "</td><td>" + volPct(x.rogers_satchell_vol) + "</td><td>" + volPct(x.yang_zhang_vol) +
+      "</td><td>" + pctPpm(x.vol_rank_ppm, 1) + "</td><td>" + sciFmt(x.amihud, 3) +
+      "</td><td>" + pctPpm(x.corwin_schultz_ppm, 3) + "</td><td>" + pctPpm(x.amplitude_ppm, 3) +
+      "</td></tr>").join("")
+      : '<tr><td colspan="11" class="empty">' + t("noData") + '</td></tr>';
+  }
+  if ($("ind_cone_rows")) {
+    const cone = s.cone || [];
+    $("ind_cone_rows").innerHTML = cone.length ? cone.map((c) =>
+      "<tr><td>" + fmt(c.horizon) + "</td><td>" + volPct(c.current) + "</td><td>" + volPct(c.min) +
+      "</td><td>" + volPct(c.p25) + "</td><td>" + volPct(c.median) + "</td><td>" + volPct(c.p75) +
+      "</td><td>" + volPct(c.max) + "</td><td>" + pctPpm(c.percentile_ppm, 1) + "</td></tr>").join("")
+      : '<tr><td colspan="8" class="empty">' + t("noData") + '</td></tr>';
+  }
 }
 
 async function dqQuality() {
@@ -9616,6 +9707,7 @@ Object.assign(window, {
     dqCatalog,
     dqPreview,
     runCross,
+    runIndicators,
     runOption,
     ctLoad,
     ctStart,

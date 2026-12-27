@@ -518,7 +518,19 @@ int main(int argc, char** argv) {
         oo.price = opt.opt_price;
         oo.call_px = opt.opt_call_px;
         oo.put_px = opt.opt_put_px;
+        oo.style = opt.opt_style;
+        oo.steps = static_cast<int>(opt.opt_steps);
         return trading_app::run_option_calc(oo);
+    }
+    if (opt.bar_indicators) {
+        trading_app::BarCliOpts bo{};
+        bo.window = static_cast<int>(opt.bar_window);
+        bo.alpha = opt.bar_alpha;
+        bo.periods_per_year = static_cast<double>(opt.bar_periods);
+        bo.horizons = opt.bar_horizons;
+        bo.symbol = opt.bar_symbol;
+        bo.max_symbols = static_cast<int>(opt.bar_max_symbols);
+        return trading_app::run_bar_indicators(opt.bar_indicators, bo);
     }
     if (opt.cross_panel) {
         trading_app::CrossCliOpts cross{};

@@ -101,6 +101,10 @@ void test_cross_section() {
     check(cr.long_targets[0].weight_ppm + cr.long_targets[1].weight_ppm == 1000000, "cross target weights");
     check(cr.report.month_n == 3 && cr.report.year_n == 1, "cross report periods");
     check(cr.curve_n >= 1 && cr.curve[0].equity >= 1000000, "cross equity curve");
+    check(cr.ic_std_ppm == 0 && cr.ic_ir_milli == 0, "cross perfect ic dispersion");
+    check(cr.win_ppm == 1000000 && cr.pnl_ratio_milli == 0, "cross win/pnl ratio all wins");
+    check(cr.long_turnover_ppm == 0 && cr.short_turnover_ppm == 0 && cr.ls_turnover_ppm == 0,
+          "cross static basket turnover");
 
     // Higher cost lowers the net total monotonically.
     CrossSpec high = spec;
@@ -143,6 +147,46 @@ void test_cross_section() {
     CrossResult cr_ind{};
     check(run_cross_section(neutral_rows, ind, cr_ind), "industry neutral");
     check(cr_ind.rank_ic_ppm != cr_raw.rank_ic_ppm, "industry neutralization changes ranking");
+
+    // Dispersion / win-rate / pnl-ratio: one positive and one negative period.
+    std::vector<PanelRow> disp_rows;
+    for (int t = 0; t < 2; ++t) {
+        for (int i = 0; i < 6; ++i) {
+            PanelRow r{};
+            r.ts_us = ts[t];
+            r.name = static_cast<uint32_t>(i + 1);
+            r.factor = fac[i];
+            r.fwd_ret_ppm = (t == 0 ? 1 : -1) * fac[i] * 1000;
+            disp_rows.push_back(r);
+        }
+    }
+    CrossSpec dspec{};
+    dspec.groups = 3;
+    dspec.long_groups = 1;
+    dspec.short_groups = 1;
+    dspec.top_k = 2;
+    CrossResult cr_d{};
+    check(run_cross_section(disp_rows, dspec, cr_d), "cross dispersion run");
+    check(cr_d.ic_std_ppm == 1000000 && cr_d.ic_ir_milli == 0, "cross ic dispersion/std");
+    check(cr_d.win_ppm == 500000 && cr_d.pnl_ratio_milli == 1000, "cross win/pnl ratio mixed");
+
+    // Basket turnover: reverse the factor ordering between the two periods.
+    std::vector<PanelRow> turn_rows;
+    for (int t = 0; t < 2; ++t) {
+        for (int i = 0; i < 6; ++i) {
+            PanelRow r{};
+            r.ts_us = ts[t];
+            r.name = static_cast<uint32_t>(i + 1);
+            r.factor = t == 0 ? fac[i] : -fac[i];
+            r.fwd_ret_ppm = r.factor * 1000;
+            turn_rows.push_back(r);
+        }
+    }
+    CrossResult cr_t{};
+    check(run_cross_section(turn_rows, dspec, cr_t), "cross turnover run");
+    check(cr_t.long_turnover_ppm == 1000000 && cr_t.short_turnover_ppm == 1000000 &&
+              cr_t.ls_turnover_ppm == 1000000,
+          "cross reversed basket turnover");
 
     // Panel loader parses optional industry/size and sorts timestamps.
     const char* path = "/tmp/pitlane_panel_check.csv";

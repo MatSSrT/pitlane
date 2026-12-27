@@ -17,6 +17,7 @@
 #include "paper_router.hpp"
 #include "research.hpp"
 #include "same_strat.hpp"
+#include "study/bar_indicators.hpp"
 #include "study/backtest_report.hpp"
 #include "study/cross_section.hpp"
 #include "study/option_analytics.hpp"
@@ -1150,6 +1151,12 @@ int run_cross_section_cli(const char* panel, const CrossCliOpts& opts) {
     std::printf("return  long_total_ppm=%lld ls_total_ppm=%lld ls_net_total_ppm=%lld cost_total_ppm=%lld\n",
                 static_cast<long long>(cr.long_total_ppm), static_cast<long long>(cr.ls_total_ppm),
                 static_cast<long long>(cr.ls_net_total_ppm), static_cast<long long>(cr.cost_total_ppm));
+    std::printf("quality ic_std_ppm=%lld ic_ir_milli=%lld win_ppm=%lld pnl_ratio_milli=%lld\n",
+                static_cast<long long>(cr.ic_std_ppm), static_cast<long long>(cr.ic_ir_milli),
+                static_cast<long long>(cr.win_ppm), static_cast<long long>(cr.pnl_ratio_milli));
+    std::printf("turn    long_ppm=%lld short_ppm=%lld ls_ppm=%lld\n",
+                static_cast<long long>(cr.long_turnover_ppm), static_cast<long long>(cr.short_turnover_ppm),
+                static_cast<long long>(cr.ls_turnover_ppm));
     std::printf("groups ");
     for (int g = 0; g < cr.groups; ++g) std::printf(" G%d=%lld", g + 1, static_cast<long long>(cr.group_mean_ppm[g]));
     std::printf("\n");
@@ -1167,6 +1174,70 @@ int run_cross_section_cli(const char* panel, const CrossCliOpts& opts) {
                 static_cast<long long>(cr.report.tracking_error_milli), static_cast<long long>(cr.report.beta_milli),
                 static_cast<long long>(cr.report.alpha_ppm), static_cast<long long>(cr.report.excess_dd_ppm),
                 cr.report.dd_n);
+    std::printf("result  PASS\n");
+    std::printf("=======================================\n");
+    return 0;
+}
+
+int run_bar_indicators(const char* path, const BarCliOpts& opts) {
+    if (!path || !path[0]) {
+        std::fprintf(stderr, "bar-indicators: path required\n");
+        return 2;
+    }
+    std::vector<trading_study::BarRow> rows;
+    char err[64]{};
+    int64_t skipped = 0;
+    if (!trading_study::load_bar_csv(path, rows, err, sizeof err, 20000, &skipped)) {
+        std::fprintf(stderr, "bar-indicators: %s\n", err);
+        return 2;
+    }
+    trading_study::BarIndicatorSpec spec{};
+    spec.window = opts.window;
+    spec.alpha = static_cast<long double>(opts.alpha);
+    spec.periods_per_year = static_cast<long double>(opts.periods_per_year);
+    spec.max_symbols = opts.max_symbols;
+    if (opts.symbol && opts.symbol[0])
+        std::snprintf(spec.symbol_filter, sizeof spec.symbol_filter, "%s", opts.symbol);
+    spec.n_horizons = 0;
+    if (opts.horizons && opts.horizons[0]) {
+        const char* p = opts.horizons;
+        while (*p && spec.n_horizons < 8) {
+            char* end = nullptr;
+            const long v = std::strtol(p, &end, 10);
+            if (end == p) break;
+            spec.horizons[spec.n_horizons++] = static_cast<int>(v);
+            p = end;
+            while (*p == ' ' || *p == ',') ++p;
+        }
+    }
+    trading_study::BarIndicatorResult res{};
+    if (!trading_study::bar_indicators_compute(rows, spec, res) || !res.ok) {
+        std::fprintf(stderr, "bar-indicators: %s\n", res.note[0] ? res.note : "compute failed");
+        return 1;
+    }
+    res.skipped = skipped;
+    std::printf("\n=== pitlane %s bar indicators ===\n", pitlane::kVersion);
+    std::printf("file    %s rows=%lld skipped=%lld window=%d alpha=%.4Lf periods=%.0Lf\n", path,
+                static_cast<long long>(res.rows), static_cast<long long>(res.skipped), spec.window, spec.alpha,
+                spec.periods_per_year);
+    for (int i = 0; i < res.n_symbols; ++i) {
+        const auto& s = res.syms[i];
+        std::printf("symbol  %s bars=%lld first_us=%lld last_us=%lld\n", s.symbol, static_cast<long long>(s.bars),
+                    static_cast<long long>(s.first_ts_us), static_cast<long long>(s.last_ts_us));
+        std::printf("vol     c2c=%.6Lf parkinson=%.6Lf gk=%.6Lf rs=%.6Lf yz=%.6Lf rank_ppm=%lld\n", s.c2c_vol,
+                    s.parkinson_vol, s.garman_klass_vol, s.rogers_satchell_vol, s.yang_zhang_vol,
+                    static_cast<long long>(s.vol_rank_ppm));
+        std::printf("liq     amihud=%.8Lg basis=%s cs_spread_ppm=%.4Lf amplitude_ppm=%.4Lf\n", s.amihud,
+                    s.amihud_basis == 1 ? "amount" : (s.amihud_basis == 2 ? "volume" : "none"),
+                    s.corwin_schultz_ppm, s.amplitude_ppm);
+        for (int k = 0; k < s.n_cone; ++k) {
+            const auto& c = s.cone[k];
+            std::printf("cone    h=%d current=%.6Lf min=%.6Lf p25=%.6Lf median=%.6Lf p75=%.6Lf max=%.6Lf pct_ppm=%lld\n",
+                        c.horizon, c.current, c.min, c.p25, c.median, c.p75, c.max,
+                        static_cast<long long>(c.percentile_ppm));
+        }
+    }
+    std::printf("note    %s\n", res.note);
     std::printf("result  PASS\n");
     std::printf("=======================================\n");
     return 0;
@@ -1217,6 +1288,15 @@ int run_option_calc(const OptionCliOpts& opts) {
         std::fprintf(stderr, "option-calc: --opt-type must be C or P\n");
         return 2;
     }
+    const char st = static_cast<char>(std::toupper(static_cast<unsigned char>(opts.style)));
+    if (st != 'E' && st != 'A') {
+        std::fprintf(stderr, "option-calc: --opt-style must be E or A\n");
+        return 2;
+    }
+    if (opts.steps < 16 || opts.steps > 1024) {
+        std::fprintf(stderr, "option-calc: --opt-steps must be 16..1024\n");
+        return 2;
+    }
     if (opts.spot <= 0 || opts.strike <= 0 || opts.days <= 0 || (opts.vol_pct <= 0 && opts.price <= 0)) {
         std::fprintf(stderr, "option-calc: need spot, strike, days and vol-pct or price\n");
         return 2;
@@ -1228,6 +1308,8 @@ int run_option_calc(const OptionCliOpts& opts) {
     in.ttm_years = opts.days / 365.0L;
     in.rate = opts.rate_pct / 100.0L;
     in.carry = opts.carry_pct / 100.0L;
+    in.american = st == 'A';
+    in.steps = opts.steps;
     trading_study::OptionOutputs out{};
     bool ok = false;
     if (opts.price > 0) ok = trading_study::option_implied(in, static_cast<long double>(opts.price), out);
@@ -1247,10 +1329,12 @@ int run_option_calc(const OptionCliOpts& opts) {
         par_ok = trading_study::option_parity_forward(opts.call_px, opts.put_px, in.strike, in.rate, in.ttm_years,
                                                      in.spot, par_fwd, par_carry, note, sizeof note);
     }
-    std::printf("type=%c mode=%s price=%.6Lf intrinsic=%.6Lf time_value=%.6Lf iv_pct=%.4Lf\n", t,
-                opts.price > 0 ? "iv" : "price", out.price, out.intrinsic, out.time_value, out.iv * 100.0L);
-    std::printf("delta=%.6Lf gamma=%.8Lf vega_1pct=%.6Lf theta_1d=%.6Lf rho_1pct=%.6Lf\n", out.delta, out.gamma,
-                out.vega / 100.0L, out.theta / 365.0L, out.rho / 100.0L);
+    std::printf("type=%c style=%c steps=%d mode=%s price=%.6Lf intrinsic=%.6Lf time_value=%.6Lf iv_pct=%.4Lf\n",
+                t, st, out.steps, opts.price > 0 ? "iv" : "price", out.price, out.intrinsic, out.time_value,
+                out.iv * 100.0L);
+    std::printf("delta=%.6Lf gamma=%.8Lf vega_1pct=%.6Lf theta_1d=%.6Lf rho_1pct=%.6Lf early_premium=%.6Lf\n",
+                out.delta, out.gamma, out.vega / 100.0L, out.theta / 365.0L, out.rho / 100.0L,
+                out.early_exercise_premium);
     std::printf("synthetic_fwd=%.6Lf implied_carry_pct=%.4Lf parity=%s\n", par_fwd, par_carry * 100.0L,
                 par_ok ? "put-call-parity" : "model");
     std::printf("result  PASS\n");

@@ -112,6 +112,24 @@ void parse_args(int argc, char** argv, Options& out) noexcept {
             out.opt_call_px = std::strtod(argv[++i], nullptr);
         else if (std::strcmp(argv[i], "--opt-put-px") == 0 && i + 1 < argc)
             out.opt_put_px = std::strtod(argv[++i], nullptr);
+        else if (std::strcmp(argv[i], "--opt-style") == 0 && i + 1 < argc)
+            out.opt_style = argv[++i][0];
+        else if (std::strcmp(argv[i], "--opt-steps") == 0 && i + 1 < argc)
+            out.opt_steps = std::strtoll(argv[++i], nullptr, 10);
+        else if (std::strcmp(argv[i], "--bar-indicators") == 0 && i + 1 < argc)
+            out.bar_indicators = argv[++i];
+        else if (std::strcmp(argv[i], "--bar-window") == 0 && i + 1 < argc)
+            out.bar_window = std::strtoll(argv[++i], nullptr, 10);
+        else if (std::strcmp(argv[i], "--bar-alpha") == 0 && i + 1 < argc)
+            out.bar_alpha = std::strtod(argv[++i], nullptr);
+        else if (std::strcmp(argv[i], "--bar-periods") == 0 && i + 1 < argc)
+            out.bar_periods = std::strtoll(argv[++i], nullptr, 10);
+        else if (std::strcmp(argv[i], "--bar-horizons") == 0 && i + 1 < argc)
+            out.bar_horizons = argv[++i];
+        else if (std::strcmp(argv[i], "--bar-symbol") == 0 && i + 1 < argc)
+            out.bar_symbol = argv[++i];
+        else if (std::strcmp(argv[i], "--bar-max-symbols") == 0 && i + 1 < argc)
+            out.bar_max_symbols = std::strtoll(argv[++i], nullptr, 10);
         else if (std::strcmp(argv[i], "--maker-qty") == 0 && i + 1 < argc)
             out.maker_qty = std::strtoll(argv[++i], nullptr, 10);
         else if (std::strcmp(argv[i], "--maker-join") == 0 && i + 1 < argc)
@@ -209,7 +227,9 @@ void print_usage() noexcept {
                  "  process stats: --proc-stats PID|self\n"
                  "  option calc: --option-calc --opt-type C|P --opt-spot S --opt-strike K --opt-days D "
                  "[--opt-rate-pct R] [--opt-carry-pct Q] [--opt-vol-pct V | --opt-price P] "
-                 "[--opt-call-px C --opt-put-px P]\n"
+                 "[--opt-style E|A] [--opt-steps N] [--opt-call-px C --opt-put-px P]\n"
+                 "  bar indicators: --bar-indicators PATH [--bar-window N] [--bar-alpha A] [--bar-periods N] "
+                 "[--bar-horizons 5,10,20,60,120] [--bar-symbol SYM] [--bar-max-symbols N]\n"
                  "  access layer: --mbo-feed TAPE|UNIX_SOCKET|udp://GROUP:PORT "
                  "[--mbo-feed-alt UNIX_SOCKET|udp://GROUP:PORT] "
                  "--mbo-snapshot FILE --mbo-venue N --mbo-tick N --mbo-slots N\n"

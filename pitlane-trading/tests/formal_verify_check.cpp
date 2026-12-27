@@ -1118,6 +1118,7 @@ void check_config_diff_model() {
 void check_option_model() {
     uint64_t seed = 0x0a71f00d5eedull;
     int cases = 0;
+    int american_cases = 0;
     for (int iter = 0; iter < 500; ++iter) {
         const long double u = static_cast<long double>(xorshift(seed) % 1000000) / 1000000.0L;
         const long double u2 = static_cast<long double>(xorshift(seed) % 1000000) / 1000000.0L;
@@ -1159,8 +1160,27 @@ void check_option_model() {
         expect(std::fabs(fwd - co.synthetic_fwd) < 1e-6L, "option parity forward model match");
         expect(std::fabs(carry - c.carry) < 1e-6L, "option implied carry match");
         ++cases;
+        // American exercise through a bounded CRR tree.
+        trading_study::OptionInputs am = c;
+        am.american = true;
+        am.steps = 64;
+        trading_study::OptionOutputs ao{};
+        expect(trading_study::option_eval(am, ao) && ao.ok, "option american eval");
+        const long double imm = am.call ? std::max(0.0L, am.spot - am.strike)
+                                        : std::max(0.0L, am.strike - am.spot);
+        const long double up = am.call ? am.spot : am.strike;
+        expect(ao.price >= imm - 1e-6L && ao.price <= up + 1e-6L, "option american bounds");
+        expect(ao.delta >= -1.0L - 1e-6L && ao.delta <= 1.0L + 1e-6L, "option american delta bounds");
+        expect(ao.gamma >= -1e-6L && ao.vega >= -1e-6L, "option american gamma/vega non-negative");
+        expect(ao.early_exercise_premium >= 0, "option american premium non-negative");
+        if (ao.vega > 1e-3L * c.spot) {
+            trading_study::OptionOutputs aio{};
+            expect(trading_study::option_implied(am, ao.price, aio) && aio.ok, "option american implied solve");
+            expect(std::fabs(aio.iv - c.vol) < 2e-3L, "option american implied round trip");
+        }
+        ++american_cases;
     }
-    std::printf("[formal] option analytics cases=%d\n", cases);
+    std::printf("[formal] option analytics cases=%d american_cases=%d\n", cases, american_cases);
 }
 
 }  // namespace

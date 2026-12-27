@@ -163,6 +163,8 @@ def main():
         write(os.path.join(tmp, "run", "data", "research_tape.csv"), "\n".join(tape_lines) + "\n")
         shutil.copyfile(os.path.join(src, "run", "data", "cross_panel.csv"),
                         os.path.join(tmp, "run", "data", "cross_panel.csv"))
+        shutil.copyfile(os.path.join(src, "run", "data", "ohlc_panel.csv"),
+                        os.path.join(tmp, "run", "data", "ohlc_panel.csv"))
         shutil.copyfile(os.path.join(src, "run", "data", "ref_ci.csv"),
                         os.path.join(tmp, "run", "data", "ref_ci.csv"))
         shutil.copyfile(os.path.join(src, "run", "following.conf"),
@@ -368,6 +370,12 @@ def main():
                   "cross-section basic: %s" % j)
             check(j.get("rank_ic_ppm") == 1000000 and j.get("hit_ppm") == 1000000,
                   "cross-section rank ic: %s" % {k: j.get(k) for k in ("rank_ic_ppm", "hit_ppm")})
+            check(j.get("ic_std_ppm") == 0 and j.get("ic_ir_milli") == 0 and j.get("win_ppm") == 1000000 and
+                  j.get("pnl_ratio_milli") == 0 and j.get("long_turnover_ppm") == 0 and
+                  j.get("short_turnover_ppm") == 0 and j.get("ls_turnover_ppm") == 0,
+                  "cross-section quality metrics: %s" %
+                  {k: j.get(k) for k in ("ic_std_ppm", "ic_ir_milli", "win_ppm", "pnl_ratio_milli",
+                                         "long_turnover_ppm", "short_turnover_ppm", "ls_turnover_ppm")})
             check(len(j.get("group_mean", [])) == 3 and j.get("group_mean", [0])[2] > j.get("group_mean", [0])[0],
                   "cross-section groups")
             check([x.get("name") for x in j.get("long_targets", [])] == [6, 5] and
@@ -383,11 +391,44 @@ def main():
             st, j = cl.req("POST", "/api/research/cross", {"panel": "run/data/cross_panel.csv", "groups": 1})
             check(st == 400 and j.get("code") == 1, "cross-section rejects bad groups: %s %s" % (st, j))
 
+            # Bar volatility / liquidity indicators and volatility cone.
+            st, j = cl.req("POST", "/api/research/indicators",
+                           {"path": "run/data/ohlc_panel.csv", "window": 10, "periods_per_year": 252,
+                            "alpha_ppm": 340000, "horizons": "5,10,20"})
+            syms = j.get("symbols", [])
+            check(st == 200 and j.get("code") == 0 and j.get("count") == 2 and j.get("symbols_total") == 2 and
+                  len(syms) == 2 and syms[0].get("symbol") == "000001.SZ" and syms[0].get("bars") == 28,
+                  "bar indicators symbols: %s" % {k: j.get(k) for k in ("count", "symbols_total", "note")})
+            s0 = syms[0] if syms else {}
+            check(s0.get("c2c_vol", 0) > 0 and s0.get("parkinson_vol", 0) > 0 and
+                  s0.get("garman_klass_vol", 0) > 0 and s0.get("rogers_satchell_vol", 0) > 0 and
+                  s0.get("yang_zhang_vol", 0) > 0 and 0 <= s0.get("vol_rank_ppm", -1) <= 1000000,
+                  "bar indicators vols: %s" % s0)
+            check(s0.get("amihud", 0) > 0 and s0.get("amihud_basis") == 1 and
+                  s0.get("corwin_schultz_ppm", -1) >= 0 and s0.get("amplitude_ppm", 0) > 0,
+                  "bar indicators liquidity: %s" % s0)
+            cone = s0.get("cone", [])
+            check(len(cone) == 3 and [c.get("horizon") for c in cone] == [5, 10, 20] and
+                  all(c.get("min", 1) <= c.get("p25", 1) <= c.get("median", 1) <= c.get("p75", 1) <=
+                      c.get("max", 0) and 0 <= c.get("percentile_ppm", -1) <= 1000000 for c in cone),
+                  "bar indicators cone: %s" % cone)
+            st, j = cl.req("POST", "/api/research/indicators",
+                           {"path": "run/data/ohlc_panel.csv", "window": 10, "horizons": "5,10,20",
+                            "symbol": "000002.SZ"})
+            check(st == 200 and j.get("code") == 0 and j.get("count") == 1 and
+                  j.get("symbols", [{}])[0].get("symbol") == "000002.SZ",
+                  "bar indicators symbol filter: %s" % j)
+            st, j = cl.req("POST", "/api/research/indicators",
+                           {"path": "run/data/ohlc_panel.csv", "window": 1})
+            check(st == 400 and j.get("code") == 1, "bar indicators reject bad window: %s %s" % (st, j))
+            st, j = cl.req("POST", "/api/research/indicators", {"path": "run/data/missing.csv"})
+            check(st == 400 and j.get("code") == 1, "bar indicators reject missing file: %s %s" % (st, j))
+
             # Option pricing / Greeks / implied vol / synthetic forward.
             st, j = cl.req("POST", "/api/research/option",
                            {"type": "C", "spot_x10000": 1000000, "strike_x10000": 1000000, "ttm_days": 365,
                             "rate_ppm": 50000, "carry_ppm": 20000, "vol_ppm": 200000})
-            check(st == 200 and j.get("code") == 0 and j.get("mode") == "price" and
+            check(st == 200 and j.get("code") == 0 and j.get("mode") == "price" and j.get("style") == "E" and
                   j.get("price", 0) > 0 and 0 < j.get("delta", 0) < 1 and j.get("gamma", 0) > 0 and
                   abs(j.get("iv_pct", 0) - 20.0) < 1e-3, "option price/greeks: %s" % j)
             call_px = j.get("price", 0)
@@ -403,6 +444,26 @@ def main():
             check(st == 200 and j.get("code") == 0 and j.get("parity") == 1 and
                   abs(j.get("synthetic_fwd", 0) - (100.0 + 0.05 * math.exp(0.05))) < 0.01,
                   "option parity forward: %s" % j)
+            st, j = cl.req("POST", "/api/research/option",
+                           {"type": "P", "style": "A", "steps": 200, "spot_x10000": 1000000,
+                            "strike_x10000": 1000000, "ttm_days": 365, "rate_ppm": 50000, "carry_ppm": 0,
+                            "vol_ppm": 200000})
+            check(st == 200 and j.get("code") == 0 and j.get("style") == "A" and j.get("steps") == 200 and
+                  j.get("mode") == "price" and j.get("price", 0) > 5.9 and
+                  j.get("early_exercise_premium", 0) > 0.3 and j.get("delta", 0) < 0,
+                  "option american price/greeks: %s" % j)
+            amer_px = j.get("price", 0)
+            st, j = cl.req("POST", "/api/research/option",
+                           {"type": "P", "style": "A", "steps": 200, "spot_x10000": 1000000,
+                            "strike_x10000": 1000000, "ttm_days": 365, "rate_ppm": 50000, "carry_ppm": 0,
+                            "price_x10000": int(round(amer_px * 10000))})
+            check(st == 200 and j.get("code") == 0 and j.get("mode") == "iv" and j.get("style") == "A" and
+                  abs(j.get("iv_pct", 0) - 20.0) < 0.1 and j.get("early_exercise_premium", 0) > 0.3,
+                  "option american implied vol: %s" % j)
+            st, j = cl.req("POST", "/api/research/option",
+                           {"type": "C", "style": "X", "spot_x10000": 1000000, "strike_x10000": 1000000,
+                            "ttm_days": 30, "vol_ppm": 200000})
+            check(st == 400 and j.get("code") == 1, "option rejects invalid style: %s %s" % (st, j))
             st, j = cl.req("POST", "/api/research/option",
                            {"type": "C", "spot_x10000": 1000000, "strike_x10000": 1000000, "ttm_days": 30})
             check(st == 400 and j.get("code") == 1, "option rejects missing vol/price")
@@ -575,6 +636,11 @@ def main():
                   and 'id="bt_participation"' in lhtml and 'id="bt_impact"' in lhtml and
                   'id="dq_prev_path"' in lhtml and 'onclick="dqPreview' in lhtml,
                   "console cross-section/risk/preview markup")
+            check('id="opt_form"' in lhtml and 'id="opt_style"' in lhtml and 'id="opt_steps"' in lhtml
+                  and 'id="opt_call_px"' in lhtml, "console option markup")
+            check('id="ind_form"' in lhtml and 'id="ind_path"' in lhtml and 'id="ind_window"' in lhtml
+                  and 'id="ind_rows"' in lhtml and 'id="ind_cone_rows"' in lhtml,
+                  "console bar indicators markup")
             st, rj = cl.req("GET", "/assets/js/main.js")
             mjs2 = rj.get("raw", "") if isinstance(rj, dict) else ""
             check(st == 200 and "function dqCatalog" in mjs2 and "function loadJobHistory" in mjs2
@@ -582,7 +648,9 @@ def main():
                   "async function dqPreview" in mjs2 and "async function runCross" in mjs2 and
                   "btTrackingError" in mjs2 and "crossTitle" in mjs2 and "function appConfRollback" in mjs2 and
                   "function renderDiffBox" in mjs2 and "function procResText" in mjs2 and "appHist" in mjs2 and
-                  "async function runOption" in mjs2 and "optTitle" in mjs2 and "/api/research/option" in mjs2,
+                  "async function runOption" in mjs2 and "optTitle" in mjs2 and "optEarlyPrem" in mjs2 and
+                  "async function runIndicators" in mjs2 and "renderIndicators" in mjs2 and "indTitle" in mjs2 and
+                  "/api/research/option" in mjs2 and "/api/research/indicators" in mjs2,
                   "console new feature code")
 
             # Operator attention: one ranked list shared by every console layout.

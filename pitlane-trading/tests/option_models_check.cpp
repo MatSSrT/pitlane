@@ -90,6 +90,79 @@ void test_pricing_and_greeks() {
     check(option_eval(z, cz) && near(cz.price, cz.intrinsic, 1e-12L), "zero vol intrinsic");
 }
 
+void test_american() {
+    using namespace trading_study;
+    OptionInputs eu = base(false);
+    eu.carry = 0;
+    eu.steps = 400;
+    OptionOutputs eo{}, ao{};
+    check(option_eval(eu, eo), "american base euro put");
+    OptionInputs am = eu;
+    am.american = true;
+    check(option_eval(am, ao) && ao.ok, "american put eval");
+    check(near(ao.intrinsic, 0, 1e-12L), "american put intrinsic at the money");
+    check(ao.price > eo.price + 0.3L && ao.price > 5.9L && ao.price < 6.3L, "american put early exercise value");
+    check(ao.early_exercise_premium > 0.3L, "american put early exercise premium");
+    check(ao.delta < 0 && ao.delta > -1 && ao.gamma > 0 && ao.vega > 0 && ao.theta < 0 && ao.rho < 0,
+          "american put greeks signs");
+    check(ao.american && ao.steps == 400, "american output metadata");
+
+    // An American call on a non-dividend underlying equals the European call.
+    OptionInputs ceu = base(true);
+    ceu.carry = 0;
+    ceu.steps = 400;
+    OptionInputs cam = ceu;
+    cam.american = true;
+    OptionOutputs ceo{}, cao{};
+    check(option_eval(ceu, ceo) && option_eval(cam, cao), "american call eval");
+    check(near(cao.price, ceo.price, 0.02L), "american call equals european without carry");
+    check(cao.early_exercise_premium < 0.02L, "american call no early premium without carry");
+    check(cao.delta > 0 && cao.delta < 1 && cao.gamma > 0, "american call greeks");
+
+    // High carry makes early exercise of an American call valuable.
+    OptionInputs cq = ceu;
+    cq.carry = 0.08L;
+    OptionInputs cq_am = cq;
+    cq_am.american = true;
+    OptionOutputs cq_eo{}, cq_ao{};
+    check(option_eval(cq, cq_eo) && option_eval(cq_am, cq_ao), "american call carry eval");
+    check(cq_ao.price > cq_eo.price + 0.2L && cq_ao.early_exercise_premium > 0.2L,
+          "american call carry early premium");
+
+    // Deep ITM put is worth at least immediate intrinsic and bounded by K.
+    OptionInputs deep = base(false);
+    deep.carry = 0;
+    deep.spot = 60;
+    deep.strike = 100;
+    deep.american = true;
+    deep.steps = 200;
+    OptionOutputs deepo{};
+    check(option_eval(deep, deepo) && deepo.price >= deepo.intrinsic - 1e-6L && deepo.price <= 100.0L,
+          "american deep itm bounds");
+    check(near(deepo.intrinsic, 40, 1e-12L), "american immediate intrinsic");
+
+    // Implied volatility round trip on the binomial tree.
+    OptionInputs iv = base(false);
+    iv.carry = 0;
+    iv.american = true;
+    iv.steps = 200;
+    OptionOutputs ivo{}, io{};
+    check(option_eval(iv, ivo), "american iv base");
+    check(option_implied(iv, ivo.price, io) && io.ok, "american implied solve");
+    check(near(io.iv, iv.vol, 1e-3L), "american implied round trip");
+    check(io.american && io.steps == 200 && near(io.early_exercise_premium, ivo.early_exercise_premium, 1e-4L),
+          "american implied greeks metadata");
+
+    // Step clamp and no-arbitrage rejection.
+    OptionInputs small = am;
+    small.steps = 4;
+    OptionOutputs so{};
+    check(option_eval(small, so) && so.steps == 16, "american steps clamped");
+    OptionOutputs bad{};
+    check(!option_implied(deep, 10.0L, bad), "american below intrinsic rejected");
+    check(!option_implied(am, 1000.0L, bad), "american above upper bound rejected");
+}
+
 void test_implied_and_parity() {
     using namespace trading_study;
     const long double vols[] = {0.08L, 0.2L, 0.55L};
@@ -143,6 +216,7 @@ void test_implied_and_parity() {
 
 int main() {
     test_pricing_and_greeks();
+    test_american();
     test_implied_and_parity();
     if (g_fails != 0) {
         std::fprintf(stderr, "option model checks failed: %d\n", g_fails);

@@ -69,6 +69,7 @@
 #include "ops/federation.hpp"
 #include "ops/ops_attention.hpp"
 #include "ops/proc_stats.hpp"
+#include "study/bar_indicators.hpp"
 #include "study/cross_section.hpp"
 #include "study/option_analytics.hpp"
 #include "pitlane/ops/seats.hpp"
@@ -7395,6 +7396,12 @@ private:
             post_research_option(req, resp);
             return true;
         }
+        if (std::strcmp(req.path, "/api/research/indicators") == 0) {
+            if (std::strcmp(req.method, "POST") != 0) return method_denied(resp);
+            if (!allow(sess, pitlane::kPermOpsView, resp)) return true;
+            post_research_indicators(req, resp);
+            return true;
+        }
         if (std::strcmp(req.path, "/api/research/cross") == 0) {
             if (std::strcmp(req.method, "POST") != 0) return method_denied(resp);
             if (!allow(sess, pitlane::kPermOpsView, resp)) return true;
@@ -8304,6 +8311,21 @@ private:
         (void)trading_ops::key_i64(req.body, req.body_len, "price_x10000", price4);
         (void)trading_ops::key_i64(req.body, req.body_len, "call_x10000", call_price4);
         (void)trading_ops::key_i64(req.body, req.body_len, "put_x10000", put_price4);
+        char style_s[16]{};
+        bool american = false;
+        if (trading_ops::key_str(req.body, req.body_len, "style", style_s, sizeof style_s) && style_s[0]) {
+            if (std::strcmp(style_s, "A") == 0 || std::strcmp(style_s, "a") == 0 ||
+                std::strcmp(style_s, "american") == 0 || std::strcmp(style_s, "AMERICAN") == 0)
+                american = true;
+            else if (std::strcmp(style_s, "E") == 0 || std::strcmp(style_s, "e") == 0 ||
+                     std::strcmp(style_s, "european") == 0 || std::strcmp(style_s, "EUROPEAN") == 0)
+                american = false;
+            else
+                return bad(resp, "style");
+        }
+        int64_t steps_v = 200;
+        (void)trading_ops::key_i64(req.body, req.body_len, "steps", steps_v);
+        if (steps_v < 16 || steps_v > 1024) return bad(resp, "steps");
         if (rate_ppm < -500000 || rate_ppm > 500000 || carry_ppm < -500000 || carry_ppm > 500000 ||
             vol_ppm < 0 || vol_ppm > 5000000 || price4 < 0 || call_price4 < 0 || put_price4 < 0)
             return bad(resp, "option params");
@@ -8315,6 +8337,8 @@ private:
         in.ttm_years = static_cast<long double>(days) / 365.0L;
         in.rate = static_cast<long double>(rate_ppm) / 1000000.0L;
         in.carry = static_cast<long double>(carry_ppm) / 1000000.0L;
+        in.american = american;
+        in.steps = static_cast<int>(steps_v);
         trading_study::OptionOutputs out{};
         bool ok = false;
         const bool use_iv = price4 > 0;
@@ -8338,18 +8362,106 @@ private:
                                                          sizeof pnote);
         }
         Out o{json_, kJsonCap, 0};
-        o.add("{\"code\":0,\"type\":\"%s\",\"mode\":\"%s\",\"price\":%.8f,\"intrinsic\":%.8f,"
-              "\"time_value\":%.8f,\"iv_pct\":%.6f,\"delta\":%.8f,\"gamma\":%.10f,\"vega\":%.8f,"
-              "\"theta\":%.8f,\"rho\":%.8f,\"synthetic_fwd\":%.8f,\"implied_carry_pct\":%.6f,"
-              "\"parity\":%u,\"note\":",
-              call ? "C" : "P", use_iv ? "iv" : "price", static_cast<double>(out.price),
-              static_cast<double>(out.intrinsic), static_cast<double>(out.time_value),
-              static_cast<double>(out.iv * 100.0L), static_cast<double>(out.delta), static_cast<double>(out.gamma),
-              static_cast<double>(out.vega / 100.0L), static_cast<double>(out.theta / 365.0L),
-              static_cast<double>(out.rho / 100.0L), static_cast<double>(par_fwd),
+        o.add("{\"code\":0,\"type\":\"%s\",\"style\":\"%s\",\"mode\":\"%s\",\"steps\":%d,\"price\":%.8f,"
+              "\"intrinsic\":%.8f,\"time_value\":%.8f,\"iv_pct\":%.6f,\"delta\":%.8f,\"gamma\":%.10f,"
+              "\"vega\":%.8f,\"theta\":%.8f,\"rho\":%.8f,\"early_exercise_premium\":%.8f,"
+              "\"synthetic_fwd\":%.8f,\"implied_carry_pct\":%.6f,\"parity\":%u,\"note\":",
+              call ? "C" : "P", american ? "A" : "E", use_iv ? "iv" : "price", out.steps,
+              static_cast<double>(out.price), static_cast<double>(out.intrinsic),
+              static_cast<double>(out.time_value), static_cast<double>(out.iv * 100.0L),
+              static_cast<double>(out.delta), static_cast<double>(out.gamma), static_cast<double>(out.vega / 100.0L),
+              static_cast<double>(out.theta / 365.0L), static_cast<double>(out.rho / 100.0L),
+              static_cast<double>(out.early_exercise_premium), static_cast<double>(par_fwd),
               static_cast<double>(par_carry * 100.0L), par_ok ? 1u : 0u);
-        json_str(o, par_ok ? "put-call parity forward" : (use_iv ? "implied vol solved" : "bsm price/greeks"));
+        json_str(o, par_ok ? "put-call parity forward"
+                           : (use_iv ? "implied vol solved" : (american ? "crr american price/greeks" : "bsm price/greeks")));
         o.add("}");
+        resp.json(200, json_, static_cast<uint32_t>(o.n));
+        return true;
+    }
+
+    bool post_research_indicators(const pitlane::HttpReq& req, pitlane::HttpResp& resp) noexcept {
+        char raw[512]{};
+        if (!trading_ops::key_str(req.body, req.body_len, "path", raw, sizeof raw) || !raw[0])
+            return bad(resp, "path");
+        char path[640]{};
+        if (!resolve_input_path(raw, path, sizeof path)) return bad(resp, "path");
+        int64_t v = 0;
+        trading_study::BarIndicatorSpec spec{};
+        if (trading_ops::key_i64(req.body, req.body_len, "window", v)) spec.window = static_cast<int>(v);
+        if (trading_ops::key_i64(req.body, req.body_len, "alpha_ppm", v))
+            spec.alpha = static_cast<long double>(v) / 1000000.0L;
+        if (trading_ops::key_i64(req.body, req.body_len, "periods_per_year", v))
+            spec.periods_per_year = static_cast<long double>(v);
+        if (trading_ops::key_i64(req.body, req.body_len, "max_symbols", v)) spec.max_symbols = static_cast<int>(v);
+        char hz[128]{};
+        if (trading_ops::key_str(req.body, req.body_len, "horizons", hz, sizeof hz) && hz[0]) {
+            spec.n_horizons = 0;
+            const char* p = hz;
+            while (*p && spec.n_horizons < 8) {
+                char* end = nullptr;
+                const long hv = std::strtol(p, &end, 10);
+                if (end == p) break;
+                spec.horizons[spec.n_horizons++] = static_cast<int>(hv);
+                p = end;
+                while (*p == ' ' || *p == ',') ++p;
+            }
+        }
+        char sym[32]{};
+        if (trading_ops::key_str(req.body, req.body_len, "symbol", sym, sizeof sym) && sym[0])
+            std::snprintf(spec.symbol_filter, sizeof spec.symbol_filter, "%s", sym);
+        if (spec.window < 2 || spec.window > 1024 || !(spec.alpha > 0 && spec.alpha <= 1.0L) ||
+            !(spec.periods_per_year > 0 && spec.periods_per_year <= 10000.0L) || spec.max_symbols < 1 ||
+            spec.max_symbols > 32 || spec.n_horizons < 0 || spec.n_horizons > 8)
+            return bad(resp, "indicator params");
+        for (int i = 0; i < spec.n_horizons; ++i)
+            if (spec.horizons[i] < 2 || spec.horizons[i] > 512) return bad(resp, "horizons");
+        std::vector<trading_study::BarRow> rows;
+        char err[64]{};
+        int64_t skipped = 0;
+        if (!trading_study::load_bar_csv(path, rows, err, sizeof err, 20000, &skipped)) return fail(resp, err);
+        trading_study::BarIndicatorResult res{};
+        if (!trading_study::bar_indicators_compute(rows, spec, res) || !res.ok)
+            return fail(resp, res.note[0] ? res.note : "bar indicators failed");
+        Out o{json_, kJsonCap, 0};
+        o.add("{\"code\":0,\"state\":\"done\",\"path\":");
+        json_str(o, raw);
+        o.add(",\"rows\":%lld,\"skipped\":%lld,\"window\":%d,\"alpha\":%.6f,\"periods_per_year\":%.0f,"
+              "\"symbols_total\":%lld,\"count\":%d,\"note\":",
+              static_cast<long long>(res.rows), static_cast<long long>(skipped), spec.window,
+              static_cast<double>(spec.alpha), static_cast<double>(spec.periods_per_year),
+              static_cast<long long>(res.symbols_total), res.n_symbols);
+        json_str(o, res.note);
+        o.add(",\"symbols\":[");
+        for (int i = 0; i < res.n_symbols; ++i) {
+            const auto& s = res.syms[i];
+            if (i) o.add(",");
+            o.add("{\"symbol\":");
+            json_str(o, s.symbol);
+            o.add(",\"bars\":%lld,\"first_ts_us\":%lld,\"last_ts_us\":%lld,"
+                  "\"c2c_vol\":%.8f,\"parkinson_vol\":%.8f,\"garman_klass_vol\":%.8f,"
+                  "\"rogers_satchell_vol\":%.8f,\"yang_zhang_vol\":%.8f,\"vol_rank_ppm\":%lld,"
+                  "\"amihud\":%.8g,\"amihud_basis\":%u,\"corwin_schultz_ppm\":%.4f,\"amplitude_ppm\":%.4f,"
+                  "\"cone\":[",
+                  static_cast<long long>(s.bars), static_cast<long long>(s.first_ts_us),
+                  static_cast<long long>(s.last_ts_us), static_cast<double>(s.c2c_vol),
+                  static_cast<double>(s.parkinson_vol), static_cast<double>(s.garman_klass_vol),
+                  static_cast<double>(s.rogers_satchell_vol), static_cast<double>(s.yang_zhang_vol),
+                  static_cast<long long>(s.vol_rank_ppm), static_cast<double>(s.amihud),
+                  static_cast<unsigned>(s.amihud_basis), static_cast<double>(s.corwin_schultz_ppm),
+                  static_cast<double>(s.amplitude_ppm));
+            for (int k = 0; k < s.n_cone; ++k) {
+                const auto& c = s.cone[k];
+                if (k) o.add(",");
+                o.add("{\"horizon\":%d,\"current\":%.8f,\"min\":%.8f,\"p25\":%.8f,\"median\":%.8f,"
+                      "\"p75\":%.8f,\"max\":%.8f,\"percentile_ppm\":%lld}",
+                      c.horizon, static_cast<double>(c.current), static_cast<double>(c.min),
+                      static_cast<double>(c.p25), static_cast<double>(c.median), static_cast<double>(c.p75),
+                      static_cast<double>(c.max), static_cast<long long>(c.percentile_ppm));
+            }
+            o.add("]}");
+        }
+        o.add("]}");
         resp.json(200, json_, static_cast<uint32_t>(o.n));
         return true;
     }
@@ -8651,7 +8763,9 @@ private:
         o.add(",\"groups\":%u,\"long_groups\":%u,\"short_groups\":%u,\"top_k\":%u,\"preprocess\":%u,"
               "\"fee_ppm\":%lld,\"periods\":%lld,\"rows\":%lld,\"rank_ic_ppm\":%lld,\"hit_ppm\":%lld,"
               "\"long_mean_ppm\":%lld,\"short_mean_ppm\":%lld,\"ls_mean_ppm\":%lld,\"long_total_ppm\":%lld,"
-              "\"ls_total_ppm\":%lld,\"ls_net_total_ppm\":%lld,\"cost_total_ppm\":%lld,\"target_ts_us\":%lld,"
+              "\"ls_total_ppm\":%lld,\"ls_net_total_ppm\":%lld,\"cost_total_ppm\":%lld,\"ic_std_ppm\":%lld,"
+              "\"ic_ir_milli\":%lld,\"win_ppm\":%lld,\"pnl_ratio_milli\":%lld,\"long_turnover_ppm\":%lld,"
+              "\"short_turnover_ppm\":%lld,\"ls_turnover_ppm\":%lld,\"target_ts_us\":%lld,"
               "\"excess_ppm\":%lld,\"info_ratio_milli\":%lld,\"tracking_error_milli\":%lld,\"beta_milli\":%lld,"
               "\"alpha_ppm\":%lld,\"excess_dd_ppm\":%lld,\"group_mean\":[",
               static_cast<unsigned>(cr.groups), static_cast<unsigned>(cr.long_groups),
@@ -8662,7 +8776,11 @@ private:
               static_cast<long long>(cr.long_mean_ppm), static_cast<long long>(cr.short_mean_ppm),
               static_cast<long long>(cr.ls_mean_ppm), static_cast<long long>(cr.long_total_ppm),
               static_cast<long long>(cr.ls_total_ppm), static_cast<long long>(cr.ls_net_total_ppm),
-              static_cast<long long>(cr.cost_total_ppm), static_cast<long long>(cr.target_ts_us),
+              static_cast<long long>(cr.cost_total_ppm), static_cast<long long>(cr.ic_std_ppm),
+              static_cast<long long>(cr.ic_ir_milli), static_cast<long long>(cr.win_ppm),
+              static_cast<long long>(cr.pnl_ratio_milli), static_cast<long long>(cr.long_turnover_ppm),
+              static_cast<long long>(cr.short_turnover_ppm), static_cast<long long>(cr.ls_turnover_ppm),
+              static_cast<long long>(cr.target_ts_us),
               static_cast<long long>(cr.report.excess_ppm), static_cast<long long>(cr.report.info_ratio_milli),
               static_cast<long long>(cr.report.tracking_error_milli), static_cast<long long>(cr.report.beta_milli),
               static_cast<long long>(cr.report.alpha_ppm), static_cast<long long>(cr.report.excess_dd_ppm));

@@ -15,6 +15,7 @@
 #include <cstring>
 #include <numeric>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace trading_study {
@@ -50,6 +51,36 @@ struct CrossTarget {
     int64_t weight_ppm{0};
 };
 
+struct CrossWeight {
+    uint32_t name{0};
+    int64_t weight_ppm{0};
+};
+
+inline int64_t cross_turnover(const std::vector<CrossWeight>& prev, const std::vector<CrossWeight>& cur) noexcept {
+    if (prev.empty() && cur.empty()) return 0;
+    std::vector<CrossWeight> a = prev;
+    std::vector<CrossWeight> b = cur;
+    std::sort(a.begin(), a.end(), [](const CrossWeight& x, const CrossWeight& y) { return x.name < y.name; });
+    std::sort(b.begin(), b.end(), [](const CrossWeight& x, const CrossWeight& y) { return x.name < y.name; });
+    std::size_t i = 0, j = 0;
+    int64_t sum = 0;
+    while (i < a.size() || j < b.size()) {
+        if (j >= b.size() || (i < a.size() && a[i].name < b[j].name)) {
+            sum += a[i].weight_ppm < 0 ? -a[i].weight_ppm : a[i].weight_ppm;
+            ++i;
+        } else if (i >= a.size() || b[j].name < a[i].name) {
+            sum += b[j].weight_ppm < 0 ? -b[j].weight_ppm : b[j].weight_ppm;
+            ++j;
+        } else {
+            const int64_t d = b[j].weight_ppm - a[i].weight_ppm;
+            sum += d < 0 ? -d : d;
+            ++i;
+            ++j;
+        }
+    }
+    return sum / 2;
+}
+
 struct CrossResult {
     bool ok{false};
     uint8_t groups{5};
@@ -71,6 +102,13 @@ struct CrossResult {
     int64_t ls_total_ppm{0};
     int64_t ls_net_total_ppm{0};
     int64_t cost_total_ppm{0};
+    int64_t ic_std_ppm{0};
+    int64_t ic_ir_milli{0};
+    int64_t win_ppm{0};
+    int64_t pnl_ratio_milli{0};
+    int64_t long_turnover_ppm{0};
+    int64_t short_turnover_ppm{0};
+    int64_t ls_turnover_ppm{0};
     int64_t target_ts_us{0};
     int32_t long_n{0};
     CrossTarget long_targets[16]{};
@@ -216,12 +254,16 @@ inline bool run_cross_section(const std::vector<PanelRow>& rows, const CrossSpec
     std::vector<int64_t> long_rets;
     long double ic_sum = 0;
     int64_t ic_hits = 0;
+    std::vector<long double> ic_list;
     int64_t group_sum[10]{};
     int64_t periods = 0;
     int64_t periods_long = 0;
     int64_t rows_used = 0;
     std::vector<long double> last_factor;
     std::vector<PanelRow> last_rows;
+    std::vector<CrossWeight> prev_long, prev_short;
+    int64_t long_turn_sum = 0, short_turn_sum = 0, turn_trans = 0;
+    bool have_prev = false;
 
     std::size_t pos = 0;
     while (pos < sorted.size()) {
@@ -245,6 +287,7 @@ inline bool run_cross_section(const std::vector<PanelRow>& rows, const CrossSpec
             const std::vector<long double> rr = cross_ranks(ret);
             const long double ic = cross_corr(rf, rr);
             ic_sum += ic;
+            ic_list.push_back(ic);
             if (ic > 0) ++ic_hits;
 
             std::vector<int> order(static_cast<std::size_t>(n));
@@ -303,7 +346,8 @@ inline bool run_cross_section(const std::vector<PanelRow>& rows, const CrossSpec
                 arr[cnt].weight_ppm = weight_ppm;
                 ++cnt;
             };
-            auto collect = [&](CrossTarget* arr, int32_t& cnt, bool long_side) {
+            auto collect = [&](CrossTarget* arr, int32_t& cnt, bool long_side,
+                               std::vector<CrossWeight>& weights) {
                 std::vector<int> picks;
                 if (out.top_k > 0) {
                     if (long_side) {
@@ -321,11 +365,28 @@ inline bool run_cross_section(const std::vector<PanelRow>& rows, const CrossSpec
                     for (int i = 0; i < end_i; ++i) picks.push_back(order[static_cast<std::size_t>(i)]);
                 }
                 if (picks.empty()) return;
-                const int64_t w = 1000000 / static_cast<int64_t>(picks.size());
-                for (int idx : picks) add_target(arr, cnt, idx, w);
+                weights.clear();
+                const int64_t base_w = 1000000 / static_cast<int64_t>(picks.size());
+                const int64_t rem = 1000000 - base_w * static_cast<int64_t>(picks.size());
+                for (std::size_t pi = 0; pi < picks.size(); ++pi) {
+                    const int idx = picks[pi];
+                    const int64_t w = base_w + (pi + 1 == picks.size() ? rem : 0);
+                    const uint32_t nm = sorted[pos + static_cast<std::size_t>(idx)].name;
+                    weights.push_back(CrossWeight{nm, w});
+                    add_target(arr, cnt, idx, w);
+                }
             };
-            collect(out.long_targets, out.long_n, true);
-            collect(out.short_targets, out.short_n, false);
+            std::vector<CrossWeight> cur_long, cur_short;
+            collect(out.long_targets, out.long_n, true, cur_long);
+            collect(out.short_targets, out.short_n, false, cur_short);
+            if (have_prev) {
+                long_turn_sum += cross_turnover(prev_long, cur_long);
+                short_turn_sum += cross_turnover(prev_short, cur_short);
+                ++turn_trans;
+            }
+            prev_long.swap(cur_long);
+            prev_short.swap(cur_short);
+            have_prev = true;
         }
         pos = end;
     }
@@ -334,6 +395,34 @@ inline bool run_cross_section(const std::vector<PanelRow>& rows, const CrossSpec
     out.rows = rows_used;
     out.rank_ic_ppm = static_cast<int64_t>(std::llround(ic_sum / periods * 1000000.0L));
     out.hit_ppm = ic_hits * 1000000 / periods;
+    {
+        const long double mean = ic_sum / static_cast<long double>(periods);
+        long double var = 0;
+        for (long double x : ic_list) var += (x - mean) * (x - mean);
+        var /= static_cast<long double>(periods);
+        const long double sd = var > 0 ? std::sqrt(static_cast<double>(var)) : 0.0L;
+        out.ic_std_ppm = static_cast<int64_t>(std::llround(sd * 1000000.0L));
+        out.ic_ir_milli = sd > 1e-9L ? static_cast<int64_t>(std::llround(mean / sd * 1000.0L)) : 0;
+    }
+    {
+        int64_t wins = 0;
+        int64_t gross_profit = 0, gross_loss = 0;
+        for (int64_t r : ls_net_rets) {
+            if (r > 0) {
+                ++wins;
+                gross_profit += r;
+            } else if (r < 0) {
+                gross_loss += -r;
+            }
+        }
+        out.win_ppm = wins * 1000000 / periods;
+        out.pnl_ratio_milli = gross_loss > 0 ? gross_profit * 1000 / gross_loss : 0;
+    }
+    if (turn_trans > 0) {
+        out.long_turnover_ppm = long_turn_sum / turn_trans;
+        out.short_turnover_ppm = short_turn_sum / turn_trans;
+        out.ls_turnover_ppm = (out.long_turnover_ppm + out.short_turnover_ppm) / 2;
+    }
     for (int g = 0; g < out.groups; ++g) out.group_mean_ppm[g] = group_sum[g] / periods;
     int64_t ls_gross_mean = 0;
     for (int64_t r : ls_net_rets) ls_gross_mean += r + out.fee_ppm;
