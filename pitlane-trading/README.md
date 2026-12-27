@@ -11,7 +11,7 @@ Every panel reads the same rings, books, and strategy slots the C++ calls use; m
 | Systems overview | Ops |
 | --- | --- |
 | ![Systems overview](../doc/images/console-systems-en.jpg) | ![Ops tab](../doc/images/console-ops-en.jpg) |
-| ![Trade tab](../doc/images/console-trade-20261226-en.jpg) | ![Research tab](../doc/images/console-research-20261226-en.jpg) |
+| ![Trade tab](../doc/images/console-trade-20261226-en.jpg) | ![Research tab](../doc/images/console-research-20261227-en.jpg) |
 
 ## Unified strategy performance and charts
 

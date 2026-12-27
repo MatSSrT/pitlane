@@ -11,7 +11,7 @@
 | 系统总览 | 运维 |
 | --- | --- |
 | ![系统总览页](../doc/images/console-systems-zh.jpg) | ![运维页](../doc/images/console-ops-zh.jpg) |
-| ![交易页](../doc/images/console-trade-20261226-zh.jpg) | ![研究页](../doc/images/console-research-20261226-zh.jpg) |
+| ![交易页](../doc/images/console-trade-20261226-zh.jpg) | ![研究页](../doc/images/console-research-20261227-zh.jpg) |
 
 ## 统一策略表现与图表
 

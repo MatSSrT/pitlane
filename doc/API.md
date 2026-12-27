@@ -32,12 +32,12 @@ The implementation lives in the separate `pitlane_parquet` static library (`PITL
 
 ## Console screenshots
 
-The web console in `pitlane-trading` (`pitlane-trading/client/index.html`) uses a multi-system shell over the same rings, books, and strategy slots the C++ calls use below: there is no global system dropdown, header system pills show status and focus, the Systems tab is a unified operations wall, and every other tab embeds one unified cross-system view (`legacy.html?embed=1&unified=1`) that merges quotes/accounts/orders/positions/clearing/processes and routes actions by account/counter/product, synchronizing reference/monitor/risk-limit writes to every system; remote systems are filtered by the current live/test login mode. These are the key frames from a 2026-12-26 single-host live run (the redundant per-tab status strips are gone, and the Systems tab summarizes alarms, role heartbeats, and host health as operator attention items):
+The web console in `pitlane-trading` (`pitlane-trading/client/index.html`) uses a multi-system shell over the same rings, books, and strategy slots the C++ calls use below: there is no global system dropdown, header system pills show status and focus, the Systems tab is a unified operations wall, and every other tab embeds one unified cross-system view (`legacy.html?embed=1&unified=1`) that merges quotes/accounts/orders/positions/clearing/processes and routes actions by account/counter/product, synchronizing reference/monitor/risk-limit writes to every system; remote systems are filtered by the current live/test login mode. These are the key frames from a 2026-12-26/27 single-host live run (the Research frame was refreshed on 2026-12-27 with the daily volatility/liquidity indicator and American option cards; the other tabs are from 2026-12-26. The redundant per-tab status strips are gone, and the Systems tab summarizes alarms, role heartbeats, and host health as operator attention items):
 
 | Systems overview | Ops |
 | --- | --- |
 | ![Systems overview](images/console-systems-en.jpg) | ![Ops tab](images/console-ops-en.jpg) |
-| ![Trade tab](images/console-trade-20261226-en.jpg) | ![Research tab](images/console-research-20261226-en.jpg) |
+| ![Trade tab](images/console-trade-20261226-en.jpg) | ![Research tab](images/console-research-20261227-en.jpg) |
 
 The Data tab adds quote/trade/order quality checks, cleaned CSV export, minute bars with session filters, minute completeness, daily-bar scoring, multi-source fusion, and data-file freshness checks beyond the block tape viewer; Clearing includes clearing tasks, the final report, settlement-detail/custody reconciliation with A/B class fields, ETF create/redeem expansion, and account-day fee split; the Following tab shows trade-record PnL with close/open/preclose/TWAP/VWAP marks, live-book positions, dynamic scale, and merged model/live NAV reports.
 

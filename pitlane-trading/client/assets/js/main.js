@@ -289,7 +289,7 @@ const I18N = {
     crossLsMean: "多空均值", crossLsTotal: "多空净收益", crossCost: "成本合计", crossPeriods: "期数",
     crossICIR: "ICIR", crossWin: "胜率", crossPnlRatio: "盈亏比", crossTurnover: "换手",
     indTitle: "日线波动率与流动性指标", indPath: "日线 CSV", indWindow: "滚动窗口",
-    indPeriods: "年化周期", indHorizons: "波动率锥期限", indSymbol: "标的筛选", indRun: "计算指标",
+    indPeriods: "年化周期", indHorizons: "波动率锥期限", indSymbol: "标的筛选", indSymbolPh: "留空=全部", indRun: "计算指标",
     indHint: "CSV 列：symbol,name 或 symbol,date,open,high,low,close,volume[,amount/prev_close]；计算 C2C/Parkinson/GK/RSY/Yang-Zhang 年化波动率、Amihud 非流动性、Corwin-Schultz 高低价差与波动率锥历史分位。",
     indVolTable: "最新波动率与流动性指标", indConeTitle: "波动率锥（首个标的）",
     indSymbolCol: "标的", indBars: "样本", indC2C: "C2C 波动率", indParkinson: "Parkinson",
@@ -642,14 +642,14 @@ const I18N = {
     btRef: "reference CSV", btPnlRatio: "pnl ratio", btTrackingError: "tracking error", btBeta: "Beta",
     btAlpha: "Alpha", btExcessDd: "excess drawdown", btRoundTrips: "round trips",
     optTitle: "Option pricing & Greeks", optType: "Type", optCall: "Call C", optPut: "Put P",
-    optStyle: "Exercise style", optEuropean: "European E", optAmerican: "American A", optSteps: "Tree steps",
+    optStyle: "Style", optEuropean: "European", optAmerican: "American", optSteps: "Steps",
     optSpot: "Spot", optStrike: "Strike", optDays: "Days to expiry", optRate: "Risk-free rate %",
-    optCarry: "Carry / dividend %", optVol: "Volatility %", optPrice: "Option price (optional, solve IV)",
-    optCallPx: "Call price (optional)", optPutPx: "Put price (optional)", optRun: "Calculate",
-    optHint: "European uses generalized BSM and American uses a CRR binomial tree with early exercise; when both call and put prices are given, synthetic forward and implied carry use put-call parity; a non-zero option price solves implied volatility first.",
+    optCarry: "Carry / dividend %", optVol: "Volatility %", optPrice: "Price (IV if set)",
+    optCallPx: "Call px", optPutPx: "Put px", optRun: "Calculate",
+    optHint: "European: BSM; American: CRR tree with early exercise. Call/put prices enable parity forward/carry; a non-zero option price solves IV first.",
     optPriceK: "Theoretical price", optIV: "Implied vol", optDelta: "Delta", optGamma: "Gamma", optVega: "Vega / 1%",
     optTheta: "Theta / day", optRho: "Rho / 1%", optSynFwd: "Synthetic forward", optCarryImp: "Implied carry",
-    optEarlyPrem: "Early exercise premium",
+    optEarlyPrem: "Early exercise prem.",
     crossTitle: "Cross-section factor evaluation", crossPanel: "Panel CSV", crossGroups: "Groups",
     crossLong: "Long groups", crossShort: "Short groups", crossTopK: "Top-K", crossFee: "Cost ppm",
     crossWinsor: "Winsor K", crossPreprocess: "Preprocess", crossPpWinsor: "MAD winsorize",
@@ -663,8 +663,9 @@ const I18N = {
     crossICIR: "ICIR", crossWin: "Win rate", crossPnlRatio: "PnL ratio", crossTurnover: "Turnover",
     indTitle: "Daily vol & liquidity indicators", indPath: "Daily CSV", indWindow: "Rolling window",
     indPeriods: "Periods per year", indHorizons: "Vol cone horizons", indSymbol: "Symbol filter",
+    indSymbolPh: "blank = all",
     indRun: "Compute indicators",
-    indHint: "CSV columns: symbol,name or symbol,date,open,high,low,close,volume[,amount/prev_close]; computes annualized C2C/Parkinson/GK/RSY/Yang-Zhang volatility, Amihud illiquidity, Corwin-Schultz high-low spread and volatility-cone percentiles.",
+    indHint: "CSV: symbol/name,date,open,high,low,close[,volume][,amount/prev_close]; annualized C2C/Parkinson/GK/RSY/Yang-Zhang vol, Amihud, Corwin-Schultz spread and vol-cone percentiles.",
     indVolTable: "Latest volatility & liquidity indicators", indConeTitle: "Volatility cone (first symbol)",
     indSymbolCol: "Symbol", indBars: "Bars", indC2C: "C2C vol", indParkinson: "Parkinson",
     indGK: "Garman-Klass", indRSY: "Rogers-Satchell", indYZ: "Yang-Zhang", indPct: "Percentile",
@@ -1771,6 +1772,7 @@ function applyLang() {
   if ($("d_find")) $("d_find").placeholder = t("dSearchHint");
   if ($("pr_find")) $("pr_find").placeholder = t("dSearchHint");
   if ($("cr_find")) $("cr_find").placeholder = t("dSearchHint");
+  if ($("ind_symbol")) $("ind_symbol").placeholder = t("indSymbolPh");
   localStorage.setItem("pitlane_lang", lang);
   renderMode();
   renderAlarms();

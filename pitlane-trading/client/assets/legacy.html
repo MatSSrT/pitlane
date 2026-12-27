@@ -268,7 +268,7 @@
         <label><span data-t="indWindow">滚动窗口</span><input id="ind_window" type="number" min="2" max="1024" value="20"></label>
         <label><span data-t="indPeriods">年化周期</span><input id="ind_periods" type="number" min="1" max="10000" value="252"></label>
         <label><span data-t="indHorizons">波动率锥期限</span><input id="ind_horizons" value="5,10,20,60,120"></label>
-        <label><span data-t="indSymbol">标的筛选</span><input id="ind_symbol" placeholder="留空=全部"></label>
+        <label><span data-t="indSymbol">标的筛选</span><input id="ind_symbol" data-t-ph="indSymbolPh"></label>
         <button type="submit" data-t="indRun">计算指标</button>
         <span id="ind_status" class="pill">-</span>
       </form>
