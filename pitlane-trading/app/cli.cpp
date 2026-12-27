@@ -51,6 +51,40 @@ void parse_args(int argc, char** argv, Options& out) noexcept {
             out.skip_locked = std::strtoll(argv[++i], nullptr, 10);
         else if (std::strcmp(argv[i], "--data-catalog") == 0 && i + 1 < argc)
             out.data_catalog_dir = argv[++i];
+        else if (std::strcmp(argv[i], "--data-dict") == 0)
+            out.data_dict = true;
+        else if (std::strcmp(argv[i], "--data-preview") == 0 && i + 1 < argc)
+            out.data_preview = argv[++i];
+        else if (std::strcmp(argv[i], "--data-preview-limit") == 0 && i + 1 < argc)
+            out.data_preview_limit = std::strtoll(argv[++i], nullptr, 10);
+        else if (std::strcmp(argv[i], "--data-preview-offset") == 0 && i + 1 < argc)
+            out.data_preview_offset = std::strtoll(argv[++i], nullptr, 10);
+        else if (std::strcmp(argv[i], "--data-preview-fields") == 0 && i + 1 < argc)
+            out.data_preview_fields = argv[++i];
+        else if (std::strcmp(argv[i], "--signal-delay-bars") == 0 && i + 1 < argc)
+            out.signal_delay_bars = std::strtoll(argv[++i], nullptr, 10);
+        else if (std::strcmp(argv[i], "--participation-ppm") == 0 && i + 1 < argc)
+            out.participation_ppm = std::strtoll(argv[++i], nullptr, 10);
+        else if (std::strcmp(argv[i], "--impact-coeff-ppm") == 0 && i + 1 < argc)
+            out.impact_coeff_ppm = std::strtoll(argv[++i], nullptr, 10);
+        else if (std::strcmp(argv[i], "--ref") == 0 && i + 1 < argc)
+            out.ref_path = argv[++i];
+        else if (std::strcmp(argv[i], "--cross-panel") == 0 && i + 1 < argc)
+            out.cross_panel = argv[++i];
+        else if (std::strcmp(argv[i], "--cross-groups") == 0 && i + 1 < argc)
+            out.cross_groups = std::strtoll(argv[++i], nullptr, 10);
+        else if (std::strcmp(argv[i], "--cross-long-groups") == 0 && i + 1 < argc)
+            out.cross_long_groups = std::strtoll(argv[++i], nullptr, 10);
+        else if (std::strcmp(argv[i], "--cross-short-groups") == 0 && i + 1 < argc)
+            out.cross_short_groups = std::strtoll(argv[++i], nullptr, 10);
+        else if (std::strcmp(argv[i], "--cross-top-k") == 0 && i + 1 < argc)
+            out.cross_top_k = std::strtoll(argv[++i], nullptr, 10);
+        else if (std::strcmp(argv[i], "--cross-preprocess") == 0 && i + 1 < argc)
+            out.cross_preprocess = std::strtoll(argv[++i], nullptr, 10);
+        else if (std::strcmp(argv[i], "--cross-fee-ppm") == 0 && i + 1 < argc)
+            out.cross_fee_ppm = std::strtoll(argv[++i], nullptr, 10);
+        else if (std::strcmp(argv[i], "--cross-winsor-k") == 0 && i + 1 < argc)
+            out.cross_winsor_k = std::strtoll(argv[++i], nullptr, 10);
         else if (std::strcmp(argv[i], "--maker-qty") == 0 && i + 1 < argc)
             out.maker_qty = std::strtoll(argv[++i], nullptr, 10);
         else if (std::strcmp(argv[i], "--maker-join") == 0 && i + 1 < argc)
@@ -139,6 +173,11 @@ void print_usage() noexcept {
                  "[--buckets N] [--rebalance-threshold-ppm N] [--max-spread-ppm N] [--min-top-qty N] "
                  "[--slippage-ppm N] [--allow-short 0|1] [--skip-locked 0|1]\n"
                  "  data catalog: --data-catalog DIR\n"
+                 "  data preview: --data-preview PATH [--data-preview-limit N] [--data-preview-offset N] [--data-preview-fields a,b]\n"
+                 "  data dictionary: --data-dict\n"
+                 "  portfolio risk: --signal-delay-bars N --participation-ppm N --impact-coeff-ppm N --ref FILE\n"
+                 "  cross-section: --cross-panel PANEL [--cross-groups N] [--cross-long-groups N] [--cross-short-groups N] "
+                 "[--cross-top-k N] [--cross-preprocess MASK] [--cross-fee-ppm N] [--cross-winsor-k N]\n"
                  "  access layer: --mbo-feed TAPE|UNIX_SOCKET|udp://GROUP:PORT "
                  "[--mbo-feed-alt UNIX_SOCKET|udp://GROUP:PORT] "
                  "--mbo-snapshot FILE --mbo-venue N --mbo-tick N --mbo-slots N\n"

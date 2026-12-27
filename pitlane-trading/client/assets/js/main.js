@@ -259,7 +259,20 @@ const I18N = {
     btAllowShort: "允许做空", btSkipLocked: "跳过锁价盘口",
     btPortHint: "「可实现组合」按目标权重模拟：支持可交易过滤、最小调仓阈值、错峰分仓与同 bar / 次 bar / TWAP / VWAP 成交。",
     btExcess: "超额收益", btInfoRatio: "信息比率", btRebalances: "调仓次数", btBlocked: "受阻次数",
-    btThresholdSkips: "阈值跳过", dqCatalogTitle: "数据目录与血缘", dqCatalogDir: "数据目录",
+    btThresholdSkips: "阈值跳过", btSignalDelay: "信号延迟 bars", btParticipation: "参与率 ppm",
+    btImpact: "冲击系数 ppm", btRef: "参考数据 CSV", btPnlRatio: "盈亏比", btTrackingError: "跟踪误差",
+    btBeta: "Beta", btAlpha: "Alpha", btExcessDd: "超额回撤", btRoundTrips: "回合数",
+    crossTitle: "截面因子评估", crossPanel: "面板 CSV", crossGroups: "分组数", crossLong: "多头组",
+    crossShort: "空头组", crossTopK: "Top-K", crossFee: "成本 ppm", crossWinsor: "去极值 K",
+    crossPreprocess: "预处理", crossPpWinsor: "MAD 去极值", crossPpInd: "行业中性", crossPpSize: "规模中性",
+    crossPpZ: "标准化", crossRun: "运行截面评估", crossHint: "面板 CSV 列：ts_us,name,factor,fwd_ret_ppm[,industry,size_bucket]。按分组收益、RankIC、多空净值与最新目标篮子评估；支持去极值、行业/规模中性、标准化与交易成本。",
+    crossGroupTable: "分组平均收益", crossGroup: "分组", crossLast: "最新", crossTargets: "最新目标权重",
+    crossSide: "方向", crossSymbol: "标的", crossWeight: "权重 ppm", crossEquity: "多空净值曲线",
+    crossRankIC: "RankIC", crossHit: "IC 命中", crossLongMean: "多头均值", crossShortMean: "空头均值",
+    crossLsMean: "多空均值", crossLsTotal: "多空净收益", crossCost: "成本合计", crossPeriods: "期数",
+    dqRange: "时间范围", dqPreviewTitle: "数据预览", dqPreviewPath: "文件路径", dqPreviewLimit: "行数",
+    dqPreviewFields: "字段", dqPreviewRun: "预览",
+    dqCatalogTitle: "数据目录与血缘", dqCatalogDir: "数据目录",
     dqCatalogAge: "新鲜阈值 s", dqCatalogRefresh: "扫描目录", dqPathCol: "文件", dqKindCol: "类型",
     dqBytes: "大小", dqAgeSec: "年龄 s", dqFresh: "新鲜度", dqSchema: "结构", dqColumns: "列 / 结构",
     dqFreshOk: "新鲜", dqFreshStale: "陈旧", dqSchemaOk: "正常", dqSchemaBad: "异常", dqCatalogEmpty: "无数据文件",
@@ -590,6 +603,21 @@ const I18N = {
     btPortHint: "Realizable portfolio mode works on target weights with tradability filters, a minimum rebalance threshold, staggered buckets, and same-bar/next-bar/TWAP/VWAP execution.",
     btExcess: "excess return", btInfoRatio: "information ratio", btRebalances: "rebalances",
     btBlocked: "blocked", btThresholdSkips: "threshold skips", dqCatalogTitle: "Data catalog & lineage",
+    btSignalDelay: "signal delay bars", btParticipation: "participation ppm", btImpact: "impact coeff ppm",
+    btRef: "reference CSV", btPnlRatio: "pnl ratio", btTrackingError: "tracking error", btBeta: "Beta",
+    btAlpha: "Alpha", btExcessDd: "excess drawdown", btRoundTrips: "round trips",
+    crossTitle: "Cross-section factor evaluation", crossPanel: "Panel CSV", crossGroups: "Groups",
+    crossLong: "Long groups", crossShort: "Short groups", crossTopK: "Top-K", crossFee: "Cost ppm",
+    crossWinsor: "Winsor K", crossPreprocess: "Preprocess", crossPpWinsor: "MAD winsorize",
+    crossPpInd: "Industry neutral", crossPpSize: "Size neutral", crossPpZ: "Z-score",
+    crossRun: "Run cross-section", crossHint: "Panel CSV columns: ts_us,name,factor,fwd_ret_ppm[,industry,size_bucket]. Evaluates group returns, rank IC, long/short NAV and the latest target basket with winsorize, industry/size neutralization, standardization and trading cost.",
+    crossGroupTable: "Group mean return", crossGroup: "Group", crossLast: "Latest",
+    crossTargets: "Latest target weights", crossSide: "Side", crossSymbol: "Symbol",
+    crossWeight: "Weight ppm", crossEquity: "Long/short equity", crossRankIC: "RankIC",
+    crossHit: "IC hit", crossLongMean: "Long mean", crossShortMean: "Short mean", crossLsMean: "L/S mean",
+    crossLsTotal: "L/S net return", crossCost: "Total cost", crossPeriods: "Periods",
+    dqRange: "Time range", dqPreviewTitle: "Data preview", dqPreviewPath: "File path",
+    dqPreviewLimit: "Rows", dqPreviewFields: "Fields", dqPreviewRun: "Preview",
     dqCatalogDir: "Data directory", dqCatalogAge: "Fresh max age s", dqCatalogRefresh: "Scan directory",
     dqPathCol: "File", dqKindCol: "Kind", dqBytes: "Bytes", dqAgeSec: "Age s", dqFresh: "Fresh",
     dqSchema: "Schema", dqColumns: "Columns / schema", dqFreshOk: "fresh", dqFreshStale: "stale",
@@ -1327,7 +1355,7 @@ async function uniGet(path) {
     return uniResp(200, base);
   }
   if (p0 === "/api/tape/meta" || p0 === "/api/tape/rows" || p0 === "/api/tape/describe" ||
-      p0 === "/api/research" || p0 === "/api/research/factors" || p0 === "/api/jobs/history" ||
+      p0 === "/api/research" || p0 === "/api/research/cross" || p0 === "/api/research/factors" || p0 === "/api/jobs/history" ||
       p0 === "/api/backtest" || p0.startsWith("/api/data/") || p0 === "/api/following") {
     const sys = query.get("sys") || uniDataSys();
     const r = await uniJson(sys, path);
@@ -1491,7 +1519,7 @@ async function uniPost(path, body, opt) {
       if (qn && UNI.appSys[qn]) sys = UNI.appSys[qn];
     }
   }
-  if (p0 === "/api/file-order" || p0.startsWith("/api/tape/") || p0 === "/api/research" || p0 === "/api/research/apply" ||
+  if (p0 === "/api/file-order" || p0.startsWith("/api/tape/") || p0 === "/api/research" || p0 === "/api/research/apply" || p0 === "/api/research/cross" ||
       p0 === "/api/backtest" || p0 === "/api/md-export" || p0 === "/api/data/clean" || p0 === "/api/following") {
     if (body && body.sys) { sys = body.sys; delete payload.sys; }
     else if (UNI.dataSys) sys = UNI.dataSys;
@@ -6278,10 +6306,16 @@ function renderBacktest() {
     kpi(t("btExcess"), '<span class="' + tint(j.excess_ppm) + '">' + metric("excess_ppm", (v) => pctPpm(v, 4)) + "</span>") +
     kpi(t("btInfoRatio"), metric("info_ratio_milli", (v) => m3(v, 2))) +
     kpi(t("btWin"), metric("win_ppm", (v) => pctPpm(v, 2))) +
+    kpi(t("btPnlRatio"), metric("pnl_ratio_milli", (v) => m3(v, 2))) +
+    kpi(t("btTrackingError"), metric("tracking_error_milli", (v) => m3(v, 2))) +
+    kpi(t("btBeta"), metric("beta_milli", (v) => m3(v, 3))) +
+    kpi(t("btAlpha"), metric("alpha_ppm", (v) => pctPpm(v, 3))) +
+    kpi(t("btExcessDd"), metric("excess_dd_ppm", (v) => pctPpm(v, 3))) +
     kpi(t("turnover"), metric("turnover", money)) +
     kpi(t("fees"), metric("fees", money)) +
     kpi(t("btNetPnl"), '<span class="' + tint(j.net_pnl) + '">' + metric("net_pnl", money) + "</span>") +
     kpi(t("btTrades"), metric("trades", fmt)) +
+    kpi(t("btRoundTrips"), metric("round_trips", fmt)) +
     (has("reprices") ? kpi(t("btReprice"), metric("reprices", fmt)) + kpi(t("btCancel"), metric("cancels", fmt)) +
                            kpi(t("btAhead"), metric("max_ahead", fmt))
                      : "") +
@@ -6368,6 +6402,10 @@ async function runBacktest(ev) {
       body.slippage_ppm = num("bt_slippage");
       body.allow_short = num("bt_allow_short");
       body.skip_locked = num("bt_skip_locked");
+      body.signal_delay_bars = num("bt_signal_delay");
+      body.participation_ppm = num("bt_participation");
+      body.impact_coeff_ppm = num("bt_impact");
+      body.ref = ($("bt_ref").value || "").trim();
     }
     const res = await call("/api/backtest", body, t("backtestRun"));
     if (res.ok) {
@@ -8484,15 +8522,98 @@ async function dqCatalog() {
   $("dq_cat_kpis").innerHTML =
     kpi(t("dqPathCol"), fmt(items.length)) + kpi(t("dqFreshOk"), fmt(fresh)) +
     kpi(t("dqFreshStale"), fmt(items.length - fresh)) + kpi(t("dqSchemaBad"), fmt(bad));
+  const range = (x) => (Number(x.start_us) > 0 ? fmt(x.start_us) + " ~ " + fmt(x.end_us) : "-");
   $("dq_cat_rows").innerHTML = items.length ? items.map((x) =>
-    '<tr><td>' + esc(x.path) + '</td><td>' + esc(x.kind) + '</td><td>' + fmt(x.rows) + '</td><td>' +
-    fmt(x.bytes) + '</td><td>' + fmt(x.age_sec) + '</td><td>' +
-    esc(t(Number(x.fresh) ? "dqFreshOk" : "dqFreshStale")) + '</td><td>' +
-    esc(t(Number(x.schema_ok) ? "dqSchemaOk" : "dqSchemaBad")) + '</td><td>' +
+    '<tr><td><button class="sm" data-path="' + esc(x.path) + '" onclick="dqPreview(this.dataset.path)">' + esc(x.path) +
+    '</button></td><td>' + esc(x.kind) + '</td><td>' + fmt(x.rows) + '</td><td>' + fmt(x.bytes) + '</td><td>' +
+    fmt(x.age_sec) + '</td><td>' + esc(t(Number(x.fresh) ? "dqFreshOk" : "dqFreshStale")) + '</td><td>' +
+    esc(t(Number(x.schema_ok) ? "dqSchemaOk" : "dqSchemaBad")) + '</td><td>' + esc(range(x)) + '</td><td>' +
     esc(x.columns || x.note || "") + '</td></tr>').join("")
-    : '<tr><td colspan="8" class="empty">' + t("dqCatalogEmpty") + '</td></tr>';
+    : '<tr><td colspan="9" class="empty">' + t("dqCatalogEmpty") + '</td></tr>';
 }
 
+async function dqPreview(pathArg) {
+  const pathEl = $("dq_prev_path");
+  const path = pathArg || (pathEl && pathEl.value) || "";
+  if (!path) return;
+  if (pathEl) pathEl.value = path;
+  const q = new URLSearchParams({
+    path,
+    limit: ($("dq_prev_limit") && $("dq_prev_limit").value) || "20",
+    offset: "0"
+  });
+  const f = ($("dq_prev_fields") && $("dq_prev_fields").value || "").trim();
+  if (f) q.set("fields", f);
+  const { ok, j } = await dqGetJSON("/api/data/preview?" + q.toString());
+  const head = $("dq_prev_head");
+  const body = $("dq_prev_rows");
+  if (!head || !body) return;
+  if (!ok) {
+    $("dq_prev_meta").textContent = j.msg || "error";
+    head.innerHTML = "";
+    body.innerHTML = "";
+    return;
+  }
+  const cols = j.columns || [];
+  head.innerHTML = cols.map((c) => '<th>' + esc(c) + '</th>').join("");
+  const rows = j.rows || [];
+  body.innerHTML = rows.length ? rows.map((r) =>
+    '<tr>' + r.map((v) => '<td>' + esc(v) + '</td>').join("") + '</tr>').join("")
+    : '<tr><td colspan="' + Math.max(1, cols.length) + '" class="empty">' + t("noData") + '</td></tr>';
+  $("dq_prev_meta").textContent = path + " · " + rows.length + (j.truncated ? "+" : "") + " rows";
+}
+
+async function runCross(ev) {
+  if (ev) ev.preventDefault();
+  const pp = (Number($("cross_pp_winsor").checked) ? 1 : 0) | (Number($("cross_pp_ind").checked) ? 2 : 0) |
+             (Number($("cross_pp_size").checked) ? 4 : 0) | (Number($("cross_pp_z").checked) ? 8 : 0);
+  const body = {
+    panel: ($("cross_panel").value || "").trim(),
+    groups: num("cross_groups"),
+    long_groups: num("cross_long"),
+    short_groups: num("cross_short"),
+    top_k: num("cross_topk"),
+    fee_ppm: num("cross_fee"),
+    winsor_k: num("cross_winsor"),
+    preprocess: pp
+  };
+  const res = await call("/api/research/cross", body, t("crossRun"));
+  if (res.ok) {
+    renderCross(res.j);
+    setPill("cross_status", res.j.state || "done");
+  } else {
+    setPill("cross_status", "failed");
+  }
+  return false;
+}
+function renderCross(j) {
+  const box = $("cross_kpis");
+  if (!box) return;
+  const m = (v, f) => (v === undefined || v === null) ? "-" : f(v);
+  box.innerHTML =
+    kpi(t("crossRankIC"), m(j.rank_ic_ppm, (v) => r6(v, 3))) +
+    kpi(t("crossHit"), m(j.hit_ppm, (v) => pctPpm(v, 2))) +
+    kpi(t("crossLongMean"), m(j.long_mean_ppm, (v) => pctPpm(v, 4))) +
+    kpi(t("crossShortMean"), m(j.short_mean_ppm, (v) => pctPpm(v, 4))) +
+    kpi(t("crossLsMean"), m(j.ls_mean_ppm, (v) => pctPpm(v, 4))) +
+    kpi(t("crossLsTotal"), m(j.ls_net_total_ppm, (v) => pctPpm(v, 4))) +
+    kpi(t("crossCost"), m(j.cost_total_ppm, (v) => pctPpm(v, 4))) +
+    kpi(t("crossPeriods"), m(j.periods, fmt));
+  const gr = j.group_mean || [];
+  const gl = j.group_last || [];
+  if ($("cross_groups_rows")) {
+    $("cross_groups_rows").innerHTML = gr.length ? gr.map((v, i) =>
+      '<tr><td>G' + (i + 1) + '</td><td>' + pctPpm(v, 4) + '</td><td>' + pctPpm(gl[i], 4) + '</td></tr>').join("")
+      : '<tr><td colspan="3" class="empty">' + t("noData") + '</td></tr>';
+  }
+  if ($("cross_target_rows")) {
+    const tg = (j.long_targets || []).map((x) => ['long', x]).concat((j.short_targets || []).map((x) => ['short', x]));
+    $("cross_target_rows").innerHTML = tg.length ? tg.map(([side, x]) =>
+      '<tr><td>' + esc(side) + '</td><td>' + fmt(x.name) + '</td><td>' + fmt(x.weight_ppm) + '</td></tr>').join("")
+      : '<tr><td colspan="3" class="empty">' + t("noData") + '</td></tr>';
+  }
+  drawCurve($("cross_equity"), j.curve || [], "eq", "#58a6ff");
+}
 async function dqQuality() {
   const p = $("dq_q_path").value.trim();
   if (!p) { toast(t("dqPath"), false); return; }
@@ -9275,6 +9396,8 @@ Object.assign(window, {
     dqFuse,
     dqChecks,
     dqCatalog,
+    dqPreview,
+    runCross,
     ctLoad,
     ctStart,
     ctRun,

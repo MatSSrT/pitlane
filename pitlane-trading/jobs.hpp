@@ -13,6 +13,7 @@
 #include "research.hpp"
 #include "study/backtest_report.hpp"
 #include "study/portfolio_backtest.hpp"
+#include "study/reference_data.hpp"
 #include "tape_io.hpp"
 
 #include <atomic>
@@ -69,6 +70,10 @@ struct JobReq {
     int64_t slippage_ppm{0};
     uint8_t allow_short{1};
     uint8_t skip_locked{0};
+    uint8_t signal_delay_bars{0};
+    int64_t participation_ppm{0};
+    int64_t impact_coeff_ppm{0};
+    char ref_path[512]{};
 };
 
 struct ResearchRowOut {
@@ -172,10 +177,21 @@ struct BacktestResult {
     int64_t blocked{0};
     int64_t threshold_skips{0};
     int64_t cancels_bt{0};
+    uint8_t signal_delay_bars{0};
+    uint8_t pad_bt{0};
+    uint16_t pad_bt2{0};
+    int64_t participation_ppm{0};
+    int64_t impact_coeff_ppm{0};
+    int64_t partials{0};
+    int64_t pnl_ratio_milli{0};
     // Report model: benchmark excess, information ratio, drawdown episodes,
     // yearly and monthly return tables.
     int64_t excess_ppm{0};
     int64_t info_ratio_milli{0};
+    int64_t tracking_error_milli{0};
+    int64_t beta_milli{0};
+    int64_t alpha_ppm{0};
+    int64_t excess_dd_ppm{0};
     int32_t dd_n{0};
     trading_study::DrawdownRow dd[8]{};
     int32_t year_n{0};
@@ -199,7 +215,6 @@ struct JobHistoryEntry {
     uint32_t factor_kind{2};
     uint8_t allow_short{1};
     uint8_t skip_locked{0};
-    uint8_t pad{0};
     int32_t rebalance_bars{1};
     int64_t threshold_ppm{0};
     int64_t fee_ppm{0};
@@ -208,6 +223,11 @@ struct JobHistoryEntry {
     int64_t rebalance_threshold_ppm{0};
     int64_t max_spread_ppm{0};
     int64_t min_top_qty{1};
+    uint8_t signal_delay_bars{0};
+    uint8_t pad{0};
+    uint16_t pad2{0};
+    int64_t participation_ppm{0};
+    int64_t impact_coeff_ppm{0};
     int64_t started_us{0};
     int64_t done_us{0};
     int64_t return_ppm{0};
@@ -293,6 +313,33 @@ public:
     bool backtest(BacktestResult& out) const noexcept { return backtest_.read(out); }
     bool history(JobHistoryBoard& out) const noexcept { return history_.read(out); }
 
+    // Loads the persistent TSV experiment ledger (newest entries become the
+    // in-memory history) and makes subsequent completed jobs append to it.
+    void set_ledger(const char* path) noexcept {
+        std::snprintf(ledger_path_, sizeof ledger_path_, "%s", path ? path : "");
+        if (!ledger_path_[0]) return;
+        std::FILE* f = std::fopen(ledger_path_, "r");
+        if (!f) return;
+        std::vector<std::string> lines;
+        char buf[1024];
+        while (std::fgets(buf, sizeof buf, f)) {
+            std::size_t n = std::strlen(buf);
+            while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) buf[--n] = 0;
+            if (n == 0) continue;
+            lines.emplace_back(buf);
+            if (lines.size() > 16) lines.erase(lines.begin());
+        }
+        std::fclose(f);
+        JobHistoryBoard board{};
+        for (auto it = lines.rbegin(); it != lines.rend() && board.count < 16; ++it) {
+            JobHistoryEntry e{};
+            if (!ledger_parse(*it, e)) continue;
+            board.row[board.count++] = e;
+        }
+        hist_board_ = board;
+        history_.publish(hist_board_);
+    }
+
     // The newest id accepted by submit(). When it differs from the id returned by
     // research()/backtest(), that job has not published a state yet, so readers
     // must report it as queued instead of showing the previous run's result.
@@ -352,7 +399,11 @@ private:
         mix(static_cast<uint64_t>(r.slippage_ppm));
         mix(r.allow_short);
         mix(r.skip_locked);
+        mix(r.signal_delay_bars);
+        mix(static_cast<uint64_t>(r.participation_ppm));
+        mix(static_cast<uint64_t>(r.impact_coeff_ppm));
         for (const char* p = r.tape; p && *p; ++p) mix(static_cast<unsigned char>(*p));
+        for (const char* p = r.ref_path; p && *p; ++p) mix(static_cast<unsigned char>(*p));
         return static_cast<uint32_t>(h ^ (h >> 32));
     }
 
@@ -379,8 +430,102 @@ private:
         e.rebalance_threshold_ppm = r.rebalance_threshold_ppm;
         e.max_spread_ppm = r.max_spread_ppm;
         e.min_top_qty = r.min_top_qty;
+        e.signal_delay_bars = r.signal_delay_bars;
+        e.participation_ppm = r.participation_ppm;
+        e.impact_coeff_ppm = r.impact_coeff_ppm;
         std::snprintf(e.tape, sizeof e.tape, "%s", r.tape);
         return e;
+    }
+
+    static bool ledger_parse(const std::string& line, JobHistoryEntry& e) noexcept {
+        std::vector<std::string> cols;
+        const char* s = line.c_str();
+        while (true) {
+            const char* tab = std::strchr(s, '\t');
+            const char* end = tab ? tab : s + std::strlen(s);
+            cols.emplace_back(s, static_cast<std::size_t>(end - s));
+            if (!tab) break;
+            s = tab + 1;
+        }
+        if (cols.size() < 33 || cols[0] != "v1") return false;
+        auto i64 = [&](std::size_t i) noexcept -> int64_t {
+            return static_cast<int64_t>(std::strtoll(cols[i].c_str(), nullptr, 10));
+        };
+        auto u64 = [&](std::size_t i) noexcept -> uint64_t {
+            return static_cast<uint64_t>(std::strtoull(cols[i].c_str(), nullptr, 10));
+        };
+        e.id = u64(1);
+        e.param_hash = static_cast<uint32_t>(u64(2));
+        e.kind = static_cast<uint8_t>(i64(3));
+        e.state = static_cast<uint8_t>(i64(4));
+        e.factor_kind = static_cast<uint32_t>(i64(5));
+        e.window = static_cast<uint16_t>(i64(6));
+        e.sign = static_cast<int8_t>(i64(7));
+        e.threshold_ppm = i64(8);
+        e.fee_ppm = i64(9);
+        e.cash = i64(10);
+        e.exec_mode = static_cast<uint8_t>(i64(11));
+        e.exec_bars = static_cast<uint8_t>(i64(12));
+        e.rebalance_bars = static_cast<int32_t>(i64(13));
+        e.buckets = static_cast<uint8_t>(i64(14));
+        e.rebalance_threshold_ppm = i64(15);
+        e.max_spread_ppm = i64(16);
+        e.min_top_qty = i64(17);
+        e.slippage_ppm = i64(18);
+        e.allow_short = static_cast<uint8_t>(i64(19));
+        e.skip_locked = static_cast<uint8_t>(i64(20));
+        e.signal_delay_bars = static_cast<uint8_t>(i64(21));
+        e.participation_ppm = i64(22);
+        e.impact_coeff_ppm = i64(23);
+        e.started_us = i64(24);
+        e.done_us = i64(25);
+        e.return_ppm = i64(26);
+        e.excess_ppm = i64(27);
+        e.trades = i64(28);
+        e.fees = i64(29);
+        e.rows_n = i64(30);
+        e.blocked = i64(31);
+        std::snprintf(e.note, sizeof e.note, "%s", cols[32].c_str());
+        std::snprintf(e.tape, sizeof e.tape, "%s", cols.size() > 33 ? cols[33].c_str() : "");
+        e.mode = e.kind == 4 ? 2 : (e.kind == 3 ? 1 : 0);
+        return true;
+    }
+
+    static void ledger_clean(char* dst, std::size_t cap, const char* src) noexcept {
+        if (!dst || cap == 0) return;
+        std::size_t n = 0;
+        for (const char* p = src ? src : ""; *p && n + 1 < cap; ++p) {
+            dst[n++] = (*p == '\t' || *p == '\n' || *p == '\r') ? ' ' : *p;
+        }
+        dst[n] = 0;
+    }
+
+    void ledger_append(const JobHistoryEntry& e) noexcept {
+        if (!ledger_path_[0]) return;
+        char tape[136]{};
+        char note[64]{};
+        ledger_clean(tape, sizeof tape, e.tape);
+        ledger_clean(note, sizeof note, e.note);
+        std::FILE* f = std::fopen(ledger_path_, "a");
+        if (!f) return;
+        std::fprintf(f,
+                     "v1\t%llu\t%u\t%u\t%u\t%u\t%u\t%d\t%lld\t%lld\t%lld\t%u\t%u\t%d\t%u\t%lld\t%lld\t%lld\t%lld\t%u\t%u\t%u\t%lld\t%lld\t%lld\t%lld\t%lld\t%lld\t%lld\t%lld\t%lld\t%lld\t%s\t%s\n",
+                     static_cast<unsigned long long>(e.id), e.param_hash, static_cast<unsigned>(e.kind),
+                     static_cast<unsigned>(e.state), static_cast<unsigned>(e.factor_kind),
+                     static_cast<unsigned>(e.window), static_cast<int>(e.sign),
+                     static_cast<long long>(e.threshold_ppm), static_cast<long long>(e.fee_ppm),
+                     static_cast<long long>(e.cash), static_cast<unsigned>(e.exec_mode),
+                     static_cast<unsigned>(e.exec_bars), e.rebalance_bars, static_cast<unsigned>(e.buckets),
+                     static_cast<long long>(e.rebalance_threshold_ppm), static_cast<long long>(e.max_spread_ppm),
+                     static_cast<long long>(e.min_top_qty), static_cast<long long>(e.slippage_ppm),
+                     static_cast<unsigned>(e.allow_short), static_cast<unsigned>(e.skip_locked),
+                     static_cast<unsigned>(e.signal_delay_bars), static_cast<long long>(e.participation_ppm),
+                     static_cast<long long>(e.impact_coeff_ppm), static_cast<long long>(e.started_us),
+                     static_cast<long long>(e.done_us), static_cast<long long>(e.return_ppm),
+                     static_cast<long long>(e.excess_ppm), static_cast<long long>(e.trades),
+                     static_cast<long long>(e.fees), static_cast<long long>(e.rows_n),
+                     static_cast<long long>(e.blocked), note, tape);
+        std::fclose(f);
     }
 
     void history_record(const JobReq& r, uint8_t state, int64_t started_us, int64_t done_us, int64_t return_ppm,
@@ -401,6 +546,7 @@ private:
             if (hist_board_.row[i].id == e.id) {
                 hist_board_.row[i] = e;
                 history_.publish(hist_board_);
+                if (state == kJobDone || state == kJobFailed) ledger_append(e);
                 return;
             }
         }
@@ -409,6 +555,7 @@ private:
         hist_board_.row[0] = e;
         if (hist_board_.count < 16) ++hist_board_.count;
         history_.publish(hist_board_);
+        if (state == kJobDone || state == kJobFailed) ledger_append(e);
     }
 
     void run_research(const JobReq& r) noexcept {
@@ -804,6 +951,10 @@ private:
         out.benchmark_return_ppm = rpt.benchmark_return_ppm;
         out.excess_ppm = rpt.excess_ppm;
         out.info_ratio_milli = rpt.info_ratio_milli;
+        out.tracking_error_milli = rpt.tracking_error_milli;
+        out.beta_milli = rpt.beta_milli;
+        out.alpha_ppm = rpt.alpha_ppm;
+        out.excess_dd_ppm = rpt.excess_dd_ppm;
         out.dd_n = rpt.dd_n;
         for (int i = 0; i < rpt.dd_n && i < 8; ++i) out.dd[i] = rpt.dd[i];
         out.year_n = rpt.year_n;
@@ -884,6 +1035,9 @@ private:
         out.max_spread_ppm = r.max_spread_ppm;
         out.min_top_qty = r.min_top_qty;
         out.slippage_ppm = r.slippage_ppm;
+        out.signal_delay_bars = r.signal_delay_bars;
+        out.participation_ppm = r.participation_ppm;
+        out.impact_coeff_ppm = r.impact_coeff_ppm;
         out.state = kJobRunning;
         out.started_us = now_us();
         history_record(r, kJobRunning, out.started_us, 0, 0, 0, 0, 0, 0, 0, "");
@@ -918,6 +1072,23 @@ private:
         sp.min_top_qty = r.min_top_qty;
         sp.allow_short = r.allow_short;
         sp.skip_locked = r.skip_locked;
+        sp.signal_delay_bars = r.signal_delay_bars;
+        sp.participation_ppm = r.participation_ppm;
+        sp.impact_coeff_ppm = r.impact_coeff_ppm;
+        std::vector<trading_study::RefWindow> ref;
+        if (r.ref_path[0]) {
+            char ref_err[64]{};
+            if (!trading_study::load_reference_csv(r.ref_path, ref, ref_err, sizeof ref_err)) {
+                out.state = kJobFailed;
+                out.done_us = now_us();
+                std::snprintf(out.note, sizeof out.note, "%s", ref_err);
+                history_record(r, kJobFailed, out.started_us, out.done_us, 0, 0, 0, 0, 0, 0, out.note);
+                backtest_.publish(out);
+                return;
+            }
+            sp.ref = ref.data();
+            sp.ref_n = static_cast<int>(ref.size());
+        }
         trading_study::PortfolioRun prun{};
         std::vector<trading_study::PortfolioPoint> pts;
         pts.reserve(static_cast<std::size_t>(n > 4096 ? 4096 : n));
@@ -937,6 +1108,11 @@ private:
         out.blocked = prun.blocked;
         out.threshold_skips = prun.threshold_skips;
         out.cancels_bt = prun.cancels;
+        out.partials = prun.partials;
+        out.round_trips = prun.round_trips;
+        out.wins = prun.wins;
+        out.win_ppm = prun.win_ppm;
+        out.pnl_ratio_milli = prun.pnl_ratio_milli;
         out.exposure_ppm = prun.exposure_ppm;
         out.final_equity = prun.final_equity;
         out.net_pnl = prun.final_equity - r.cash;
@@ -1061,6 +1237,7 @@ private:
     SeqCell<BacktestResult> backtest_{};
     SeqCell<JobHistoryBoard> history_{};
     JobHistoryBoard hist_board_{};
+    char ledger_path_[512]{};
     std::atomic<uint64_t> next_id_{1};
     std::atomic<uint64_t> research_req_{0};
     std::atomic<uint64_t> backtest_req_{0};

@@ -8,6 +8,7 @@
 
 #include "pitlane/desk/types.hpp"
 #include "pitlane/study/factor.hpp"
+#include "study/reference_data.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -35,6 +36,11 @@ struct PortfolioSpec {
     int64_t min_top_qty{1};
     uint8_t allow_short{1};
     uint8_t skip_locked{0};
+    uint8_t signal_delay_bars{0};   // bars from decision to first execution start (0 = same-bar for mode 0)
+    int64_t participation_ppm{0};   // 0 = off; max fraction of top-of-book size per bar
+    int64_t impact_coeff_ppm{0};    // price impact at 100% top size (ppm), sqrt-scaled
+    const RefWindow* ref{nullptr};
+    int ref_n{0};
 };
 
 struct PortfolioPoint {
@@ -54,6 +60,14 @@ struct PortfolioRun {
     int64_t fees{0};
     int64_t turnover{0};
     int64_t exposure_ppm{0};
+    int64_t partials{0};
+    int64_t round_trips{0};
+    int64_t wins{0};
+    int64_t gross_profit{0};
+    int64_t gross_loss{0};
+    int64_t realized_pnl{0};
+    int64_t win_ppm{0};
+    int64_t pnl_ratio_milli{0};
     int64_t final_equity{0};
     int64_t first_us{0};
     int64_t last_us{0};
@@ -88,6 +102,18 @@ inline int64_t mul_div(int64_t a, int64_t b, int64_t c) noexcept {
     return static_cast<int64_t>(v);
 }
 inline int64_t abs64(int64_t v) noexcept { return v < 0 ? -v : v; }
+inline int64_t isqrt64(int64_t v) noexcept {
+    if (v <= 0) return 0;
+    uint64_t x = static_cast<uint64_t>(v);
+    uint64_t lo = 0, hi = x < 10000000000ull ? x : 10000000000ull;
+    while (lo < hi) {
+        const uint64_t mid = lo + (hi - lo + 1) / 2;
+        if (mid == 0 || mid <= x / mid) lo = mid;
+        else hi = mid - 1;
+    }
+    return static_cast<int64_t>(lo);
+}
+inline int64_t top_size(const pitlane::Quote& q, bool buy) noexcept { return buy ? q.ask_qty : q.bid_qty; }
 
 inline int64_t pb_mid_px(const pitlane::Quote& q) noexcept {
     if (q.bid_px > 0 && q.ask_px > 0 && q.ask_px >= q.bid_px) return (q.bid_px + q.ask_px) / 2;
@@ -95,11 +121,12 @@ inline int64_t pb_mid_px(const pitlane::Quote& q) noexcept {
     return 0;
 }
 
-inline bool tradable(const pitlane::Quote& q, const PortfolioSpec& s, bool buy, int64_t& px) noexcept {
+inline bool tradable(const pitlane::Quote& q, const PortfolioSpec& s, bool buy, int64_t ts_us, int64_t& px) noexcept {
     px = 0;
+    if (ref_blocked(s.ref, s.ref_n, q.name, ts_us, buy)) return false;
     if (q.bid_px <= 0 || q.ask_px <= 0 || q.bid_px > q.ask_px) return false;
     if (s.skip_locked && q.bid_px == q.ask_px) return false;
-    const int64_t qty = buy ? q.ask_qty : q.bid_qty;
+    const int64_t qty = top_size(q, buy);
     const int64_t min_qty = s.min_top_qty > 0 ? s.min_top_qty : 1;
     if (qty < min_qty) return false;
     const int64_t mid = (q.bid_px + q.ask_px) / 2;
@@ -159,6 +186,8 @@ inline bool run_portfolio_tape(const pitlane::Quote* tape, int n, const Portfoli
         int8_t pending_side{0};
         int32_t pending_bars{0};
         int32_t pending_idx{0};
+        uint8_t pending_delay{0};
+        int64_t avg_cost{0};
         int64_t pending_total{0};
         int64_t pending_filled{0};
         int64_t pending_total_weight{0};
@@ -175,12 +204,38 @@ inline bool run_portfolio_tape(const pitlane::Quote* tape, int n, const Portfoli
         if (qty <= 0 || px <= 0) return;
         const int64_t notional = sat_mul(qty, px);
         const int64_t fee = spec.fee_ppm > 0 ? mul_div(notional, spec.fee_ppm, 1000000) : 0;
+        const int64_t old_units = b.units;
         if (side > 0) {
             b.units = sat_add(b.units, qty);
             b.cash = sat_sub(b.cash, sat_add(notional, fee));
         } else {
             b.units = sat_sub(b.units, qty);
             b.cash = sat_add(b.cash, sat_sub(notional, fee));
+        }
+        // Realized round-trip accounting on closing fills.
+        if (old_units != 0 && ((old_units > 0) != (side > 0))) {
+            const int64_t close_qty = abs64(old_units) < qty ? abs64(old_units) : qty;
+            if (close_qty > 0) {
+                const int64_t pnl = sat_mul((px - b.avg_cost) * (old_units > 0 ? 1 : -1), close_qty);
+                out.round_trips += 1;
+                out.realized_pnl = sat_add(out.realized_pnl, pnl);
+                if (pnl > 0) {
+                    out.wins += 1;
+                    out.gross_profit = sat_add(out.gross_profit, pnl);
+                } else if (pnl < 0) {
+                    out.gross_loss = sat_add(out.gross_loss, -pnl);
+                }
+            }
+            if (qty > abs64(old_units)) b.avg_cost = px;
+            else if (b.units == 0) b.avg_cost = 0;
+        } else {
+            const int64_t prev_abs = abs64(old_units);
+            if (prev_abs == 0) {
+                b.avg_cost = px;
+            } else if (b.units != 0 && ((b.units > 0) == (old_units > 0))) {
+                const __int128 num = static_cast<__int128>(prev_abs) * b.avg_cost + static_cast<__int128>(qty) * px;
+                b.avg_cost = static_cast<int64_t>(num / (prev_abs + qty));
+            }
         }
         out.trades += 1;
         out.turnover = sat_add(out.turnover, notional);
@@ -223,11 +278,26 @@ inline bool run_portfolio_tape(const pitlane::Quote* tape, int n, const Portfoli
         pts.push_back(pt);
     };
 
-    auto execute_pending = [&](Bucket& b, const pitlane::Quote& q) noexcept {
+    auto apply_impact = [&](int64_t px, bool buy, int64_t qty, const pitlane::Quote& q) noexcept {
+        if (spec.impact_coeff_ppm <= 0 || qty <= 0) return px;
+        const int64_t top = top_size(q, buy);
+        if (top <= 0) return px;
+        const int64_t ratio_ppm = mul_div(qty, 1000000, top);
+        const int64_t sq = isqrt64(ratio_ppm);
+        const int64_t impact = mul_div(spec.impact_coeff_ppm, sq, 1000);
+        const int64_t factor = buy ? sat_add(1000000, impact) : sat_sub(1000000, impact);
+        return factor > 0 ? mul_div(px, factor, 1000000) : px;
+    };
+
+    auto execute_pending = [&](Bucket& b, const pitlane::Quote& q, int64_t ts) noexcept {
         if (b.pending_bars <= 0 || b.pending_idx >= b.pending_bars) return;
+        if (b.pending_delay > 0) {
+            --b.pending_delay;
+            return;
+        }
         const bool buy = b.pending_side > 0;
         int64_t px = 0;
-        if (!tradable(q, spec, buy, px)) {
+        if (!tradable(q, spec, buy, ts, px)) {
             out.blocked += 1;
             return;
         }
@@ -237,17 +307,28 @@ inline bool run_portfolio_tape(const pitlane::Quote* tape, int n, const Portfoli
                                    ? mul_div(b.pending_total, cum_after, b.pending_total_weight)
                                    : b.pending_total;
         int64_t slice = sat_sub(should, b.pending_filled);
+        bool capped = false;
+        if (spec.participation_ppm > 0 && slice > 0) {
+            const int64_t cap = mul_div(top_size(q, buy), spec.participation_ppm, 1000000);
+            if (cap > 0 && slice > cap) {
+                slice = cap;
+                capped = true;
+                out.partials += 1;
+            }
+        }
         if (slice > 0) {
-            fill(b, b.pending_side, slice, px);
+            const int64_t px2 = apply_impact(px, buy, slice, q);
+            fill(b, b.pending_side, slice, px2);
             b.pending_filled = sat_add(b.pending_filled, slice);
         }
-        b.pending_idx += 1;
+        if (!capped && b.pending_filled >= should) b.pending_idx += 1;
         if (b.pending_idx >= b.pending_bars || b.pending_filled >= b.pending_total) {
             b.pending_bars = 0;
             b.pending_idx = 0;
             b.pending_filled = 0;
             b.pending_total = 0;
             b.pending_total_weight = 0;
+            b.pending_delay = 0;
         }
     };
 
@@ -283,7 +364,7 @@ inline bool run_portfolio_tape(const pitlane::Quote* tape, int n, const Portfoli
         }
 
         // Fill whatever each sub-portfolio scheduled on earlier bars.
-        for (uint8_t j = 0; j < buckets; ++j) execute_pending(bk[j], q);
+        for (uint8_t j = 0; j < buckets; ++j) execute_pending(bk[j], q, ts);
 
         if (have_signal) {
             const int32_t phase = bar % rb;
@@ -305,21 +386,27 @@ inline bool run_portfolio_tape(const pitlane::Quote* tape, int n, const Portfoli
                     out.threshold_skips += 1;
                     continue;
                 }
-                if (exec_mode == 0) {
+                if (exec_mode == 0 && spec.signal_delay_bars == 0) {
                     int64_t px = 0;
-                    if (tradable(q, spec, delta > 0, px)) {
-                        fill(b, delta > 0 ? 1 : -1, abs64(delta), px);
+                    const bool buy = delta > 0;
+                    if (tradable(q, spec, buy, ts, px)) {
+                        const int64_t px2 = apply_impact(px, buy, abs64(delta), q);
+                        fill(b, buy ? 1 : -1, abs64(delta), px2);
                         out.rebalances += 1;
                     } else {
                         out.blocked += 1;
                     }
                     continue;
                 }
+                int delay_bars = spec.signal_delay_bars;
+                if (exec_mode != 0 && delay_bars < 1) delay_bars = 1;
+                if (delay_bars < 1) delay_bars = 1;
                 b.pending_side = delta > 0 ? 1 : -1;
                 b.pending_total = abs64(delta);
                 b.pending_filled = 0;
                 b.pending_idx = 0;
                 b.pending_bars = exec_bars;
+                b.pending_delay = static_cast<uint8_t>(delay_bars > 0 ? delay_bars - 1 : 0);
                 b.pending_total_weight = 0;
                 b.pending_cum[0] = 0;
                 for (int k = 0; k < exec_bars; ++k) {
@@ -354,6 +441,8 @@ inline bool run_portfolio_tape(const pitlane::Quote* tape, int n, const Portfoli
     out.span_us = out.last_us > out.first_us ? out.last_us - out.first_us : 0;
     out.final_equity = pts.back().equity;
     out.exposure_ppm = samples > 0 ? exposed_bars * 1000000 / samples : 0;
+    out.win_ppm = out.round_trips > 0 ? out.wins * 1000000 / out.round_trips : 0;
+    out.pnl_ratio_milli = out.gross_loss > 0 ? out.gross_profit * 1000 / out.gross_loss : 0;
 
     const int total = static_cast<int>(pts.size());
     out.curve_n = total < 512 ? total : 512;

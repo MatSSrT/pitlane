@@ -465,6 +465,10 @@ int main(int argc, char** argv) {
     portfolio.slippage_ppm = opt.slippage_ppm;
     portfolio.allow_short = opt.allow_short != 0 ? 1 : 0;
     portfolio.skip_locked = opt.skip_locked != 0 ? 1 : 0;
+    portfolio.signal_delay_bars = static_cast<uint8_t>(opt.signal_delay_bars);
+    portfolio.participation_ppm = opt.participation_ppm;
+    portfolio.impact_coeff_ppm = opt.impact_coeff_ppm;
+    portfolio.ref_path = opt.ref_path;
     auto& study_path = opt.study_path;
     auto& out_path = opt.out_path;
     auto& web_root = opt.web_root;
@@ -495,6 +499,21 @@ int main(int argc, char** argv) {
     if (!web_root) web_root = web_root_default();
 
     if (opt.data_catalog_dir) return trading_app::run_data_catalog(opt.data_catalog_dir);
+    if (opt.data_dict) return trading_app::run_data_dictionary();
+    if (opt.data_preview)
+        return trading_app::run_data_preview(opt.data_preview, opt.data_preview_limit, opt.data_preview_offset,
+                                             opt.data_preview_fields);
+    if (opt.cross_panel) {
+        trading_app::CrossCliOpts cross{};
+        cross.groups = opt.cross_groups;
+        cross.long_groups = opt.cross_long_groups;
+        cross.short_groups = opt.cross_short_groups;
+        cross.top_k = opt.cross_top_k;
+        cross.preprocess = opt.cross_preprocess;
+        cross.fee_ppm = opt.cross_fee_ppm;
+        cross.winsor_k = opt.cross_winsor_k;
+        return trading_app::run_cross_section_cli(opt.cross_panel, cross);
+    }
     if (convert_src) return trading_app::run_convert(convert_src, out_path, tape_format, name_filter);
     if (md_export_src) return trading_app::run_md_export(md_export_src, out_path, tape_format);
     

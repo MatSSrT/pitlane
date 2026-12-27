@@ -226,6 +226,41 @@
         <th data-t="tape">tape 路径</th><th data-t="note">备注</th></tr></thead>
         <tbody id="rs_hist"></tbody></table>
     </div>
+    <div class="card span12">
+      <h2 data-t="crossTitle">截面因子评估</h2>
+      <form id="cross_form" onsubmit="return runCross(event)" class="toolbar" style="flex-wrap:wrap">
+        <label style="width:300px"><span data-t="crossPanel">面板 CSV</span><input id="cross_panel" value="run/data/cross_panel.csv" placeholder="run/data/cross_panel.csv"></label>
+        <label><span data-t="crossGroups">分组数</span><input id="cross_groups" type="number" min="2" max="10" value="5"></label>
+        <label><span data-t="crossLong">多头组</span><input id="cross_long" type="number" min="1" max="10" value="1"></label>
+        <label><span data-t="crossShort">空头组</span><input id="cross_short" type="number" min="1" max="10" value="1"></label>
+        <label><span data-t="crossTopK">Top-K</span><input id="cross_topk" type="number" min="0" max="16" value="0"></label>
+        <label><span data-t="crossFee">成本 ppm</span><input id="cross_fee" type="number" min="0" value="0"></label>
+        <label><span data-t="crossWinsor">去极值 K</span><input id="cross_winsor" type="number" min="1" max="20" value="3"></label>
+        <label><span data-t="crossPreprocess">预处理</span></label>
+        <label style="width:auto"><input id="cross_pp_winsor" type="checkbox"> <span data-t="crossPpWinsor">MAD 去极值</span></label>
+        <label style="width:auto"><input id="cross_pp_ind" type="checkbox"> <span data-t="crossPpInd">行业中性</span></label>
+        <label style="width:auto"><input id="cross_pp_size" type="checkbox"> <span data-t="crossPpSize">规模中性</span></label>
+        <label style="width:auto"><input id="cross_pp_z" type="checkbox"> <span data-t="crossPpZ">标准化</span></label>
+        <button type="submit" data-t="crossRun">运行截面评估</button>
+        <span id="cross_status" class="pill">-</span>
+      </form>
+      <div class="hint" data-t="crossHint">面板 CSV 列：ts_us,name,factor,fwd_ret_ppm[,industry,size_bucket]。按分组收益、RankIC、多空净值与最新目标篮子评估；支持去极值、行业/规模中性、标准化与交易成本。</div>
+      <div class="kpis" id="cross_kpis"></div>
+      <div class="card span6">
+        <h2 data-t="crossGroupTable">分组平均收益</h2>
+        <table><thead><tr><th data-t="crossGroup">分组</th><th data-t="btReturn">收益率</th><th data-t="crossLast">最新</th></tr></thead>
+          <tbody id="cross_groups_rows"></tbody></table>
+      </div>
+      <div class="card span6">
+        <h2 data-t="crossTargets">最新目标权重</h2>
+        <table><thead><tr><th data-t="crossSide">方向</th><th data-t="crossSymbol">标的</th><th data-t="crossWeight">权重 ppm</th></tr></thead>
+          <tbody id="cross_target_rows"></tbody></table>
+      </div>
+      <div class="card span12">
+        <h2 data-t="crossEquity">多空净值曲线</h2>
+        <canvas id="cross_equity" class="chart mini"></canvas>
+      </div>
+    </div>
   </section>
 
   <!-- ================= backtest ================= -->
@@ -265,6 +300,10 @@
           <option value="1" data-t="on">开</option><option value="0" data-t="off">关</option></select></label>
         <label class="bt-port"><span data-t="btSkipLocked">跳过锁价盘口</span><select id="bt_skip_locked">
           <option value="0" data-t="off">关</option><option value="1" data-t="on">开</option></select></label>
+        <label class="bt-port"><span data-t="btSignalDelay">信号延迟 bars</span><input id="bt_signal_delay" type="number" min="0" max="32" value="0"></label>
+        <label class="bt-port"><span data-t="btParticipation">参与率 ppm</span><input id="bt_participation" type="number" min="0" max="1000000" value="0"></label>
+        <label class="bt-port"><span data-t="btImpact">冲击系数 ppm</span><input id="bt_impact" type="number" min="0" max="1000000" value="0"></label>
+        <label class="bt-port"><span data-t="btRef">参考数据 CSV</span><input id="bt_ref" placeholder="run/ref/ref.csv"></label>
         <label><span data-t="feePpm">手续费 ppm</span><input id="bt_fee" type="number" min="0" value="2"></label>
         <label><span data-t="cash">现金</span><input id="bt_cash" type="number" min="1" value="100000"></label>
         <button type="submit" data-t="backtestRun">运行回测</button>
@@ -321,8 +360,18 @@
       <div class="kpis" id="dq_cat_kpis"></div>
       <table><thead><tr><th data-t="dqPathCol">文件</th><th data-t="dqKindCol">类型</th>
         <th data-t="dqRows">行数</th><th data-t="dqBytes">大小</th><th data-t="dqAgeSec">年龄 s</th>
-        <th data-t="dqFresh">新鲜度</th><th data-t="dqSchema">结构</th>
+        <th data-t="dqFresh">新鲜度</th><th data-t="dqSchema">结构</th><th data-t="dqRange">时间范围</th>
         <th data-t="dqColumns">列 / 结构</th></tr></thead><tbody id="dq_cat_rows"></tbody></table>
+    </div>
+    <div class="card span12">
+      <h2><span data-t="dqPreviewTitle">数据预览</span> <span class="hint" id="dq_prev_meta"></span></h2>
+      <div class="toolbar" style="margin:0 0 8px">
+        <label style="width:320px"><span data-t="dqPreviewPath">文件路径</span><input id="dq_prev_path" placeholder="run/data/quotes.csv"></label>
+        <label><span data-t="dqPreviewLimit">行数</span><input id="dq_prev_limit" type="number" min="1" max="100" value="20"></label>
+        <label><span data-t="dqPreviewFields">字段</span><input id="dq_prev_fields" placeholder="ts_us,bid,ask,last"></label>
+        <button class="sm" onclick="dqPreview()" data-t="dqPreviewRun">预览</button>
+      </div>
+      <table><thead><tr id="dq_prev_head"></tr></thead><tbody id="dq_prev_rows"></tbody></table>
     </div>
     <div class="card span12">
       <h2><span data-t="dqQuality">数据质量检查</span> <span class="hint" id="dq_q_meta"></span></h2>

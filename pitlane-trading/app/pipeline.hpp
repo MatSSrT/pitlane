@@ -77,6 +77,10 @@ struct PortfolioOpts {
     int64_t slippage_ppm{0};
     uint8_t allow_short{1};
     uint8_t skip_locked{0};
+    uint8_t signal_delay_bars{0};
+    int64_t participation_ppm{0};
+    int64_t impact_coeff_ppm{0};
+    const char* ref_path{nullptr};
 };
 
 int run_backtest(const pitlane::Account& acct, const pitlane::StratCfg& cfg, const pitlane::VenueCfg& vc,
@@ -87,5 +91,17 @@ int run_backtest(const pitlane::Account& acct, const pitlane::StratCfg& cfg, con
 
 // Prints a static dataset catalog for a directory (CLI --data-catalog).
 int run_data_catalog(const char* dir);
+int run_data_preview(const char* path, int64_t limit, int64_t offset, const char* fields);
+int run_data_dictionary();
+struct CrossCliOpts {
+    int64_t groups{5};
+    int64_t long_groups{1};
+    int64_t short_groups{1};
+    int64_t top_k{0};
+    int64_t preprocess{0};
+    int64_t fee_ppm{0};
+    int64_t winsor_k{3};
+};
+int run_cross_section_cli(const char* panel, const CrossCliOpts& opts);
 
 }  // namespace trading_app

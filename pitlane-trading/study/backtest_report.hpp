@@ -38,6 +38,10 @@ struct BacktestReport {
     int64_t benchmark_return_ppm{0};
     int64_t excess_ppm{0};
     int64_t info_ratio_milli{0};
+    int64_t tracking_error_milli{0};
+    int64_t beta_milli{0};
+    int64_t alpha_ppm{0};
+    int64_t excess_dd_ppm{0};
     int32_t dd_n{0};
     DrawdownRow dd[8]{};
     int32_t year_n{0};
@@ -223,25 +227,56 @@ inline bool summarize(const int64_t* ts, const int64_t* eq, const int64_t* bench
     out.month_n = mrows_n;
     for (int32_t i = 0; i < mrows_n; ++i) out.months[i] = month_rows[i];
 
-    // Information ratio from monthly active returns when at least two months
-    // exist; short spans leave it at zero.
+    // Information ratio, tracking error, beta and alpha from monthly returns
+    // when at least two months exist; short spans leave them at zero.
     if (mrows_n >= 2) {
         long double sum = 0;
         long double sq = 0;
+        long double s_sum = 0;
+        long double b_sum = 0;
         for (int32_t i = 0; i < mrows_n; ++i) {
-            const long double active = static_cast<long double>(month_rows[i].return_ppm - bench_months[i].return_ppm) /
-                                       1000000.0L;
+            const long double s = static_cast<long double>(month_rows[i].return_ppm) / 1000000.0L;
+            const long double b = static_cast<long double>(bench_months[i].return_ppm) / 1000000.0L;
+            const long double active = s - b;
             sum += active;
             sq += active * active;
+            s_sum += s;
+            b_sum += b;
         }
         const long double mean = sum / mrows_n;
         long double var = sq / mrows_n - mean * mean;
         if (var < 0) var = 0;
-        if (var > 0) {
-            const long double sd = std::sqrt(static_cast<double>(var));
-            if (sd > 0) {
-                out.info_ratio_milli = static_cast<int64_t>(
-                    mean / sd * std::sqrt(12.0) * 1000.0L);
+        const long double sd = var > 0 ? std::sqrt(static_cast<double>(var)) : 0.0L;
+        if (sd > 0) {
+            out.info_ratio_milli = static_cast<int64_t>(mean / sd * std::sqrt(12.0) * 1000.0L);
+            out.tracking_error_milli = static_cast<int64_t>(sd * std::sqrt(12.0) * 1000.0L);
+        }
+        const long double ms = s_sum / mrows_n;
+        const long double mb = b_sum / mrows_n;
+        long double cov = 0, varb = 0;
+        for (int32_t i = 0; i < mrows_n; ++i) {
+            const long double s = static_cast<long double>(month_rows[i].return_ppm) / 1000000.0L;
+            const long double b = static_cast<long double>(bench_months[i].return_ppm) / 1000000.0L;
+            cov += (s - ms) * (b - mb);
+            varb += (b - mb) * (b - mb);
+        }
+        long double beta = 0;
+        if (varb > 0) {
+            beta = cov / varb;
+            out.beta_milli = static_cast<int64_t>(std::llround(beta * 1000.0L));
+        }
+        out.alpha_ppm = static_cast<int64_t>(std::llround((ms - beta * mb) * 12.0L * 1000000.0L));
+    }
+    // Relative drawdown of the strategy/benchmark ratio curve.
+    if (bench) {
+        int64_t peak = 0;
+        for (int i = 0; i < n; ++i) {
+            if (bench[i] <= 0 || eq[i] <= 0) continue;
+            const int64_t ratio = static_cast<int64_t>((static_cast<__int128>(eq[i]) * 1000000) / bench[i]);
+            if (ratio > peak) peak = ratio;
+            if (peak > 0 && ratio < peak) {
+                const int64_t dd = static_cast<int64_t>((static_cast<__int128>(peak - ratio) * 1000000) / peak);
+                if (dd > out.excess_dd_ppm) out.excess_dd_ppm = dd;
             }
         }
     }

@@ -552,6 +552,12 @@ bars). CLI flags: `--portfolio --exec-mode N --exec-bars N --rebalance-bars N
 --buckets N --rebalance-threshold-ppm N --max-spread-ppm N --min-top-qty N
 --slippage-ppm N --allow-short 0|1 --skip-locked 0|1`.
 
+The cross-section factor evaluation API (`POST /api/research/cross`, the Research tab card and CLI `--cross-panel PANEL --cross-groups N --cross-long-groups N --cross-short-groups N --cross-top-k N --cross-preprocess MASK --cross-fee-ppm N --cross-winsor-k N`) runs `study/cross_section.hpp` on a cold path: panel columns `ts_us,name,factor,fwd_ret_ppm[,industry,size_bucket]`, outputs rank IC / IC hit, group mean and latest returns, long/short and long-only NAV with yearly/monthly/drawdown reports, and the latest long/short target weights. The preprocess bitmask supports MAD winsorization, industry neutralization, size neutralization and z-score.
+
+The realizable portfolio engine adds `signal_delay_bars` (minimum bars from decision to first execution), `participation_ppm` (caps each bar at a fraction of top-of-book size, splitting excess slices and counting `partials`), `impact_coeff_ppm` (square-root impact cost) and an optional reference CSV `ref` (`study/reference_data.hpp`: half-open windows with suspension / limit-up / limit-down flags blocking both sides or one side). Per-bucket weighted cost and realized PnL produce `round_trips`, `wins`, `win_ppm` and `pnl_ratio_milli`. Reports add `tracking_error_milli`, `beta_milli`, `alpha_ppm` and the relative equity drawdown `excess_dd_ppm`, shown in the console and CLI.
+
+Completed/failed research and backtest jobs append to the persistent `work_dir/study_ledger.tsv` experiment ledger, reloading the latest 16 entries after restart; `GET /api/research/factors` now declares `frequency` and `required_fields`. The Data tab adds bounded preview (`GET /api/data/preview`, CLI `--data-preview PATH --data-preview-limit N --data-preview-offset N --data-preview-fields a,b`) and a normalized field dictionary (`GET /api/data/dictionary`, CLI `--data-dict`), while the catalog reports first/last timestamps and rows can launch a preview directly.
+
 The research grid covers 12 factor kinds: the original 8 plus `kind=10`
 Autocorr, `kind=11` RangePos, `kind=12` Illiquidity and `kind=13`
 FlowPressure; `kind=9` stays reserved for pair strategies. `GET

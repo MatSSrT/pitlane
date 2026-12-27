@@ -70,7 +70,24 @@ struct Options {
     int64_t slippage_ppm = 0;
     int64_t allow_short = 1;
     int64_t skip_locked = 0;
+    int64_t signal_delay_bars = 0;
+    int64_t participation_ppm = 0;
+    int64_t impact_coeff_ppm = 0;
+    const char* ref_path = nullptr;
     const char* data_catalog_dir = nullptr;
+    bool data_dict = false;
+    const char* data_preview = nullptr;
+    int64_t data_preview_limit = 20;
+    int64_t data_preview_offset = 0;
+    const char* data_preview_fields = nullptr;
+    const char* cross_panel = nullptr;
+    int64_t cross_groups = 5;
+    int64_t cross_long_groups = 1;
+    int64_t cross_short_groups = 1;
+    int64_t cross_top_k = 0;
+    int64_t cross_preprocess = 0;
+    int64_t cross_fee_ppm = 0;
+    int64_t cross_winsor_k = 3;
 
     // Role process selection.
     const char* role = nullptr;

@@ -160,6 +160,10 @@ def main():
             t = 1767578400000000 + i * 1000000
             tape_lines.append("%d,1,%d,%d,%d,10,20,5,0" % (t, mid - 10, mid + 10, mid))
         write(os.path.join(tmp, "run", "data", "research_tape.csv"), "\n".join(tape_lines) + "\n")
+        shutil.copyfile(os.path.join(src, "run", "data", "cross_panel.csv"),
+                        os.path.join(tmp, "run", "data", "cross_panel.csv"))
+        shutil.copyfile(os.path.join(src, "run", "data", "ref_ci.csv"),
+                        os.path.join(tmp, "run", "data", "ref_ci.csv"))
         shutil.copyfile(os.path.join(src, "run", "following.conf"),
                         os.path.join(tmp, "run", "following.conf"))
         write(os.path.join(tmp, "run", "back.csv"),
@@ -335,8 +339,47 @@ def main():
                   "catalog quote entry: %s" % qrow)
             check(trow.get("kind") == "tape-csv" and trow.get("schema_ok") == 1 and trow.get("rows") == 180,
                   "catalog tape entry: %s" % trow)
-            check(isinstance(qrow.get("fresh"), int) and "age_sec" in qrow,
-                  "catalog freshness fields")
+            check(isinstance(qrow.get("fresh"), int) and "age_sec" in qrow and
+                  int(qrow.get("start_us", -1)) > 0 and int(qrow.get("end_us", -1)) >= int(qrow.get("start_us", 0)),
+                  "catalog freshness and time range fields")
+
+            # Data dictionary and bounded preview.
+            st, j = cl.req("GET", "/api/data/dictionary")
+            ds = {x.get("dataset"): x for x in j.get("datasets", [])}
+            check(st == 200 and j.get("code") == 0 and int(j.get("price_scale", 0)) == 10000 and
+                  all(k in ds for k in ("quote", "trade", "order", "minbar", "daybar", "reference", "option")),
+                  "data dictionary datasets: %s" % sorted(ds))
+            qfields = {f.get("name"): f for f in ds.get("quote", {}).get("fields", [])}
+            check("bid_px" in qfields and qfields["bid_px"].get("unit") == "price_1e4",
+                  "data dictionary quote fields")
+            st, j = cl.req("GET", "/api/data/preview?path=run/data/quotes.csv&limit=2&offset=1&fields=ts_us,bid,ask")
+            check(st == 200 and j.get("code") == 0 and j.get("columns") == ["ts_us", "bid", "ask"] and
+                  len(j.get("rows", [])) == 2 and all(len(r) == 3 for r in j.get("rows", [])),
+                  "data preview bounded rows: %s" % j)
+            check(j.get("truncated") == 1, "data preview truncated flag")
+
+            # Cross-section factor evaluation with preprocessing chain.
+            st, j = cl.req("POST", "/api/research/cross",
+                           {"panel": "run/data/cross_panel.csv", "groups": 3, "long_groups": 1,
+                            "short_groups": 1, "top_k": 2, "preprocess": 0, "fee_ppm": 100})
+            check(st == 200 and j.get("code") == 0 and j.get("periods") == 3 and j.get("rows") == 18,
+                  "cross-section basic: %s" % j)
+            check(j.get("rank_ic_ppm") == 1000000 and j.get("hit_ppm") == 1000000,
+                  "cross-section rank ic: %s" % {k: j.get(k) for k in ("rank_ic_ppm", "hit_ppm")})
+            check(len(j.get("group_mean", [])) == 3 and j.get("group_mean", [0])[2] > j.get("group_mean", [0])[0],
+                  "cross-section groups")
+            check([x.get("name") for x in j.get("long_targets", [])] == [6, 5] and
+                  [x.get("name") for x in j.get("short_targets", [])] == [1, 2],
+                  "cross-section targets: %s" % j.get("long_targets"))
+            check(sum(x.get("weight_ppm", 0) for x in j.get("long_targets", [])) == 1000000,
+                  "cross-section target weights")
+            st, j = cl.req("POST", "/api/research/cross",
+                           {"panel": "run/data/cross_panel.csv", "groups": 3, "long_groups": 1,
+                            "short_groups": 1, "top_k": 2, "preprocess": 7, "fee_ppm": 100})
+            check(st == 200 and j.get("code") == 0 and len(j.get("months", [])) == 3,
+                  "cross-section preprocess chain: %s" % j)
+            st, j = cl.req("POST", "/api/research/cross", {"panel": "run/data/cross_panel.csv", "groups": 1})
+            check(st == 400 and j.get("code") == 1, "cross-section rejects bad groups: %s %s" % (st, j))
 
             # Factor metadata covers the 12 supported factor kinds.
             st, j = cl.req("GET", "/api/research/factors")
@@ -345,8 +388,10 @@ def main():
                   "factor metadata: %s" % j)
             check(all(k in kinds_meta for k in (1, 2, 8, 10, 11, 12, 13)),
                   "factor metadata kinds: %s" % sorted(kinds_meta))
-            check(all(bool(x.get("name")) and int(x.get("min_window", 0)) >= 1 for x in j.get("items", [])),
-                  "factor metadata shape")
+            check(all(bool(x.get("name")) and int(x.get("min_window", 0)) >= 1 and
+                      bool(x.get("frequency")) and bool(x.get("required_fields")) for x in j.get("items", [])),
+                  "factor metadata shape/dependencies")
+            check("bid_qty" in kinds_meta[8].get("required_fields", ""), "factor metadata quote fields")
 
             # Research grid with the new factor kinds and job history.
             st, j = cl.req("POST", "/api/research",
@@ -380,7 +425,9 @@ def main():
                             "window": 8, "sign": 1, "threshold_ppm": 10, "qty": 1, "fee_ppm": 5,
                             "cash": 100000000, "exec_mode": 2, "exec_bars": 3, "rebalance_bars": 5,
                             "buckets": 5, "rebalance_threshold_ppm": 100, "max_spread_ppm": 1000000,
-                            "min_top_qty": 1, "slippage_ppm": 10, "allow_short": 1, "skip_locked": 0})
+                            "min_top_qty": 1, "slippage_ppm": 10, "allow_short": 1, "skip_locked": 0,
+                            "signal_delay_bars": 1, "participation_ppm": 1000000,
+                            "impact_coeff_ppm": 100, "ref": "run/data/ref_ci.csv"})
             check(st == 202 and j.get("code") == 0 and int(j.get("param_hash", 0)) != 0,
                   "portfolio queued: %s %s" % (st, j))
             bt = {}
@@ -390,12 +437,19 @@ def main():
                     break
                 time.sleep(0.05)
             check(bt.get("state") == "done" and bt.get("mode") == 2, "portfolio done: %s" % bt)
-            check(bt.get("buckets") == 5 and bt.get("exec_mode") == 2 and bt.get("exec_bars") == 3,
-                  "portfolio params echoed: %s" % {k: bt.get(k) for k in ("buckets", "exec_mode", "exec_bars")})
+            check(bt.get("buckets") == 5 and bt.get("exec_mode") == 2 and bt.get("exec_bars") == 3 and
+                  bt.get("signal_delay_bars") == 1 and bt.get("participation_ppm") == 1000000 and
+                  bt.get("impact_coeff_ppm") == 100,
+                  "portfolio params echoed: %s" % {k: bt.get(k) for k in ("buckets", "exec_mode", "exec_bars",
+                                                                          "signal_delay_bars", "participation_ppm",
+                                                                          "impact_coeff_ppm")})
             check(int(bt.get("rebalances", 0)) > 0 and int(bt.get("trades", 0)) > 0,
                   "portfolio traded: rebalances=%s trades=%s" % (bt.get("rebalances"), bt.get("trades")))
             check(len(bt.get("curve", [])) > 0 and ("excess_ppm" in bt) and ("info_ratio_milli" in bt),
                   "portfolio report fields")
+            check(all(k in bt for k in ("tracking_error_milli", "beta_milli", "alpha_ppm", "excess_dd_ppm",
+                                        "pnl_ratio_milli", "partials", "round_trips")),
+                  "portfolio relative report fields: %s" % sorted(k for k in bt if "milli" in k or "dd" in k))
             check(isinstance(bt.get("years", []), list) and len(bt.get("years", [])) >= 1,
                   "portfolio yearly report: %s" % bt.get("years"))
             check(isinstance(bt.get("months", []), list) and len(bt.get("months", [])) >= 1,
@@ -418,6 +472,13 @@ def main():
                   "history portfolio entry: %s" % hist)
             check(all(int(h.get("param_hash", 0)) != 0 for h in hist if h.get("state") == "done"),
                   "history param hashes")
+            ledger_path = os.path.join(tmp, "run", "study_ledger.tsv")
+            ledger_ok = os.path.exists(ledger_path)
+            ledger_lines = 0
+            if ledger_ok:
+                with open(ledger_path, "r", errors="ignore") as lf:
+                    ledger_lines = len([x for x in lf if x.startswith("v1\t")])
+            check(ledger_ok and ledger_lines >= 2, "persistent ledger: %s lines=%d" % (ledger_ok, ledger_lines))
 
             # New UI markup and JS hooks are present.
             st, rj = cl.req("GET", "/assets/legacy.html")
@@ -427,10 +488,16 @@ def main():
                   and 'id="dq_cat_rows"' in lhtml and 'id="bt_hist"' in lhtml,
                   "console portfolio/catalog markup")
             check('value="13"' in lhtml and 'data-t="kindFlowPressure"' in lhtml, "console new factors markup")
+            check('id="cross_form"' in lhtml and 'id="cross_panel"' in lhtml and 'id="bt_signal_delay"' in lhtml
+                  and 'id="bt_participation"' in lhtml and 'id="bt_impact"' in lhtml and
+                  'id="dq_prev_path"' in lhtml and 'onclick="dqPreview' in lhtml,
+                  "console cross-section/risk/preview markup")
             st, rj = cl.req("GET", "/assets/js/main.js")
             mjs2 = rj.get("raw", "") if isinstance(rj, dict) else ""
             check(st == 200 and "function dqCatalog" in mjs2 and "function loadJobHistory" in mjs2
-                  and "btModePortfolio" in mjs2 and "kindFlowPressure" in mjs2,
+                  and "btModePortfolio" in mjs2 and "kindFlowPressure" in mjs2 and
+                  "async function dqPreview" in mjs2 and "async function runCross" in mjs2 and
+                  "btTrackingError" in mjs2 and "crossTitle" in mjs2,
                   "console new feature code")
 
             # Operator attention: one ranked list shared by every console layout.

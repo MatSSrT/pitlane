@@ -968,6 +968,13 @@ void check_backtest_report_model() {
         expect(rpt.total_return_ppm == total, "report total return");
         expect(rpt.benchmark_return_ppm == bret, "report benchmark return");
         expect(rpt.excess_ppm == total - bret, "report excess");
+        expect(rpt.tracking_error_milli >= 0, "report tracking error non-negative");
+        expect(rpt.excess_dd_ppm >= 0 && rpt.excess_dd_ppm <= 1000000, "report excess dd bounded");
+        if (rpt.month_n < 2) {
+            expect(rpt.info_ratio_milli == 0 && rpt.tracking_error_milli == 0 && rpt.beta_milli == 0 &&
+                       rpt.alpha_ppm == 0,
+                   "report relative metrics zero for short span");
+        }
 
         int64_t max_dd = 0;
         for (int i = 0; i < n; ++i) {

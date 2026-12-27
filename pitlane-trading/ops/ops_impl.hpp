@@ -67,6 +67,7 @@
 #include "ops/data_catalog.hpp"
 #include "ops/federation.hpp"
 #include "ops/ops_attention.hpp"
+#include "study/cross_section.hpp"
 #include "pitlane/ops/seats.hpp"
 #include "pitlane/ops/series.hpp"
 #include "pitlane/ops/status.hpp"
@@ -347,6 +348,12 @@ public:
         if (port == 0) {
             std::printf("[ops] web disabled\n");
             return true;
+        }
+        {
+            char ledger[640]{};
+            if (work_dir_[0]) std::snprintf(ledger, sizeof ledger, "%s/study_ledger.tsv", work_dir_);
+            else std::snprintf(ledger, sizeof ledger, "run/study_ledger.tsv");
+            jobs_.set_ledger(ledger);
         }
         if (!jobs_.start()) {
             std::printf("[ops] job worker failed to start; research and backtest disabled\n");
@@ -7370,6 +7377,12 @@ private:
             if (!allow(sess, pitlane::kPermMarket, resp)) return true;
             return tape_describe(req, resp);
         }
+        if (std::strcmp(req.path, "/api/research/cross") == 0) {
+            if (std::strcmp(req.method, "POST") != 0) return method_denied(resp);
+            if (!allow(sess, pitlane::kPermOpsView, resp)) return true;
+            post_research_cross(req, resp);
+            return true;
+        }
         if (std::strcmp(req.path, "/api/research/factors") == 0) {
             if (!allow(sess, pitlane::kPermMarket, resp)) return true;
             render_research_factors();
@@ -8008,6 +8021,15 @@ private:
         }
         if (std::strncmp(req.path, "/api/data/", 10) == 0 && std::strcmp(req.method, "GET") == 0) {
             if (!allow(sess, pitlane::kPermMarket, resp)) return true;
+            if (std::strcmp(req.path, "/api/data/dictionary") == 0) {
+                render_data_dictionary();
+                resp.json(200, json_, static_cast<uint32_t>(json_len_));
+                return true;
+            }
+            if (std::strcmp(req.path, "/api/data/preview") == 0) {
+                data_preview_get(req, resp);
+                return true;
+            }
             if (std::strcmp(req.path, "/api/data/catalog") == 0) {
                 data_catalog_get(req, resp);
                 return true;
@@ -8215,6 +8237,346 @@ private:
         return pitlane::dq_load_ticks_csv(path, dq_rows_, 4096);
     }
 
+    void render_data_dictionary() noexcept {
+        struct F { const char* name; const char* type; const char* unit; const char* desc; };
+        struct D { const char* dataset; const F* fields; int n; };
+        static const F quote_f[] = {
+            {"ts_us", "int64", "us", "event timestamp in microseconds"}, {"name", "uint32", "id", "instrument code"},
+            {"bid_px", "int64", "price_1e4", "best bid price"}, {"ask_px", "int64", "price_1e4", "best ask price"},
+            {"last_px", "int64", "price_1e4", "last trade price"}, {"bid_qty", "int64", "qty", "best bid size"},
+            {"ask_qty", "int64", "qty", "best ask size"}, {"last_qty", "int64", "qty", "last trade size"},
+            {"phase", "uint8", "enum", "market phase"}, {"open_interest", "int64", "contracts", "futures open interest"},
+            {"open", "int64", "price_1e4", "session open"}, {"high", "int64", "price_1e4", "session high"},
+            {"low", "int64", "price_1e4", "session low"}, {"prev_close", "int64", "price_1e4", "previous close"},
+        };
+        static const F trade_f[] = {
+            {"ts_us", "int64", "us", "event timestamp"}, {"name", "uint32", "id", "instrument code"},
+            {"px", "int64", "price_1e4", "trade price"}, {"qty", "int64", "qty", "trade size"},
+            {"side", "uint8", "enum", "buy/sell/unknown"}, {"trade_id", "uint64", "id", "venue trade id"},
+        };
+        static const F order_f[] = {
+            {"ts_us", "int64", "us", "event timestamp"}, {"name", "uint32", "id", "instrument code"},
+            {"px", "int64", "price_1e4", "order price"}, {"qty", "int64", "qty", "order size"},
+            {"side", "uint8", "enum", "buy/sell"}, {"order_id", "uint64", "id", "venue order id"},
+        };
+        static const F minbar_f[] = {
+            {"ts_us", "int64", "us", "bar start/end timestamp"}, {"name", "uint32", "id", "instrument code"},
+            {"open", "int64", "price_1e4", "bar open"}, {"high", "int64", "price_1e4", "bar high"},
+            {"low", "int64", "price_1e4", "bar low"}, {"close", "int64", "price_1e4", "bar close"},
+            {"volume", "int64", "qty", "bar volume"}, {"turnover", "int64", "amount", "bar turnover"},
+            {"vwap", "int64", "price_1e4", "bar vwap"}, {"buy_vol", "int64", "qty", "active buy volume"},
+            {"sell_vol", "int64", "qty", "active sell volume"}, {"open_interest", "int64", "contracts", "bar open interest"},
+        };
+        static const F daybar_f[] = {
+            {"ts_us", "int64", "us", "trading day timestamp"}, {"name", "uint32", "id", "instrument code"},
+            {"open", "int64", "price_1e4", "day open"}, {"high", "int64", "price_1e4", "day high"},
+            {"low", "int64", "price_1e4", "day low"}, {"close", "int64", "price_1e4", "day close"},
+            {"volume", "int64", "qty", "day volume"}, {"turnover", "int64", "amount", "day turnover"},
+            {"open_interest", "int64", "contracts", "open interest"}, {"settle", "int64", "price_1e4", "settlement price"},
+        };
+        static const F ref_f[] = {
+            {"start_us", "int64", "us", "window start inclusive"}, {"end_us", "int64", "us", "window end exclusive"},
+            {"name", "uint32", "id", "instrument code (0 = wildcard)"}, {"flags", "uint8", "mask", "1 suspended, 2 limit up, 4 limit down"},
+            {"industry", "int16", "id", "industry bucket (-1 unknown)"}, {"size_bucket", "int16", "id", "size bucket (-1 unknown)"},
+        };
+        static const F option_f[] = {
+            {"strike", "int64", "price_1e4", "option strike"}, {"expiry", "int32", "yyyymmdd", "expiry date"},
+            {"option_type", "uint8", "enum", "call/put"}, {"multiplier", "int64", "multiplier", "contract multiplier"},
+            {"underlying", "uint32", "id", "underlying instrument id"}, {"open_interest", "int64", "contracts", "open interest"},
+        };
+        static const D dict[] = {
+            {"quote", quote_f, static_cast<int>(sizeof quote_f / sizeof quote_f[0])},
+            {"trade", trade_f, static_cast<int>(sizeof trade_f / sizeof trade_f[0])},
+            {"order", order_f, static_cast<int>(sizeof order_f / sizeof order_f[0])},
+            {"minbar", minbar_f, static_cast<int>(sizeof minbar_f / sizeof minbar_f[0])},
+            {"daybar", daybar_f, static_cast<int>(sizeof daybar_f / sizeof daybar_f[0])},
+            {"reference", ref_f, static_cast<int>(sizeof ref_f / sizeof ref_f[0])},
+            {"option", option_f, static_cast<int>(sizeof option_f / sizeof option_f[0])},
+        };
+        Out o{json_, kJsonCap, 0};
+        o.add("{\"code\":0,\"price_scale\":10000,\"qty_unit\":\"venue_lot_or_share\",\"count\":%d,\"datasets\":[",
+              static_cast<int>(sizeof dict / sizeof dict[0]));
+        for (std::size_t i = 0; i < sizeof dict / sizeof dict[0]; ++i) {
+            if (i) o.add(",");
+            o.add("{\"dataset\":\"%s\",\"fields\":[", dict[i].dataset);
+            for (int k = 0; k < dict[i].n; ++k) {
+                if (k) o.add(",");
+                o.add("{\"name\":\"%s\",\"type\":\"%s\",\"unit\":\"%s\",\"desc\":\"%s\"}", dict[i].fields[k].name,
+                      dict[i].fields[k].type, dict[i].fields[k].unit, dict[i].fields[k].desc);
+            }
+            o.add("]}");
+        }
+        o.add("]}");
+        json_len_ = o.n;
+    }
+
+    static int64_t catalog_line_ts(const char* line) noexcept {
+        if (!line || !line[0]) return -1;
+        const char* p = line;
+        if (*p == '-') ++p;
+        if (*p < '0' || *p > '9') return -1;
+        char* end = nullptr;
+        const long long v = std::strtoll(line, &end, 10);
+        if (end == line || v <= 0) return -1;
+        return static_cast<int64_t>(v);
+    }
+
+    void data_preview_get(const pitlane::HttpReq& req, pitlane::HttpResp& resp) noexcept {
+        char raw[512]{};
+        if (!trading_ops::query_str(req.query, "path", raw, sizeof raw) || !raw[0]) {
+            bad(resp, "path");
+            return;
+        }
+        char path[640]{};
+        if (!resolve_input_path(raw, path, sizeof path)) {
+            bad(resp, "path");
+            return;
+        }
+        int64_t limit = 20;
+        int64_t v = 0;
+        if (trading_ops::query_i64(req.query, "limit", v) && v > 0 && v <= 100) limit = v;
+        int64_t offset = 0;
+        if (trading_ops::query_i64(req.query, "offset", v) && v >= 0 && v <= 1000000) offset = v;
+        char fields_raw[512]{};
+        (void)trading_ops::query_str(req.query, "fields", fields_raw, sizeof fields_raw);
+        std::FILE* f = std::fopen(path, "r");
+        if (!f) {
+            fail(resp, "file not found");
+            return;
+        }
+        char line[2048];
+        if (!std::fgets(line, sizeof line, f)) {
+            std::fclose(f);
+            fail(resp, "empty file");
+            return;
+        }
+        std::size_t n = std::strlen(line);
+        while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
+        const char* hdr = line;
+        if (std::strncmp(hdr, "# pitlane tape", 14) == 0) {
+            const char* sp = std::strchr(hdr, ' ');
+            if (sp) {
+                const char* sp2 = std::strchr(sp + 1, ' ');
+                hdr = sp2 ? sp2 + 1 : sp + 1;
+            }
+        }
+        char* cols[32]{};
+        int ncol = 0;
+        char hdr_copy[1024]{};
+        std::snprintf(hdr_copy, sizeof hdr_copy, "%s", hdr);
+        char* save = nullptr;
+        for (char* tok = strtok_r(hdr_copy, ",", &save); tok && ncol < 32; tok = strtok_r(nullptr, ",", &save)) {
+            while (*tok == ' ' || *tok == '\t') ++tok;
+            cols[ncol++] = tok;
+        }
+        if (ncol == 0) {
+            std::fclose(f);
+            fail(resp, "no header");
+            return;
+        }
+        int sel[32]{};
+        int nsel = 0;
+        if (fields_raw[0]) {
+            char sel_copy[512]{};
+            std::snprintf(sel_copy, sizeof sel_copy, "%s", fields_raw);
+            char* save2 = nullptr;
+            for (char* tok = strtok_r(sel_copy, ",", &save2); tok && nsel < 32; tok = strtok_r(nullptr, ",", &save2)) {
+                for (int i = 0; i < ncol; ++i) {
+                    if (std::strcmp(cols[i], tok) == 0) {
+                        sel[nsel++] = i;
+                        break;
+                    }
+                }
+            }
+        }
+        if (nsel == 0) {
+            nsel = ncol > 24 ? 24 : ncol;
+            for (int i = 0; i < nsel; ++i) sel[i] = i;
+        }
+        char rows_buf[128][1024]{};
+        int rows_n = 0;
+        bool truncated = false;
+        int64_t seen = 0;
+        while (std::fgets(line, sizeof line, f)) {
+            std::size_t m = std::strlen(line);
+            while (m > 0 && (line[m - 1] == '\n' || line[m - 1] == '\r')) line[--m] = 0;
+            if (m == 0 || line[0] == '#') continue;
+            if (seen++ < offset) continue;
+            if (rows_n >= limit) {
+                truncated = true;
+                break;
+            }
+            char* out = rows_buf[rows_n];
+            std::size_t used = 0;
+            out[used++] = '[';
+            int col = 0;
+            int si = 0;
+            const char* p = line;
+            while (col < ncol) {
+                const char* comma = std::strchr(p, ',');
+                const char* end = comma ? comma : p + std::strlen(p);
+                while (end > p && (end[-1] == ' ' || end[-1] == '\t')) --end;
+                bool want = false;
+                for (int k = 0; k < nsel; ++k) {
+                    if (sel[k] == col) {
+                        want = true;
+                        break;
+                    }
+                }
+                if (want && used + 256 < sizeof rows_buf[0]) {
+                    if (si++) out[used++] = ',';
+                    out[used++] = '"';
+                    for (const char* q = p; q < end && used + 2 < sizeof rows_buf[0]; ++q) {
+                        if (*q == '"' || *q == '\\\\') out[used++] = '\\\\';
+                        out[used++] = *q;
+                    }
+                    out[used++] = '"';
+                }
+                ++col;
+                if (!comma) break;
+                p = comma + 1;
+            }
+            out[used++] = ']';
+            out[used] = 0;
+            ++rows_n;
+        }
+        std::fclose(f);
+        Out o{json_, kJsonCap, 0};
+        o.add("{\"code\":0,\"path\":");
+        json_str(o, raw);
+        o.add(",\"columns\":[");
+        for (int i = 0; i < nsel; ++i) {
+            if (i) o.add(",");
+            json_str(o, cols[sel[i]]);
+        }
+        o.add("],\"offset\":%lld,\"limit\":%lld,\"truncated\":%d,\"rows\":[", static_cast<long long>(offset),
+              static_cast<long long>(limit), truncated ? 1 : 0);
+        for (int i = 0; i < rows_n; ++i) {
+            if (i) o.add(",");
+            o.add("%s", rows_buf[i]);
+        }
+        o.add("]}");
+        json_len_ = o.n;
+        resp.json(200, json_, static_cast<uint32_t>(json_len_));
+    }
+
+    void post_research_cross(const pitlane::HttpReq& req, pitlane::HttpResp& resp) noexcept {
+        char raw[512]{};
+        if (!trading_ops::key_str(req.body, req.body_len, "panel", raw, sizeof raw) || !raw[0]) {
+            bad(resp, "panel");
+            return;
+        }
+        char path[640]{};
+        if (!resolve_input_path(raw, path, sizeof path)) {
+            bad(resp, "panel");
+            return;
+        }
+        int64_t v = 0;
+        trading_study::CrossSpec spec{};
+        if (trading_ops::key_i64(req.body, req.body_len, "groups", v)) spec.groups = static_cast<uint8_t>(v);
+        if (trading_ops::key_i64(req.body, req.body_len, "long_groups", v))
+            spec.long_groups = static_cast<uint8_t>(v);
+        if (trading_ops::key_i64(req.body, req.body_len, "short_groups", v))
+            spec.short_groups = static_cast<uint8_t>(v);
+        if (trading_ops::key_i64(req.body, req.body_len, "top_k", v)) spec.top_k = static_cast<uint8_t>(v);
+        if (trading_ops::key_i64(req.body, req.body_len, "preprocess", v)) spec.preprocess = static_cast<uint8_t>(v);
+        if (trading_ops::key_i64(req.body, req.body_len, "fee_ppm", v)) spec.fee_ppm = v;
+        if (trading_ops::key_i64(req.body, req.body_len, "winsor_k", v)) spec.winsor_k = v;
+        if (spec.groups < 2 || spec.groups > 10 || spec.long_groups < 1 || spec.short_groups < 1 ||
+            static_cast<int>(spec.long_groups) + static_cast<int>(spec.short_groups) > spec.groups ||
+            spec.top_k > 16 || spec.fee_ppm < 0 || spec.fee_ppm > 100000 || spec.winsor_k < 1 ||
+            spec.winsor_k > 20) {
+            bad(resp, "cross params");
+            return;
+        }
+        std::vector<trading_study::PanelRow> rows;
+        char err[64]{};
+        if (!trading_study::load_panel_csv(path, rows, err, sizeof err)) {
+            fail(resp, err);
+            return;
+        }
+        trading_study::CrossResult cr{};
+        if (!trading_study::run_cross_section(rows, spec, cr) || !cr.ok) {
+            fail(resp, "cross-section rejected");
+            return;
+        }
+        Out o{json_, kJsonCap, 0};
+        o.add("{\"code\":0,\"state\":\"done\",\"panel\":");
+        json_str(o, raw);
+        o.add(",\"groups\":%u,\"long_groups\":%u,\"short_groups\":%u,\"top_k\":%u,\"preprocess\":%u,"
+              "\"fee_ppm\":%lld,\"periods\":%lld,\"rows\":%lld,\"rank_ic_ppm\":%lld,\"hit_ppm\":%lld,"
+              "\"long_mean_ppm\":%lld,\"short_mean_ppm\":%lld,\"ls_mean_ppm\":%lld,\"long_total_ppm\":%lld,"
+              "\"ls_total_ppm\":%lld,\"ls_net_total_ppm\":%lld,\"cost_total_ppm\":%lld,\"target_ts_us\":%lld,"
+              "\"excess_ppm\":%lld,\"info_ratio_milli\":%lld,\"tracking_error_milli\":%lld,\"beta_milli\":%lld,"
+              "\"alpha_ppm\":%lld,\"excess_dd_ppm\":%lld,\"group_mean\":[",
+              static_cast<unsigned>(cr.groups), static_cast<unsigned>(cr.long_groups),
+              static_cast<unsigned>(cr.short_groups), static_cast<unsigned>(cr.top_k),
+              static_cast<unsigned>(cr.preprocess), static_cast<long long>(cr.fee_ppm),
+              static_cast<long long>(cr.periods), static_cast<long long>(cr.rows),
+              static_cast<long long>(cr.rank_ic_ppm), static_cast<long long>(cr.hit_ppm),
+              static_cast<long long>(cr.long_mean_ppm), static_cast<long long>(cr.short_mean_ppm),
+              static_cast<long long>(cr.ls_mean_ppm), static_cast<long long>(cr.long_total_ppm),
+              static_cast<long long>(cr.ls_total_ppm), static_cast<long long>(cr.ls_net_total_ppm),
+              static_cast<long long>(cr.cost_total_ppm), static_cast<long long>(cr.target_ts_us),
+              static_cast<long long>(cr.report.excess_ppm), static_cast<long long>(cr.report.info_ratio_milli),
+              static_cast<long long>(cr.report.tracking_error_milli), static_cast<long long>(cr.report.beta_milli),
+              static_cast<long long>(cr.report.alpha_ppm), static_cast<long long>(cr.report.excess_dd_ppm));
+        for (int g = 0; g < cr.groups; ++g) {
+            if (g) o.add(",");
+            o.add("%lld", static_cast<long long>(cr.group_mean_ppm[g]));
+        }
+        o.add("],\"group_last\":[");
+        for (int g = 0; g < cr.groups; ++g) {
+            if (g) o.add(",");
+            o.add("%lld", static_cast<long long>(cr.group_last_ppm[g]));
+        }
+        o.add("],\"long_targets\":[");
+        for (int i = 0; i < cr.long_n; ++i) {
+            if (i) o.add(",");
+            o.add("{\"name\":%u,\"weight_ppm\":%lld}", cr.long_targets[i].name,
+                  static_cast<long long>(cr.long_targets[i].weight_ppm));
+        }
+        o.add("],\"short_targets\":[");
+        for (int i = 0; i < cr.short_n; ++i) {
+            if (i) o.add(",");
+            o.add("{\"name\":%u,\"weight_ppm\":%lld}", cr.short_targets[i].name,
+                  static_cast<long long>(cr.short_targets[i].weight_ppm));
+        }
+        o.add("],\"years\":[");
+        for (int i = 0; i < cr.report.year_n && i < 24; ++i) {
+            if (i) o.add(",");
+            o.add("{\"y\":%d,\"ret\":%lld}", static_cast<int>(cr.report.years[i].year),
+                  static_cast<long long>(cr.report.years[i].return_ppm));
+        }
+        o.add("],\"months\":[");
+        for (int i = 0; i < cr.report.month_n && i < 96; ++i) {
+            if (i) o.add(",");
+            o.add("{\"y\":%d,\"m\":%d,\"ret\":%lld}", static_cast<int>(cr.report.months[i].year),
+                  static_cast<int>(cr.report.months[i].month),
+                  static_cast<long long>(cr.report.months[i].return_ppm));
+        }
+        o.add("],\"dd\":[");
+        for (int i = 0; i < cr.report.dd_n && i < 8; ++i) {
+            const auto& d = cr.report.dd[i];
+            if (i) o.add(",");
+            o.add("{\"peak\":%d,\"trough\":%d,\"recover\":%d,\"depth\":%lld,\"length\":%d,\"to_trough\":%d,"
+                  "\"recovery\":%d}",
+                  d.peak_idx, d.trough_idx, d.recover_idx, static_cast<long long>(d.depth_ppm), d.length_bars,
+                  d.to_trough_bars, d.recovery_bars);
+        }
+        o.add("],\"curve\":[");
+        for (int i = 0; i < cr.curve_n; ++i) {
+            if (i) o.add(",");
+            o.add("{\"t\":%lld,\"eq\":%lld,\"dd\":%lld}", static_cast<long long>(cr.curve[i].ts_us),
+                  static_cast<long long>(cr.curve[i].equity), static_cast<long long>(cr.curve[i].dd_ppm));
+        }
+        o.add("],\"note\":");
+        json_str(o, cr.note);
+        o.add("}");
+        json_len_ = o.n;
+        resp.json(200, json_, static_cast<uint32_t>(json_len_));
+    }
+
     void data_catalog_get(const pitlane::HttpReq& req, pitlane::HttpResp& resp) noexcept {
         char raw[512]{};
         if (!trading_ops::query_str(req.query, "dir", raw, sizeof raw) || !raw[0])
@@ -8236,6 +8598,8 @@ private:
             long long mtime_us{0};
             long long age_sec{0};
             long long rows{-1};
+            long long start_us{-1};
+            long long end_us{-1};
             bool fresh{false};
             bool schema_ok{false};
         };
@@ -8273,7 +8637,15 @@ private:
                     if (st.st_size <= 8ll * 1024 * 1024) {
                         long long lines = 0;
                         char buf[512];
-                        while (std::fgets(buf, sizeof buf, f)) ++lines;
+                        while (std::fgets(buf, sizeof buf, f)) {
+                            ++lines;
+                            if (buf[0] == '#') continue;
+                            const int64_t ts = catalog_line_ts(buf);
+                            if (ts > 0) {
+                                if (it.start_us < 0) it.start_us = ts;
+                                it.end_us = ts;
+                            }
+                        }
                         it.rows = lines;
                     }
                     std::fclose(f);
@@ -8312,8 +8684,9 @@ private:
             o.add("{\"path\":");
             json_str(o, it.path);
             o.add(",\"kind\":\"%s\",\"bytes\":%lld,\"mtime_us\":%lld,\"age_sec\":%lld,\"fresh\":%d,"
-                  "\"rows\":%lld,\"schema_ok\":%d,\"columns\":",
-                  it.kind, it.bytes, it.mtime_us, it.age_sec, it.fresh ? 1 : 0, it.rows, it.schema_ok ? 1 : 0);
+                  "\"rows\":%lld,\"start_us\":%lld,\"end_us\":%lld,\"schema_ok\":%d,\"columns\":",
+                  it.kind, it.bytes, it.mtime_us, it.age_sec, it.fresh ? 1 : 0, it.rows, it.start_us, it.end_us,
+                  it.schema_ok ? 1 : 0);
             json_str(o, it.columns);
             o.add(",\"note\":");
             json_str(o, it.note);
@@ -11116,7 +11489,10 @@ private:
               "\"exec_mode\":%u,\"exec_bars\":%u,\"rebalance_bars\":%d,\"buckets\":%u,"
               "\"rebalance_threshold_ppm\":%lld,\"max_spread_ppm\":%lld,\"min_top_qty\":%lld,"
               "\"slippage_ppm\":%lld,\"rebalances\":%lld,\"blocked\":%lld,\"threshold_skips\":%lld,"
-              "\"cancels_bt\":%lld,\"excess_ppm\":%lld,\"info_ratio_milli\":%lld,\"curve_n\":%d,",
+              "\"cancels_bt\":%lld,\"signal_delay_bars\":%u,\"participation_ppm\":%lld,"
+              "\"impact_coeff_ppm\":%lld,\"partials\":%lld,\"pnl_ratio_milli\":%lld,\"excess_ppm\":%lld,"
+              "\"info_ratio_milli\":%lld,\"tracking_error_milli\":%lld,\"beta_milli\":%lld,"
+              "\"alpha_ppm\":%lld,\"excess_dd_ppm\":%lld,\"curve_n\":%d,",
               static_cast<unsigned long long>(r.id), r.param_hash, trading_jobs::job_state_name(r.state),
               static_cast<long long>(r.started_us), static_cast<long long>(r.done_us), r.note,
               static_cast<unsigned>(r.mode), static_cast<unsigned>(r.kind), static_cast<unsigned>(r.window),
@@ -11137,8 +11513,12 @@ private:
               static_cast<long long>(r.max_spread_ppm), static_cast<long long>(r.min_top_qty),
               static_cast<long long>(r.slippage_ppm), static_cast<long long>(r.rebalances),
               static_cast<long long>(r.blocked), static_cast<long long>(r.threshold_skips),
-              static_cast<long long>(r.cancels_bt), static_cast<long long>(r.excess_ppm),
-              static_cast<long long>(r.info_ratio_milli), r.curve_n);
+              static_cast<long long>(r.cancels_bt), static_cast<unsigned>(r.signal_delay_bars),
+              static_cast<long long>(r.participation_ppm), static_cast<long long>(r.impact_coeff_ppm),
+              static_cast<long long>(r.partials), static_cast<long long>(r.pnl_ratio_milli),
+              static_cast<long long>(r.excess_ppm), static_cast<long long>(r.info_ratio_milli),
+              static_cast<long long>(r.tracking_error_milli), static_cast<long long>(r.beta_milli),
+              static_cast<long long>(r.alpha_ppm), static_cast<long long>(r.excess_dd_ppm), r.curve_n);
         o.add("\"dd\":[");
         for (int i = 0; i < r.dd_n && i < 8; ++i) {
             const trading_study::DrawdownRow& d = r.dd[i];
@@ -11177,29 +11557,33 @@ private:
             uint8_t kind;
             const char* name;
             uint16_t min_window;
+            const char* frequency;
+            const char* fields;
             const char* desc;
         };
         static const Row rows[] = {
-            {1, "return", 2, "last sample return"},
-            {2, "momentum", 2, "window price change"},
-            {3, "volatility", 3, "mean absolute sample return"},
-            {4, "zscore", 3, "distance from window mean in standard deviations"},
-            {5, "ema", 2, "exponential moving average level"},
-            {6, "rsi", 2, "gain share over window"},
-            {7, "ofi", 2, "top-of-book order-flow imbalance step"},
-            {8, "imbalance", 1, "top-of-book bid/ask queue imbalance"},
-            {10, "autocorr", 3, "lag-1 return autocorrelation"},
-            {11, "range_pos", 2, "position inside trailing high-low range"},
-            {12, "illiquidity", 2, "return per unit top-of-book depth"},
-            {13, "flow_pressure", 2, "cumulative normalized order-flow pressure"},
+            {1, "return", 2, "quote", "mid", "last sample return"},
+            {2, "momentum", 2, "quote", "mid", "window price change"},
+            {3, "volatility", 3, "quote", "mid", "mean absolute sample return"},
+            {4, "zscore", 3, "quote", "mid", "distance from window mean in standard deviations"},
+            {5, "ema", 2, "quote", "mid", "exponential moving average level"},
+            {6, "rsi", 2, "quote", "mid", "gain share over window"},
+            {7, "ofi", 2, "quote", "bid_px,ask_px,bid_qty,ask_qty", "top-of-book order-flow imbalance step"},
+            {8, "imbalance", 1, "quote", "bid_qty,ask_qty", "top-of-book bid/ask queue imbalance"},
+            {10, "autocorr", 3, "quote", "mid", "lag-1 return autocorrelation"},
+            {11, "range_pos", 2, "quote", "mid", "position inside trailing high-low range"},
+            {12, "illiquidity", 2, "quote", "mid,bid_qty,ask_qty", "return per unit top-of-book depth"},
+            {13, "flow_pressure", 2, "quote", "bid_px,ask_px,bid_qty,ask_qty",
+             "cumulative normalized order-flow pressure"},
         };
         Out o{json_, kJsonCap, 0};
         o.add("{\"code\":0,\"count\":%d,\"items\":[", static_cast<int>(sizeof rows / sizeof rows[0]));
         for (std::size_t i = 0; i < sizeof rows / sizeof rows[0]; ++i) {
             if (i) o.add(",");
-            o.add("{\"kind\":%u,\"name\":\"%s\",\"min_window\":%u,\"desc\":\"%s\"}",
+            o.add("{\"kind\":%u,\"name\":\"%s\",\"min_window\":%u,\"frequency\":\"%s\","
+                  "\"required_fields\":\"%s\",\"desc\":\"%s\"}",
                   static_cast<unsigned>(rows[i].kind), rows[i].name, static_cast<unsigned>(rows[i].min_window),
-                  rows[i].desc);
+                  rows[i].frequency, rows[i].fields, rows[i].desc);
         }
         o.add("]}");
         json_len_ = o.n;
@@ -11217,7 +11601,8 @@ private:
                   "\"factor_kind\":%u,\"window\":%u,\"sign\":%d,\"threshold_ppm\":%lld,\"fee_ppm\":%lld,"
                   "\"cash\":%lld,\"exec_mode\":%u,\"exec_bars\":%u,\"rebalance_bars\":%d,\"buckets\":%u,"
                   "\"rebalance_threshold_ppm\":%lld,\"max_spread_ppm\":%lld,\"min_top_qty\":%lld,"
-                  "\"slippage_ppm\":%lld,\"allow_short\":%u,\"skip_locked\":%u,\"started_us\":%lld,"
+                  "\"slippage_ppm\":%lld,\"allow_short\":%u,\"skip_locked\":%u,\"signal_delay_bars\":%u,"
+                  "\"participation_ppm\":%lld,\"impact_coeff_ppm\":%lld,\"started_us\":%lld,"
                   "\"done_us\":%lld,\"return_ppm\":%lld,\"excess_ppm\":%lld,\"trades\":%lld,\"fees\":%lld,"
                   "\"rows_n\":%lld,\"blocked\":%lld,\"tape\":",
                   static_cast<unsigned long long>(e.id), e.param_hash, static_cast<unsigned>(e.kind),
@@ -11229,7 +11614,9 @@ private:
                   static_cast<long long>(e.rebalance_threshold_ppm), static_cast<long long>(e.max_spread_ppm),
                   static_cast<long long>(e.min_top_qty), static_cast<long long>(e.slippage_ppm),
                   static_cast<unsigned>(e.allow_short), static_cast<unsigned>(e.skip_locked),
-                  static_cast<long long>(e.started_us), static_cast<long long>(e.done_us),
+                  static_cast<unsigned>(e.signal_delay_bars), static_cast<long long>(e.participation_ppm),
+                  static_cast<long long>(e.impact_coeff_ppm), static_cast<long long>(e.started_us),
+                  static_cast<long long>(e.done_us),
                   static_cast<long long>(e.return_ppm), static_cast<long long>(e.excess_ppm),
                   static_cast<long long>(e.trades), static_cast<long long>(e.fees),
                   static_cast<long long>(e.rows_n), static_cast<long long>(e.blocked));
@@ -13970,6 +14357,11 @@ private:
             if (!resolve_tape_path(jr.tape, resolved, sizeof resolved)) return tape_not_found(resp);
             std::snprintf(jr.tape, sizeof jr.tape, "%s", resolved);
         }
+        if (jr.ref_path[0]) {
+            char resolved[512]{};
+            if (!resolve_input_path(jr.ref_path, resolved, sizeof resolved)) return bad(resp, "ref");
+            std::snprintf(jr.ref_path, sizeof jr.ref_path, "%s", resolved);
+        }
         if (!jobs_.submit(jr)) return busy(resp);
         Out o{json_, kJsonCap, 0};
         o.add("{\"code\":0,\"msg\":\"queued\",\"id\":%llu,\"param_hash\":%u,\"state\":\"queued\"}",
@@ -14008,6 +14400,11 @@ private:
         if (trading_ops::key_i64(req.body, req.body_len, "slippage_ppm", v)) jr.slippage_ppm = v;
         if (trading_ops::key_i64(req.body, req.body_len, "allow_short", v)) jr.allow_short = v != 0 ? 1 : 0;
         if (trading_ops::key_i64(req.body, req.body_len, "skip_locked", v)) jr.skip_locked = v != 0 ? 1 : 0;
+        if (trading_ops::key_i64(req.body, req.body_len, "signal_delay_bars", v))
+            jr.signal_delay_bars = static_cast<uint8_t>(v);
+        if (trading_ops::key_i64(req.body, req.body_len, "participation_ppm", v)) jr.participation_ppm = v;
+        if (trading_ops::key_i64(req.body, req.body_len, "impact_coeff_ppm", v)) jr.impact_coeff_ppm = v;
+        (void)trading_ops::key_str(req.body, req.body_len, "ref", jr.ref_path, sizeof jr.ref_path);
         if (trading_ops::key_i64(req.body, req.body_len, "maker_join", v)) jr.maker_join_ticks = v;
         if (trading_ops::key_i64(req.body, req.body_len, "maker_min_edge", v)) jr.maker_min_edge_ticks = v;
         if (trading_ops::key_i64(req.body, req.body_len, "maker_adverse", v)) jr.maker_adverse_ticks = v;
@@ -14036,7 +14433,9 @@ private:
                 if (jr.exec_mode > 3 || jr.exec_bars < 1 || jr.exec_bars > 32 || jr.rebalance_bars < 1 ||
                     jr.rebalance_bars > 256 || jr.buckets < 1 || jr.buckets > 10 ||
                     static_cast<int>(jr.buckets) > jr.rebalance_bars || jr.rebalance_threshold_ppm < 0 ||
-                    jr.max_spread_ppm < 0 || jr.min_top_qty < 0 || jr.slippage_ppm < 0 || jr.slippage_ppm > 100000) {
+                    jr.max_spread_ppm < 0 || jr.min_top_qty < 0 || jr.slippage_ppm < 0 || jr.slippage_ppm > 100000 ||
+                    jr.signal_delay_bars > 32 || jr.participation_ppm < 0 || jr.participation_ppm > 1000000 ||
+                    jr.impact_coeff_ppm < 0 || jr.impact_coeff_ppm > 1000000) {
                     return bad(resp, "portfolio params");
                 }
             }

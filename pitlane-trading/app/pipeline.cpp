@@ -16,6 +16,7 @@
 #include "research.hpp"
 #include "same_strat.hpp"
 #include "study/backtest_report.hpp"
+#include "study/cross_section.hpp"
 #include "study/portfolio_backtest.hpp"
 #include "study_conf.hpp"
 #include "pitlane/book/kernel_lane.hpp"
@@ -719,6 +720,19 @@ int run_backtest(const pitlane::Account& acct, const pitlane::StratCfg& cfg, con
         spec.min_top_qty = portfolio.min_top_qty;
         spec.allow_short = portfolio.allow_short;
         spec.skip_locked = portfolio.skip_locked;
+        spec.signal_delay_bars = portfolio.signal_delay_bars;
+        spec.participation_ppm = portfolio.participation_ppm;
+        spec.impact_coeff_ppm = portfolio.impact_coeff_ppm;
+        std::vector<trading_study::RefWindow> ref;
+        if (portfolio.ref_path && portfolio.ref_path[0]) {
+            char ref_err[64]{};
+            if (!trading_study::load_reference_csv(portfolio.ref_path, ref, ref_err, sizeof ref_err)) {
+                std::fprintf(stderr, "reference file: %s\n", ref_err);
+                return 2;
+            }
+            spec.ref = ref.data();
+            spec.ref_n = static_cast<int>(ref.size());
+        }
         trading_study::PortfolioRun run{};
         const int n = static_cast<int>(tape.size());
         std::vector<trading_study::PortfolioPoint> pts;
@@ -975,6 +989,181 @@ int run_data_catalog(const char* dir) {
         std::printf("%s/%s\t%s\t%lld\t%lld\t%d\t%lld\t%d\t%s\n", dir, it.name, it.kind, it.bytes, it.age_sec,
                     it.fresh ? 1 : 0, it.rows, it.schema_ok ? 1 : 0, it.columns);
     }
+    return 0;
+}
+
+int run_data_preview(const char* path, int64_t limit, int64_t offset, const char* fields) {
+    if (!path || !path[0]) {
+        std::fprintf(stderr, "--data-preview needs PATH\n");
+        return 2;
+    }
+    if (limit <= 0 || limit > 100) limit = 20;
+    if (offset < 0) offset = 0;
+    std::FILE* f = std::fopen(path, "r");
+    if (!f) {
+        std::fprintf(stderr, "data-preview: open %s failed\n", path);
+        return 2;
+    }
+    char line[2048];
+    if (!std::fgets(line, sizeof line, f)) {
+        std::fclose(f);
+        return 1;
+    }
+    std::size_t n = std::strlen(line);
+    while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
+    const char* hdr = line;
+    if (std::strncmp(hdr, "# pitlane tape", 14) == 0) {
+        const char* sp = std::strchr(hdr, ' ');
+        if (sp) {
+            const char* sp2 = std::strchr(sp + 1, ' ');
+            hdr = sp2 ? sp2 + 1 : sp + 1;
+        }
+    }
+    char hdr_copy[1024]{};
+    std::snprintf(hdr_copy, sizeof hdr_copy, "%s", hdr);
+    char* cols[32]{};
+    int ncol = 0;
+    char* save = nullptr;
+    for (char* tok = strtok_r(hdr_copy, ",", &save); tok && ncol < 32; tok = strtok_r(nullptr, ",", &save)) {
+        while (*tok == ' ' || *tok == '\t') ++tok;
+        cols[ncol++] = tok;
+    }
+    int sel[32]{};
+    int nsel = 0;
+    if (fields && fields[0]) {
+        char fc[512]{};
+        std::snprintf(fc, sizeof fc, "%s", fields);
+        char* save2 = nullptr;
+        for (char* tok = strtok_r(fc, ",", &save2); tok && nsel < 32; tok = strtok_r(nullptr, ",", &save2)) {
+            for (int i = 0; i < ncol; ++i) {
+                if (std::strcmp(cols[i], tok) == 0) { sel[nsel++] = i; break; }
+            }
+        }
+    }
+    if (nsel == 0) {
+        nsel = ncol > 24 ? 24 : ncol;
+        for (int i = 0; i < nsel; ++i) sel[i] = i;
+    }
+    for (int i = 0; i < nsel; ++i) std::printf("%s%s", i ? "\t" : "", cols[sel[i]]);
+    std::printf("\n");
+    int64_t seen = 0, shown = 0;
+    while (std::fgets(line, sizeof line, f) && shown < limit) {
+        std::size_t m = std::strlen(line);
+        while (m > 0 && (line[m - 1] == '\n' || line[m - 1] == '\r' || line[m - 1] == ' ')) line[--m] = 0;
+        if (m == 0 || line[0] == '#') continue;
+        if (seen++ < offset) continue;
+        const char* p = line;
+        int col = 0;
+        bool first_out = true;
+        char* save3 = nullptr;
+        std::vector<std::string> vals;
+        char copy[2048]{};
+        std::snprintf(copy, sizeof copy, "%s", line);
+        for (char* tok = strtok_r(copy, ",", &save3); tok; tok = strtok_r(nullptr, ",", &save3)) vals.emplace_back(tok);
+        (void)p;
+        for (int i = 0; i < nsel; ++i) {
+            const int idx = sel[i];
+            const char* v = idx < static_cast<int>(vals.size()) ? vals[static_cast<std::size_t>(idx)].c_str() : "";
+            if (!first_out) std::printf("\t");
+            std::printf("%s", v);
+            first_out = false;
+        }
+        std::printf("\n");
+        ++shown;
+        ++col;
+        (void)col;
+    }
+    std::fclose(f);
+    return 0;
+}
+
+int run_data_dictionary() {
+    std::printf("dataset\tfield\ttype\tunit\tdescription\n");
+    auto row = [](const char* ds, const char* f, const char* t, const char* u, const char* d) {
+        std::printf("%s\t%s\t%s\t%s\t%s\n", ds, f, t, u, d);
+    };
+    row("quote", "ts_us", "int64", "us", "event timestamp");
+    row("quote", "name", "uint32", "id", "instrument code");
+    row("quote", "bid_px", "int64", "price_1e4", "best bid price");
+    row("quote", "ask_px", "int64", "price_1e4", "best ask price");
+    row("quote", "last_px", "int64", "price_1e4", "last trade price");
+    row("quote", "bid_qty", "int64", "qty", "best bid size");
+    row("quote", "ask_qty", "int64", "qty", "best ask size");
+    row("quote", "open_interest", "int64", "contracts", "futures open interest");
+    row("trade", "px", "int64", "price_1e4", "trade price");
+    row("trade", "qty", "int64", "qty", "trade size");
+    row("trade", "side", "uint8", "enum", "active side");
+    row("order", "px", "int64", "price_1e4", "order price");
+    row("order", "qty", "int64", "qty", "order size");
+    row("minbar", "close", "int64", "price_1e4", "bar close");
+    row("minbar", "vwap", "int64", "price_1e4", "bar vwap");
+    row("minbar", "buy_vol", "int64", "qty", "active buy volume");
+    row("minbar", "sell_vol", "int64", "qty", "active sell volume");
+    row("daybar", "close", "int64", "price_1e4", "day close");
+    row("daybar", "settle", "int64", "price_1e4", "settlement price");
+    row("option", "strike", "int64", "price_1e4", "option strike");
+    row("option", "expiry", "int32", "yyyymmdd", "expiry date");
+    row("option", "option_type", "uint8", "enum", "call/put");
+    row("reference", "start_us", "int64", "us", "window start inclusive");
+    row("reference", "end_us", "int64", "us", "window end exclusive");
+    row("reference", "flags", "uint8", "mask", "1 suspended, 2 limit up, 4 limit down");
+    row("reference", "industry", "int16", "id", "industry bucket");
+    row("reference", "size_bucket", "int16", "id", "size bucket");
+    return 0;
+}
+
+int run_cross_section_cli(const char* panel, const CrossCliOpts& opts) {
+    std::vector<trading_study::PanelRow> rows;
+    char err[64]{};
+    if (!trading_study::load_panel_csv(panel, rows, err, sizeof err)) {
+        std::fprintf(stderr, "cross-section: %s\n", err);
+        return 2;
+    }
+    trading_study::CrossSpec spec{};
+    spec.groups = static_cast<uint8_t>(opts.groups);
+    spec.long_groups = static_cast<uint8_t>(opts.long_groups);
+    spec.short_groups = static_cast<uint8_t>(opts.short_groups);
+    spec.top_k = static_cast<uint8_t>(opts.top_k);
+    spec.preprocess = static_cast<uint8_t>(opts.preprocess);
+    spec.fee_ppm = opts.fee_ppm;
+    spec.winsor_k = opts.winsor_k;
+    trading_study::CrossResult cr{};
+    if (!trading_study::run_cross_section(rows, spec, cr) || !cr.ok) {
+        std::fprintf(stderr, "cross-section rejected\n");
+        return 1;
+    }
+    std::printf("\n=== pitlane %s cross-section study ===\n", pitlane::kVersion);
+    std::printf("panel   %s rows=%lld periods=%lld groups=%u long=%u short=%u preprocess=%u fee_ppm=%lld\n",
+                panel, static_cast<long long>(cr.rows), static_cast<long long>(cr.periods),
+                static_cast<unsigned>(cr.groups), static_cast<unsigned>(cr.long_groups),
+                static_cast<unsigned>(cr.short_groups), static_cast<unsigned>(cr.preprocess),
+                static_cast<long long>(cr.fee_ppm));
+    std::printf("factor  rank_ic_ppm=%lld hit_ppm=%lld long_mean_ppm=%lld short_mean_ppm=%lld ls_mean_ppm=%lld\n",
+                static_cast<long long>(cr.rank_ic_ppm), static_cast<long long>(cr.hit_ppm),
+                static_cast<long long>(cr.long_mean_ppm), static_cast<long long>(cr.short_mean_ppm),
+                static_cast<long long>(cr.ls_mean_ppm));
+    std::printf("return  long_total_ppm=%lld ls_total_ppm=%lld ls_net_total_ppm=%lld cost_total_ppm=%lld\n",
+                static_cast<long long>(cr.long_total_ppm), static_cast<long long>(cr.ls_total_ppm),
+                static_cast<long long>(cr.ls_net_total_ppm), static_cast<long long>(cr.cost_total_ppm));
+    std::printf("groups ");
+    for (int g = 0; g < cr.groups; ++g) std::printf(" G%d=%lld", g + 1, static_cast<long long>(cr.group_mean_ppm[g]));
+    std::printf("\n");
+    std::printf("targets long=%d short=%d date_us=%lld\n", cr.long_n, cr.short_n,
+                static_cast<long long>(cr.target_ts_us));
+    for (int i = 0; i < cr.long_n; ++i)
+        std::printf("long    name=%u weight_ppm=%lld\n", cr.long_targets[i].name,
+                    static_cast<long long>(cr.long_targets[i].weight_ppm));
+    for (int i = 0; i < cr.short_n; ++i)
+        std::printf("short   name=%u weight_ppm=%lld\n", cr.short_targets[i].name,
+                    static_cast<long long>(cr.short_targets[i].weight_ppm));
+    std::printf("report  excess_ppm=%lld info_ratio_milli=%lld tracking_error_milli=%lld beta_milli=%lld"
+                " alpha_ppm=%lld excess_dd_ppm=%lld drawdowns=%d\n",
+                static_cast<long long>(cr.report.excess_ppm), static_cast<long long>(cr.report.info_ratio_milli),
+                static_cast<long long>(cr.report.tracking_error_milli), static_cast<long long>(cr.report.beta_milli),
+                static_cast<long long>(cr.report.alpha_ppm), static_cast<long long>(cr.report.excess_dd_ppm),
+                cr.report.dd_n);
+    std::printf("result  PASS\n");
+    std::printf("=======================================\n");
     return 0;
 }
 
