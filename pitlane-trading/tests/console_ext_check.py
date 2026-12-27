@@ -480,6 +480,63 @@ def main():
                     ledger_lines = len([x for x in lf if x.startswith("v1\t")])
             check(ledger_ok and ledger_lines >= 2, "persistent ledger: %s lines=%d" % (ledger_ok, ledger_lines))
 
+            # Process config preview / history / diff / rollback and local process resources.
+            st, apps = cl.req("GET", "/api/apps")
+            app_rows = apps.get("apps", []) if isinstance(apps, dict) else []
+            res_rows = [a for a in app_rows if int(a.get("pid") or 0) > 0]
+            check(st == 200 and res_rows and all("rss_kb" in a and "threads" in a and "fds" in a and "cpu_ppm" in a
+                                                  for a in res_rows), "apps process resource fields: %s" %
+                  [a.get("name") for a in res_rows][:5])
+            check(any(int(a.get("rss_kb", 0)) > 0 and int(a.get("threads", 0)) >= 1 for a in res_rows),
+                  "local process resource values")
+            target = next((a for a in app_rows if a.get("name") == "console"), None) or next(
+                (a for a in app_rows if a.get("config")), None)
+            check(target is not None, "app config target exists")
+            if target:
+                tname = target["name"]
+                st, cfg = cl.req("GET", "/api/app/config?name=" + tname)
+                files = {f.get("key"): f for f in cfg.get("files", [])}
+                main_f = files.get("main", {})
+                check(st == 200 and main_f.get("exists") == 1 and main_f.get("truncated") == 0,
+                      "app config initial read: %s" % main_f.get("path"))
+                orig = main_f.get("text", "")
+                candidate = orig + "\n# history-check\n"
+                st, pv = cl.req("POST", "/api/app/config",
+                                {"name": tname, "main": candidate, "preview": 1})
+                check(st == 200 and pv.get("preview") == 1 and pv.get("changed") == 1 and
+                      int(pv.get("adds", 0)) >= 1 and "+# history-check" in pv.get("diff", ""),
+                      "config preview diff: %s" % pv)
+                st, cfg_after_preview = cl.req("GET", "/api/app/config?name=" + tname)
+                after_files = {f.get("key"): f for f in cfg_after_preview.get("files", [])}
+                check(after_files.get("main", {}).get("text", "") == orig, "config preview does not write")
+                st, sv = cl.req("POST", "/api/app/config", {"name": tname, "main": candidate})
+                check(st == 200 and sv.get("code") == 0 and sv.get("changed") == 1 and
+                      int(sv.get("snapshot_id", 0)) > 0, "config save records snapshot: %s" % sv)
+                st, hs = cl.req("GET", "/api/app/config/history?name=" + tname)
+                items = hs.get("items", []) if isinstance(hs, dict) else []
+                check(st == 200 and hs.get("code") == 0 and len(items) >= 2, "config history list: %s" % hs)
+                check(items and items[0].get("current") == 1 and items[0].get("note") == "save",
+                      "config history marks current save: %s" % (items[:1]))
+                initial = next((x for x in items if x.get("note") == "initial"), None)
+                check(initial is not None and initial.get("current") == 0, "config history has initial snapshot")
+                if initial:
+                    st, snap = cl.req("GET", "/api/app/config/snapshot?name=%s&id=%s" % (tname, initial["id"]))
+                    check(st == 200 and snap.get("main") == orig, "config snapshot contents")
+                    st, df = cl.req("POST", "/api/app/config/diff", {"name": tname, "id": initial["id"]})
+                    check(st == 200 and df.get("changed") == 1 and "+# history-check" in df.get("diff", ""),
+                          "config snapshot diff: %s" % df)
+                    st, rb = cl.req("POST", "/api/app/config/rollback", {"name": tname, "id": initial["id"]})
+                    check(st == 200 and rb.get("code") == 0 and rb.get("changed") == 1,
+                          "config rollback: %s %s" % (st, rb))
+                    st, cfg_back = cl.req("GET", "/api/app/config?name=" + tname)
+                    back_files = {f.get("key"): f for f in cfg_back.get("files", [])}
+                    check(back_files.get("main", {}).get("text", "") == orig, "config rollback restores text")
+                    st, hs2 = cl.req("GET", "/api/app/config/history?name=" + tname)
+                    h2 = hs2.get("items", []) if isinstance(hs2, dict) else []
+                    check(any("rollback" in str(x.get("note", "")) for x in h2), "rollback recorded in history")
+                st, pv0 = cl.req("POST", "/api/app/config", {"name": tname, "main": orig, "preview": 1})
+                check(st == 200 and pv0.get("changed") == 0 and pv0.get("diff") == "", "config preview unchanged")
+
             # New UI markup and JS hooks are present.
             st, rj = cl.req("GET", "/assets/legacy.html")
             lhtml = rj.get("raw", "") if isinstance(rj, dict) else ""
@@ -497,7 +554,8 @@ def main():
             check(st == 200 and "function dqCatalog" in mjs2 and "function loadJobHistory" in mjs2
                   and "btModePortfolio" in mjs2 and "kindFlowPressure" in mjs2 and
                   "async function dqPreview" in mjs2 and "async function runCross" in mjs2 and
-                  "btTrackingError" in mjs2 and "crossTitle" in mjs2,
+                  "btTrackingError" in mjs2 and "crossTitle" in mjs2 and "function appConfRollback" in mjs2 and
+                  "function renderDiffBox" in mjs2 and "function procResText" in mjs2 and "appHist" in mjs2,
                   "console new feature code")
 
             # Operator attention: one ranked list shared by every console layout.

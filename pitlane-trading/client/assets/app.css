@@ -447,3 +447,14 @@
   html.embed body #login { display:none !important; }
   html.embed body .card.col { max-height:calc(100vh - 120px); }
   html.has-session #login { display:none !important; }
+
+  /* Config preview diff and version history */
+  .diffbox { margin:4px 0 8px; padding:8px 10px; max-height:260px; overflow:auto;
+             background:#0b1016; border:1px solid var(--line); border-radius:6px;
+             font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:12px;
+             line-height:1.45; white-space:pre; color:var(--fg); }
+  .diffbox .dl-add { color:#7ee787; background:rgba(46,160,67,.12); display:block; }
+  .diffbox .dl-del { color:#ffa198; background:rgba(248,81,73,.12); display:block; }
+  .diffbox .dl-hdr { color:#79c0ff; display:block; }
+  .diffbox .dl-note { color:var(--dim); display:block; }
+  .hidden { display:none !important; }

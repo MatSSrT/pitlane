@@ -221,6 +221,14 @@ const I18N = {
     appConfNone: "该进程没有可编辑的配置文件", appConfSaved: "已保存", appConfTrunc: "文件过大，仅显示前部",
     appConfTooBig: "配置合计超过单次保存上限，请在服务器上直接编辑",
     appConfNode: "节点", appConfPath: "路径", appConfPick: "选择进程", appConfNoRestart: "内置进程随控制台运行，不能单独重启",
+    appsRes: "资源", appConfDiff: "预览差异", appConfCloseDiff: "关闭差异",
+    appHist: "版本历史", appHistRefresh: "刷新历史", appHistVersion: "版本", appHistTime: "时间",
+    appHistUser: "操作人", appHistNote: "说明", appHistSize: "大小", appHistChange: "变更",
+    appHistAction: "操作", appHistView: "对比当前", appHistRollback: "回滚",
+    appHistRollbackRestart: "回滚并重启", appHistCurrent: "当前", appHistEmpty: "暂无版本记录",
+    appHistConfirm: "确认回滚到版本", appHistNoChange: "配置无变化",
+    appHistRestored: "已回滚", appConfDiffTitle: "差异", appConfDiffTrunc: "差异过长，仅显示前部",
+    appHistRestartWarn: "（将重启进程）",
     trendHint: "风险趋势：每个上报周期的委托/撤单笔数与撤单率，用来判断是突发还是持续。",
     trendPlace: "委托", trendCancel: "撤单", trendRatio: "撤单率",
     healthOk: "正常", healthWarn: "告警", healthCrit: "严重", opsLog: "操作日志",
@@ -563,6 +571,14 @@ const I18N = {
     appConfNone: "this process has no editable config file", appConfSaved: "saved", appConfTrunc: "file is large; only the head is shown",
     appConfTooBig: "configs exceed one save; edit them on the server",
     appConfNode: "node", appConfPath: "path", appConfPick: "pick a process", appConfNoRestart: "built-in process; it restarts with the console",
+    appsRes: "resources", appConfDiff: "Preview diff", appConfCloseDiff: "Close diff",
+    appHist: "Version history", appHistRefresh: "Refresh history", appHistVersion: "Version", appHistTime: "Time",
+    appHistUser: "User", appHistNote: "Note", appHistSize: "Size", appHistChange: "Change",
+    appHistAction: "Action", appHistView: "Diff vs current", appHistRollback: "Rollback",
+    appHistRollbackRestart: "Rollback & restart", appHistCurrent: "current", appHistEmpty: "No versions yet",
+    appHistConfirm: "Restore snapshot", appHistNoChange: "No config changes",
+    appHistRestored: "Rolled back", appConfDiffTitle: "Diff", appConfDiffTrunc: "Diff long; head shown only",
+    appHistRestartWarn: " (process will restart)",
     trendHint: "Risk trend: orders, cancels, and the cancel ratio per reporting beat, to tell a spike from a slow drift.",
     trendPlace: "orders", trendCancel: "cancels", trendRatio: "cancel ratio",
     healthOk: "ok", healthWarn: "warn", healthCrit: "critical", opsLog: "Operation log",
@@ -1362,9 +1378,12 @@ async function uniGet(path) {
     return uniResp(r.status, r.j);
   }
   if (p0 === "/api/clearing/task" || p0 === "/api/clearing/report") return localOnly();
-  if (p0 === "/api/app/config") {
+  if (p0 === "/api/app/config" || p0.startsWith("/api/app/config/")) {
     const sys = query.get("sys") || "local";
-    const r = await uniJson(sys, "/api/app/config?name=" + encodeURIComponent(query.get("name") || ""));
+    const qs = new URLSearchParams();
+    qs.set("name", query.get("name") || "");
+    if (query.get("id")) qs.set("id", query.get("id"));
+    const r = await uniJson(sys, p0 + "?" + qs.toString());
     return uniResp(r.status, r.j);
   }
   if (p0 === "/api/monitor/conf" || p0.startsWith("/api/table/") || p0 === "/api/roles" ||
@@ -1408,7 +1427,7 @@ function uniResolveTarget(path, body) {
   const p0 = path.split("?")[0];
   if (body && body.sys) return body.sys;
   if (p0 === "/api/gateway") return "local";
-  if (p0 === "/api/app" || p0 === "/api/app/config") {
+  if (p0 === "/api/app" || p0.startsWith("/api/app/config")) {
     const qs = new URLSearchParams(path.split("?")[1] || "");
     if (qs.get("sys")) return qs.get("sys");
     if (body && body.name && UNI.appSys[body.name]) return UNI.appSys[body.name];
@@ -1511,10 +1530,10 @@ async function uniPost(path, body, opt) {
     sys = gs;
     if (payload.sys !== undefined) delete payload.sys;
   }
-  if (p0 === "/api/app" || p0 === "/api/app/config") {
+  if (p0 === "/api/app" || p0.startsWith("/api/app/config")) {
     if (body && body.sys) { sys = body.sys; delete payload.sys; }
     else if (body && body.name && UNI.appSys[body.name]) sys = UNI.appSys[body.name];
-    else if (p0 === "/api/app/config") {
+    else if (p0.startsWith("/api/app/config")) {
       const qn = new URLSearchParams(path.split("?")[1] || "").get("name");
       if (qn && UNI.appSys[qn]) sys = UNI.appSys[qn];
     }
@@ -6662,6 +6681,12 @@ async function appAct(action, name, sys, control) {
   if (isGw) loadGateways();
 }
 
+function procResText(a) {
+  if (!a || !(Number(a.pid) > 0) || !(Number(a.rss_kb) > 0 || Number(a.threads) > 0)) return "-";
+  const mb = (Number(a.rss_kb) / 1024).toFixed(0) + " MB";
+  const cpu = Number(a.cpu_ppm) > 0 ? (Number(a.cpu_ppm) / 10000).toFixed(1) + "%" : "-";
+  return mb + " · " + fmt(a.threads) + " thr · " + fmt(a.fds) + " fd · " + cpu;
+}
 function renderApps(j) {
   const tb = $("apps_rows");
   if (!tb) return;
@@ -6700,8 +6725,8 @@ function renderApps(j) {
       '</td><td class="hint">' + (pid > 0 ? fmt(pid) : "-") +
       (a.node !== undefined && Number(a.local_node) !== undefined && Number(clusterOf(a._sys || "local").clustered)
         ? ' <span class="pill">n' + fmt(a.node) + "</span>" : "") +
-      "</td><td>" + act + "</td><td>" + conf + "</td></tr>";
-  }).join("") : '<tr><td colspan="11" class="empty">' + t("appsEmpty") + "</td></tr>";
+      '</td><td class="hint">' + procResText(a) + "</td><td>" + act + "</td><td>" + conf + "</td></tr>";
+  }).join("") : '<tr><td colspan="12" class="empty">' + t("appsEmpty") + "</td></tr>";
   if ($("apps_meta")) {
     const up = Number(j && j.running) || 0;
     const down = Number(j && j.not_running) || 0;
@@ -6808,30 +6833,160 @@ async function appConfLoad(name, sys) {
     rb.disabled = !canRestart;
     rb.title = canRestart ? "" : t("appConfNoRestart");
   }
+  appConfCloseDiff();
+  appConfHistory();
 }
 
-async function appConfSave(restart) {
-  if (!appConfCur) { toast(t("appConfPick"), false); return false; }
+function appConfCanRestart() {
+  const c = appConfCur;
+  if (!c) return false;
+  const remote = Number(c.remote) === 1 || (Number(c.node) > 0 && Number(c.node) !== Number(c.local_node));
+  return !Number(c.builtin) && (remote || Number(c.managed) === 1);
+}
+
+function appConfEditBody(preview, restart) {
+  if (!appConfCur) return null;
   const body = { name: appConfCur.name };
   if (appConfCur._sys) body.sys = appConfCur._sys;
   const main = (appConfCur.files || []).find((f) => f.key === "main");
   const extra = (appConfCur.files || []).find((f) => f.key === "extra");
   if ((main && Number(main.truncated)) || (extra && Number(extra.truncated))) {
     toast(t("appConfTrunc"), false);
-    return false;
+    return null;
   }
   if (main) body.main = $("pc_main").value;
   if (extra) body.extra = $("pc_extra").value;
   const total = (body.main || "").length + (body.extra || "").length;
-  if (total > 40000) { toast(t("appConfTooBig"), false); return false; }
+  if (total > 40000) { toast(t("appConfTooBig"), false); return null; }
+  if (preview) body.preview = 1;
   if (restart) body.restart = 1;
+  return body;
+}
+
+function renderDiffBox(meta, diff, changed, adds, dels, truncated) {
+  const wrap = $("pc_diff_wrap");
+  const box = $("pc_diff");
+  if (!wrap || !box) return;
+  wrap.classList.remove("hidden");
+  if ($("pc_diff_meta")) {
+    $("pc_diff_meta").textContent = t("appConfDiffTitle") + (meta ? " · " + meta : "") + " · " +
+      (changed ? "+" + fmt(adds) + " / -" + fmt(dels) + (truncated ? " · " + t("appConfDiffTrunc") : "") : t("appHistNoChange"));
+  }
+  if (!changed && !diff) {
+    box.innerHTML = '<span class="dl-note">' + esc(t("appHistNoChange")) + "</span>";
+    return;
+  }
+  box.innerHTML = String(diff || "").split("\n").map((ln) => {
+    let cls = "";
+    if (ln.startsWith("+") && !ln.startsWith("+++")) cls = "dl-add";
+    else if (ln.startsWith("-") && !ln.startsWith("---")) cls = "dl-del";
+    else if (ln.startsWith("@@") || ln.startsWith("[extra")) cls = "dl-hdr";
+    else if (ln.startsWith("...") || ln.startsWith("(")) cls = "dl-note";
+    return '<span class="' + (cls || "dl-plain") + '">' + esc(ln) + "</span>";
+  }).join("");
+}
+
+function appConfCloseDiff() {
+  const wrap = $("pc_diff_wrap");
+  if (wrap) wrap.classList.add("hidden");
+  if ($("pc_diff")) $("pc_diff").innerHTML = "";
+  if ($("pc_diff_meta")) $("pc_diff_meta").textContent = "";
+}
+
+async function appConfPreview() {
+  const body = appConfEditBody(true, false);
+  if (!body) return false;
   const r = await api("/api/app/config", { method: "POST", body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
   if (!r.ok) {
-    const j = await r.json().catch(() => ({}));
+    toast(t("appConf") + ": " + (j.msg || ("HTTP " + r.status)), false);
+    return false;
+  }
+  renderDiffBox(appConfCur ? appConfCur.name : "", j.diff || "", Number(j.changed) === 1,
+                Number(j.adds) || 0, Number(j.dels) || 0, Number(j.truncated) === 1);
+  return false;
+}
+
+async function appConfHistory() {
+  if (!appConfCur) return;
+  const qs = "name=" + encodeURIComponent(appConfCur.name) +
+    (appConfCur._sys ? "&sys=" + encodeURIComponent(appConfCur._sys) : "");
+  const r = await api("/api/app/config/history?" + qs);
+  const tb = $("pc_hist_rows");
+  if (!tb) return;
+  if (!r.ok) {
+    tb.innerHTML = '<tr><td colspan="7" class="empty">-</td></tr>';
+    return;
+  }
+  const j = await r.json().catch(() => ({}));
+  const items = j.items || [];
+  if ($("pc_hist_meta")) $("pc_hist_meta").textContent = items.length ? (fmt(items.length) + " / 20") : "";
+  if (!items.length) {
+    tb.innerHTML = '<tr><td colspan="7" class="empty">' + t("appHistEmpty") + "</td></tr>";
+    return;
+  }
+  const canRestart = appConfCanRestart();
+  tb.innerHTML = items.map((x) => {
+    const ts = Number(x.ts_us) > 0 ? new Date(Number(x.ts_us) / 1000).toLocaleString() : "-";
+    const size = (Number(x.main_bytes) || 0) + " / " + (Number(x.extra_bytes) || 0);
+    const change = (Number(x.adds) || Number(x.dels))
+      ? '<span class="ok-ink">+' + fmt(x.adds) + '</span> <span class="bad-ink">-' + fmt(x.dels) + "</span>" : "-";
+    const cur = Number(x.current) ? ' <span class="ph">' + t("appHistCurrent") + "</span>" : "";
+    const btnView = '<button class="sm" onclick="appConfDiffHist(' + x.id + ')">' + t("appHistView") + "</button>";
+    const btnRoll = Number(x.current) ? ""
+      : ' <button class="sm bad" onclick="appConfRollback(' + x.id + ',' + (canRestart ? 1 : 0) + ')">' +
+        t(canRestart ? "appHistRollbackRestart" : "appHistRollback") + "</button>";
+    return "<tr><td>#" + fmt(x.id) + cur + "</td><td>" + esc(ts) + "</td><td>" + esc(x.user || "-") +
+      '</td><td class="hint">' + esc(x.note || "-") + "</td><td>" + esc(size) +
+      "</td><td>" + change + "</td><td>" + btnView + btnRoll + "</td></tr>";
+  }).join("");
+}
+
+async function appConfDiffHist(id) {
+  if (!appConfCur) return;
+  const body = { name: appConfCur.name, id: Number(id) };
+  if (appConfCur._sys) body.sys = appConfCur._sys;
+  const r = await api("/api/app/config/diff", { method: "POST", body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    toast(t("appConf") + ": " + (j.msg || ("HTTP " + r.status)), false);
+    return;
+  }
+  renderDiffBox("#" + fmt(id) + " -> " + t("appHistCurrent"), j.diff || "", Number(j.changed) === 1,
+                Number(j.adds) || 0, Number(j.dels) || 0, Number(j.truncated) === 1);
+  const wrap = $("pc_diff_wrap");
+  if (wrap && wrap.scrollIntoView) wrap.scrollIntoView({ block: "nearest" });
+}
+
+async function appConfRollback(id, restart) {
+  if (!appConfCur) return;
+  const msg = t("appHistConfirm") + " #" + id + (restart ? t("appHistRestartWarn") : "") + " ?";
+  if (!confirm(msg)) return;
+  const body = { name: appConfCur.name, id: Number(id), restart: restart ? 1 : 0 };
+  if (appConfCur._sys) body.sys = appConfCur._sys;
+  const r = await api("/api/app/config/rollback", { method: "POST", body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    toast(t("appConf") + ": " + (j.msg || ("HTTP " + r.status)), false);
+    return;
+  }
+  toast(t("appHistRestored") + " #" + id + (j.restarted ? " · " + t("appRestart") : ""), true);
+  await appConfLoad(appConfCur.name, appConfCur._sys);
+  if (restart) setTimeout(() => { loadApps(); loadGateways(); }, 1200);
+}
+
+async function appConfSave(restart) {
+  if (!appConfCur) { toast(t("appConfPick"), false); return false; }
+  const body = appConfEditBody(false, restart);
+  if (!body) return false;
+  const r = await api("/api/app/config", { method: "POST", body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) {
     toast(t("appConf") + ": " + (j.msg || ("HTTP " + r.status)), false);
     return false;
   }
   toast(t("appConfSaved") + " " + appConfCur.name, true);
+  appConfHistory();
   if (restart) setTimeout(() => { loadApps(); loadGateways(); }, 1200);
   return false;
 }
@@ -9377,6 +9532,11 @@ Object.assign(window, {
     appConfPick,
     appConfLoad,
     appConfSave,
+    appConfPreview,
+    appConfCloseDiff,
+    appConfHistory,
+    appConfDiffHist,
+    appConfRollback,
     appConfFillSelect,
     monAcctSave,
     monAcctRemove,

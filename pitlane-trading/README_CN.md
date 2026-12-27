@@ -308,6 +308,8 @@ tape quotes -> FactorStrategy (SameSession / SameEngine) -> Intent
 
 组合回测进一步补齐可实现性：`signal_delay_bars`（决策到首次执行的最小 bar 延迟）、`participation_ppm`（按对手盘口量比例拆片成交并计入 `partials`）、`impact_coeff_ppm`（平方根冲击成本）、可选参考数据 CSV `ref`（`study/reference_data.hpp`：半开时间窗内停牌/涨停/跌停掩码，分别拦截双边或单边交易）；同时按 Bucket 维护加权成本与已实现盈亏，输出 `round_trips`/`wins`/`win_ppm`/`pnl_ratio_milli`。回测报告新增相对基准指标 `tracking_error_milli`、`beta_milli`、`alpha_ppm` 与超额净值最大回撤 `excess_dd_ppm`，控制台回测页与 CLI 同步展示。
 
+进程配置页新增**差异预览、版本历史与回滚**：`POST /api/app/config` 支持 `preview:1` 只返回统一行差异不落盘；保存前自动记录 `initial` 快照、保存后记录 `save` 快照（最多 20 条，远端进程同样在控制台 `work_dir/config_history/` 留存），`GET /api/app/config/history`、`/api/app/config/snapshot`、`POST /api/app/config/diff` 与 `POST /api/app/config/rollback` 支持对比当前配置并回滚（可选重启并写审计）。控制台「进程清单」为本机 PID 显示 `/proc` 冷路径采样的 RSS、线程数、FD 与 CPU 占用；CLI 新增 `--config-diff OLD NEW` 与 `--proc-stats PID|self`，并新增 `tests/ops_models_check.cpp`（CTest `trading_ops_models`）与形式化配置差异重建校验。
+
 研究/回测任务（研究、因子回测、做市、可实现组合）完成后追加到 `work_dir/study_ledger.tsv` 持久化实验账本，重启后自动恢复最近 16 条；`GET /api/research/factors` 补充 `frequency` 与 `required_fields` 依赖声明。数据页新增有界预览（`GET /api/data/preview`、CLI `--data-preview PATH --data-preview-limit N --data-preview-offset N --data-preview-fields a,b`）与归一化字段字典（`GET /api/data/dictionary`、CLI `--data-dict`），数据目录增加 CSV/tape 首末时间戳，并在列表行提供一键预览。
 
 研究网格覆盖 12 类因子：除原有 8 类外新增 `kind=10` 收益自相关（Autocorr）、`kind=11` 区间位置（RangePos）、`kind=12` 非流动性（Illiquidity）与 `kind=13` 订单流压力（FlowPressure）；`kind=9` 保留给配对策略。`GET /api/research/factors` 返回类型/名称/最小窗口/说明，`GET /api/jobs/history` 返回最近 16 条研究/因子回测/做市/组合回测历史与确定性 `param_hash`，所有异步结果都携带 `param_hash`；控制台研究/回测页显示最近任务表。以上均为冷路径工具，不改变下单与撮合关键路径。

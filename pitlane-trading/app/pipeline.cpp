@@ -11,7 +11,9 @@
 #include "mp_share.hpp"
 #include "mp_supervisor.hpp"
 #include "ops.hpp"
+#include "ops/config_history.hpp"
 #include "ops/data_catalog.hpp"
+#include "ops/proc_stats.hpp"
 #include "paper_router.hpp"
 #include "research.hpp"
 #include "same_strat.hpp"
@@ -46,6 +48,8 @@
 #include <new>
 #include <string>
 #include <dirent.h>
+#include <fstream>
+#include <sstream>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
@@ -1164,6 +1168,45 @@ int run_cross_section_cli(const char* panel, const CrossCliOpts& opts) {
                 cr.report.dd_n);
     std::printf("result  PASS\n");
     std::printf("=======================================\n");
+    return 0;
+}
+
+int run_config_diff(const char* old_path, const char* new_path) {
+    if (!old_path || !new_path) return 2;
+    std::ifstream fa(old_path, std::ios::binary), fb(new_path, std::ios::binary);
+    if (!fa || !fb) {
+        std::fprintf(stderr, "config-diff: open failed\n");
+        return 2;
+    }
+    std::string a((std::istreambuf_iterator<char>(fa)), std::istreambuf_iterator<char>());
+    std::string b((std::istreambuf_iterator<char>(fb)), std::istreambuf_iterator<char>());
+    char diff[32768]{};
+    const auto st = trading_ops::conf_diff(a.data(), static_cast<int>(a.size()), b.data(), static_cast<int>(b.size()),
+                                           diff, sizeof diff);
+    std::printf("changed=%d adds=%d dels=%d truncated=%d\n", st.changed ? 1 : 0, st.adds, st.dels,
+                st.truncated ? 1 : 0);
+    if (diff[0]) std::printf("%s", diff);
+    return 0;
+}
+
+int run_proc_stats(const char* pid_arg) {
+    if (!pid_arg || !pid_arg[0]) return 2;
+    int64_t pid = 0;
+    if (std::strcmp(pid_arg, "self") == 0) pid = static_cast<int64_t>(::getpid());
+    else pid = std::strtoll(pid_arg, nullptr, 10);
+    if (pid <= 0) {
+        std::fprintf(stderr, "proc-stats: invalid pid\n");
+        return 2;
+    }
+    const auto ps = trading_ops::read_proc_stats(pid);
+    if (!ps.ok) {
+        std::fprintf(stderr, "proc-stats: cannot read pid %lld\n", static_cast<long long>(pid));
+        return 2;
+    }
+    std::printf("pid=%lld ok=%d state=%c rss_kb=%lld rss_known=%d threads=%d fds=%d fds_known=%d cpu_ticks=%lld\n",
+                static_cast<long long>(pid), ps.ok ? 1 : 0, ps.state, static_cast<long long>(ps.rss_kb),
+                ps.rss_known ? 1 : 0, ps.threads, ps.fds, ps.fds_known ? 1 : 0,
+                static_cast<long long>(ps.cpu_ticks));
     return 0;
 }
 

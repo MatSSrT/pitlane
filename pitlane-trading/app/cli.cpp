@@ -85,6 +85,11 @@ void parse_args(int argc, char** argv, Options& out) noexcept {
             out.cross_fee_ppm = std::strtoll(argv[++i], nullptr, 10);
         else if (std::strcmp(argv[i], "--cross-winsor-k") == 0 && i + 1 < argc)
             out.cross_winsor_k = std::strtoll(argv[++i], nullptr, 10);
+        else if (std::strcmp(argv[i], "--config-diff") == 0 && i + 2 < argc) {
+            out.config_diff_a = argv[++i];
+            out.config_diff_b = argv[++i];
+        } else if (std::strcmp(argv[i], "--proc-stats") == 0 && i + 1 < argc)
+            out.proc_stats = argv[++i];
         else if (std::strcmp(argv[i], "--maker-qty") == 0 && i + 1 < argc)
             out.maker_qty = std::strtoll(argv[++i], nullptr, 10);
         else if (std::strcmp(argv[i], "--maker-join") == 0 && i + 1 < argc)
@@ -178,6 +183,8 @@ void print_usage() noexcept {
                  "  portfolio risk: --signal-delay-bars N --participation-ppm N --impact-coeff-ppm N --ref FILE\n"
                  "  cross-section: --cross-panel PANEL [--cross-groups N] [--cross-long-groups N] [--cross-short-groups N] "
                  "[--cross-top-k N] [--cross-preprocess MASK] [--cross-fee-ppm N] [--cross-winsor-k N]\n"
+                 "  config diff: --config-diff OLD NEW\n"
+                 "  process stats: --proc-stats PID|self\n"
                  "  access layer: --mbo-feed TAPE|UNIX_SOCKET|udp://GROUP:PORT "
                  "[--mbo-feed-alt UNIX_SOCKET|udp://GROUP:PORT] "
                  "--mbo-snapshot FILE --mbo-venue N --mbo-tick N --mbo-slots N\n"

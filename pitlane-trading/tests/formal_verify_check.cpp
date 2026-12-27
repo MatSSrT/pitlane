@@ -10,6 +10,7 @@
 #include "pitlane/order/rms.hpp"
 #include "pitlane/study/factor.hpp"
 #include "study/backtest_report.hpp"
+#include "ops/config_history.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -1041,6 +1042,74 @@ void check_backtest_report_model() {
     std::printf("[formal] backtest report cases=%d\n", cases);
 }
 
+// ---------------------------------------------------------------------------
+// 8. Config diff model: applying the generated unified diff to the old text
+//    reconstructs the new text for random small configs.
+// ---------------------------------------------------------------------------
+void check_config_diff_model() {
+    uint64_t seed = 0xc0ff1e0dd1ffull;
+    const char* vocab[] = {"alpha", "beta=1", "gamma", "# comment", ""};
+    int cases = 0;
+    for (int iter = 0; iter < 600; ++iter) {
+        const int n = 1 + static_cast<int>(xorshift(seed) % 7);
+        const int m = 1 + static_cast<int>(xorshift(seed) % 7);
+        std::string a, b;
+        for (int i = 0; i < n; ++i) {
+            a += vocab[xorshift(seed) % 5];
+            a += "\n";
+        }
+        for (int i = 0; i < m; ++i) {
+            b += vocab[xorshift(seed) % 5];
+            b += "\n";
+        }
+        char diff[8192]{};
+        const auto st = trading_ops::conf_diff(a.data(), static_cast<int>(a.size()), b.data(),
+                                               static_cast<int>(b.size()), diff, sizeof diff);
+        expect(st.changed == (a != b), "diff changed flag");
+        expect(!st.truncated, "small diff not truncated");
+        if (!st.changed) continue;
+        std::vector<std::string> old_lines, out_lines;
+        trading_ops::conf_split_lines(a.data(), static_cast<int>(a.size()), old_lines);
+        std::size_t old_pos = 0;
+        const char* p = diff;
+        int adds = 0, dels = 0;
+        while (p && *p) {
+            const char* e = std::strchr(p, '\n');
+            const std::string line(p, e ? static_cast<std::size_t>(e - p) : std::strlen(p));
+            p = e ? e + 1 : p + std::strlen(p);
+            if (line.empty()) continue;
+            if (line[0] == '@') {
+                int os = 0, oc = 0, ns = 0, nc = 0;
+                if (std::sscanf(line.c_str(), "@@ -%d,%d +%d,%d @@", &os, &oc, &ns, &nc) == 4 && os > 0) {
+                    const std::size_t want = static_cast<std::size_t>(os - 1);
+                    while (old_pos < want && old_pos < old_lines.size()) out_lines.push_back(old_lines[old_pos++]);
+                }
+            } else if (line[0] == ' ') {
+                if (old_pos < old_lines.size()) out_lines.push_back(old_lines[old_pos]);
+                ++old_pos;
+            } else if (line[0] == '-') {
+                ++old_pos;
+                ++dels;
+            } else if (line[0] == '+') {
+                out_lines.push_back(line.substr(1));
+                ++adds;
+            }
+        }
+        while (old_pos < old_lines.size()) out_lines.push_back(old_lines[old_pos++]);
+        std::string rebuilt;
+        for (const auto& l : out_lines) rebuilt += l + "\n";
+        expect(rebuilt == b, "diff applies to new text");
+        expect(adds == st.adds && dels == st.dels, "diff counts match applied lines");
+        // A small output cap must stay bounded and mark truncation if needed.
+        char tiny[32]{};
+        const auto st_small = trading_ops::conf_diff(a.data(), static_cast<int>(a.size()), b.data(),
+                                                     static_cast<int>(b.size()), tiny, sizeof tiny);
+        expect(st_small.changed && std::strlen(tiny) < sizeof tiny, "diff cap respected");
+        ++cases;
+    }
+    std::printf("[formal] config diff cases=%d\n", cases);
+}
+
 }  // namespace
 
 int main() {
@@ -1052,6 +1121,7 @@ int main() {
     check_oms_model();
     check_factor_model();
     check_backtest_report_model();
+    check_config_diff_model();
     if (g_fails != 0) {
         std::fprintf(stderr, "formal verification checks failed: %d\n", g_fails);
         return 1;

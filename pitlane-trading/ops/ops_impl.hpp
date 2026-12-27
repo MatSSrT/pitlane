@@ -64,9 +64,11 @@
 #include "pitlane/ops/session_board.hpp"
 #include "pitlane/ops/session_gate.hpp"
 #include "pitlane/book/session_profiles.hpp"
+#include "ops/config_history.hpp"
 #include "ops/data_catalog.hpp"
 #include "ops/federation.hpp"
 #include "ops/ops_attention.hpp"
+#include "ops/proc_stats.hpp"
 #include "study/cross_section.hpp"
 #include "pitlane/ops/seats.hpp"
 #include "pitlane/ops/series.hpp"
@@ -93,6 +95,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <cerrno>
 #include <dirent.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -4107,11 +4110,13 @@ private:
                   "\"path\":\"%s\",\"config\":\"%s\",\"site\":\"%s\",\"python\":%u,\"enabled\":%u,"
                   "\"begin_min\":%d,\"end_min\":%d,\"health\":\"%s\","
                   "\"managed\":%u,\"pid\":%u,\"params\":\"%s\",\"drift\":%u,"
-                  "\"control\":\"%s\",\"node\":%u,\"local_node\":%u,\"builtin\":%u}",
+                  "\"control\":\"%s\",\"node\":%u,\"local_node\":%u,\"builtin\":%u",
                   a.name, a.role, a.order, a.depends, a.path, conf, a.site, static_cast<unsigned>(a.python),
                   static_cast<unsigned>(a.enabled), a.begin_min, a.end_min, health_name,
                   managed ? 1u : 0u, pid, a.params, drift ? 1u : 0u, control,
                   row_node, local_node, builtin_row ? 1u : 0u);
+            proc_append_res(o, pid, row_node, local_node);
+            o.add("}");
             if (rl) {
                 for (int k = 0; k < rn; ++k)
                     if (&roles[k] == rl) role_listed[k] = true;
@@ -4145,9 +4150,11 @@ private:
                   "\"path\":\"\",\"config\":\"%s\",\"site\":\"\",\"python\":0,\"enabled\":1,"
                   "\"begin_min\":0,\"end_min\":0,\"health\":\"%s\","
                   "\"managed\":1,\"pid\":%u,\"params\":\"\",\"drift\":0,"
-                  "\"control\":\"gateway\",\"node\":%u,\"local_node\":%u,\"builtin\":0}",
+                  "\"control\":\"gateway\",\"node\":%u,\"local_node\":%u,\"builtin\":0",
                   gs.id, pitlane::gw_kind_name(gs.kind), 20 + i, conf, role_health_name(gst.state), gw_pid,
                   row_node, local_node);
+            proc_append_res(o, gw_pid, row_node, local_node);
+            o.add("}");
             (void)gw_on;
         }
         // A supervisor owns roles the deployment need not list in apps.conf. Show
@@ -4161,8 +4168,10 @@ private:
                   "\"path\":\"\",\"config\":\"%s\",\"site\":\"\",\"python\":0,\"enabled\":1,"
                   "\"begin_min\":0,\"end_min\":0,\"health\":\"%s\","
                   "\"managed\":1,\"pid\":%u,\"params\":\"\",\"drift\":0,"
-                  "\"control\":\"role\",\"node\":%u,\"local_node\":%u,\"builtin\":0}",
+                  "\"control\":\"role\",\"node\":%u,\"local_node\":%u,\"builtin\":0",
                   r.name, r.role, 90 + i, r.conf, role_health_name(r.state), r.pid, r.node, local_node);
+            proc_append_res(o, r.pid, r.node, local_node);
+            o.add("}");
             if (r.pid == self_pid) self_seen = true;
         }
         // A single-process deployment runs the console, engine, and any paper
@@ -4176,8 +4185,10 @@ private:
                   "\"path\":\"\",\"config\":\"%s\",\"site\":\"\",\"python\":0,\"enabled\":1,"
                   "\"begin_min\":0,\"end_min\":0,\"health\":\"running\","
                   "\"managed\":0,\"pid\":%u,\"params\":\"\",\"drift\":0,"
-                  "\"control\":\"builtin\",\"node\":%u,\"local_node\":%u,\"builtin\":1}",
+                  "\"control\":\"builtin\",\"node\":%u,\"local_node\":%u,\"builtin\":1",
                   conf, static_cast<unsigned>(self_pid), local_node, local_node);
+            proc_append_res(o, static_cast<uint32_t>(self_pid), local_node, local_node);
+            o.add("}");
         }
         o.add("]}");
         json_len_ = o.n;
@@ -7962,6 +7973,28 @@ private:
             if (!allow(sess, pitlane::kPermGateway, resp)) return true;
             if (std::strcmp(req.method, "POST") == 0) return post_app_config(sess, req, resp);
             return get_app_config(req, resp);
+        }
+        if (std::strcmp(req.path, "/api/app/config/history") == 0) {
+            if (std::strcmp(req.method, "GET") != 0) return method_denied(resp);
+            if (!allow(sess, pitlane::kPermGateway, resp)) return true;
+            render_conf_history(req, resp);
+            return true;
+        }
+        if (std::strcmp(req.path, "/api/app/config/snapshot") == 0) {
+            if (std::strcmp(req.method, "GET") != 0) return method_denied(resp);
+            if (!allow(sess, pitlane::kPermGateway, resp)) return true;
+            render_conf_snapshot(req, resp);
+            return true;
+        }
+        if (std::strcmp(req.path, "/api/app/config/diff") == 0) {
+            if (std::strcmp(req.method, "POST") != 0) return method_denied(resp);
+            if (!allow(sess, pitlane::kPermGateway, resp)) return true;
+            return post_conf_diff(req, resp);
+        }
+        if (std::strcmp(req.path, "/api/app/config/rollback") == 0) {
+            if (std::strcmp(req.method, "POST") != 0) return method_denied(resp);
+            if (!allow(sess, pitlane::kPermGateway, resp)) return true;
+            return post_conf_rollback(sess, req, resp);
         }
         if (std::strcmp(req.path, "/api/app") == 0) {
             if (std::strcmp(req.method, "POST") != 0) return method_denied(resp);
@@ -13770,6 +13803,571 @@ private:
         return true;
     }
 
+    // ---- process config snapshots, diff and rollback ---------------------
+
+    struct ConfHistRec {
+        uint64_t id{0};
+        int64_t ts_us{0};
+        char user[32]{};
+        char note[64]{};
+        uint8_t has_main{0};
+        uint8_t has_extra{0};
+        uint32_t main_hash{0};
+        uint32_t extra_hash{0};
+        int32_t main_len{0};
+        int32_t extra_len{0};
+        int32_t adds{0};
+        int32_t dels{0};
+        uint64_t prev_id{0};
+    };
+
+    static bool mkdir_p_local(const char* path) noexcept {
+        if (!path || !path[0]) return false;
+        char tmp[600]{};
+        std::snprintf(tmp, sizeof tmp, "%s", path);
+        const std::size_t n = std::strlen(tmp);
+        for (std::size_t i = 1; i < n; ++i) {
+            if (tmp[i] != '/') continue;
+            tmp[i] = 0;
+            if (::mkdir(tmp, 0755) != 0 && errno != EEXIST) return false;
+            tmp[i] = '/';
+        }
+        if (::mkdir(tmp, 0755) != 0 && errno != EEXIST) return false;
+        return true;
+    }
+
+    void conf_hist_dir(uint32_t node, const char* name, char* out, int cap) const noexcept {
+        char key[80]{};
+        trading_ops::conf_key_encode(name, key, sizeof key);
+        const char* base = work_dir_[0] ? work_dir_ : "run";
+        std::snprintf(out, static_cast<std::size_t>(cap), "%s/config_history/n%u_%s", base,
+                      static_cast<unsigned>(node), key);
+    }
+
+    static void conf_hist_clean(char* dst, std::size_t cap, const char* src) noexcept {
+        if (!dst || cap == 0) return;
+        std::size_t n = 0;
+        for (const char* p = src ? src : ""; *p && n + 1 < cap; ++p) {
+            dst[n++] = (*p == '\t' || *p == '\n' || *p == '\r') ? ' ' : *p;
+        }
+        dst[n] = 0;
+    }
+
+    static void conf_snapshot_path(const char* dir, uint64_t id, const char* ext, char* out, int cap) noexcept {
+        std::snprintf(out, static_cast<std::size_t>(cap), "%s/s%llu.%s", dir,
+                      static_cast<unsigned long long>(id), ext);
+    }
+
+    static bool conf_hist_read_index(const char* dir, std::vector<ConfHistRec>& out) noexcept {
+        out.clear();
+        char path[620]{};
+        std::snprintf(path, sizeof path, "%s/index.tsv", dir);
+        std::FILE* f = std::fopen(path, "r");
+        if (!f) return true;
+        char line[1024];
+        while (std::fgets(line, sizeof line, f) && out.size() < 64) {
+            std::size_t n = std::strlen(line);
+            while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
+            if (n == 0) continue;
+            std::vector<std::string> cols;
+            const char* p = line;
+            while (true) {
+                const char* tab = std::strchr(p, '\t');
+                const char* e = tab ? tab : p + std::strlen(p);
+                cols.emplace_back(p, static_cast<std::size_t>(e - p));
+                if (!tab) break;
+                p = tab + 1;
+            }
+            if (cols.size() < 14) continue;
+            auto u64 = [&](std::size_t i) { return static_cast<uint64_t>(std::strtoull(cols[i].c_str(), nullptr, 10)); };
+            auto i64 = [&](std::size_t i) { return static_cast<int64_t>(std::strtoll(cols[i].c_str(), nullptr, 10)); };
+            ConfHistRec r{};
+            r.id = u64(0);
+            r.ts_us = i64(1);
+            std::snprintf(r.user, sizeof r.user, "%s", cols[2].c_str());
+            std::snprintf(r.note, sizeof r.note, "%s", cols[3].c_str());
+            r.has_main = static_cast<uint8_t>(i64(4));
+            r.has_extra = static_cast<uint8_t>(i64(5));
+            r.main_hash = static_cast<uint32_t>(u64(6));
+            r.extra_hash = static_cast<uint32_t>(u64(7));
+            r.main_len = static_cast<int32_t>(i64(8));
+            r.extra_len = static_cast<int32_t>(i64(9));
+            r.adds = static_cast<int32_t>(i64(10));
+            r.dels = static_cast<int32_t>(i64(11));
+            r.prev_id = u64(12);
+            out.push_back(r);
+        }
+        std::fclose(f);
+        return true;
+    }
+
+    static bool conf_hist_write_index(const char* dir, const std::vector<ConfHistRec>& rows) noexcept {
+        std::string text;
+        text.reserve(rows.size() * 120);
+        for (const ConfHistRec& r : rows) {
+            char line[512]{};
+            std::snprintf(line, sizeof line,
+                          "%llu\t%lld\t%s\t%s\t%u\t%u\t%u\t%u\t%d\t%d\t%d\t%d\t%llu\t0\n",
+                          static_cast<unsigned long long>(r.id), static_cast<long long>(r.ts_us), r.user, r.note,
+                          static_cast<unsigned>(r.has_main), static_cast<unsigned>(r.has_extra), r.main_hash,
+                          r.extra_hash, r.main_len, r.extra_len, r.adds, r.dels,
+                          static_cast<unsigned long long>(r.prev_id));
+            text += line;
+        }
+        char path[620]{};
+        std::snprintf(path, sizeof path, "%s/index.tsv", dir);
+        return write_conf_text(path, text.data(), static_cast<int>(text.size()));
+    }
+
+    static bool conf_hist_read_text(const char* dir, uint64_t id, const char* ext, std::string& out) noexcept {
+        out.clear();
+        char path[620]{};
+        conf_snapshot_path(dir, id, ext, path, sizeof path);
+        std::FILE* f = std::fopen(path, "rb");
+        if (!f) return false;
+        char buf[4096];
+        std::size_t n;
+        while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) {
+            if (out.size() + n > 60000) {
+                std::fclose(f);
+                return false;
+            }
+            out.append(buf, n);
+        }
+        std::fclose(f);
+        return true;
+    }
+
+    uint64_t conf_hist_record(uint32_t node, const char* name, const char* user, const char* note,
+                              const std::string& main_text, bool has_main, const std::string& extra_text,
+                              bool has_extra, int adds, int dels) noexcept {
+        char dir[560]{};
+        conf_hist_dir(node, name, dir, sizeof dir);
+        MonGuard g(conf_hist_lock_);
+        if (!mkdir_p_local(dir)) return 0;
+        std::vector<ConfHistRec> rows;
+        (void)conf_hist_read_index(dir, rows);
+        uint64_t next = 1;
+        for (const auto& r : rows) next = r.id >= next ? r.id + 1 : next;
+        if (rows.size() >= 20) {
+            const std::size_t drop = rows.size() - 19;
+            for (std::size_t i = 0; i < drop; ++i) {
+                char p1[620]{}, p2[620]{};
+                conf_snapshot_path(dir, rows[i].id, "main", p1, sizeof p1);
+                conf_snapshot_path(dir, rows[i].id, "extra", p2, sizeof p2);
+                std::remove(p1);
+                std::remove(p2);
+            }
+            rows.erase(rows.begin(), rows.begin() + static_cast<std::ptrdiff_t>(drop));
+        }
+        ConfHistRec rec{};
+        rec.id = next;
+        rec.ts_us = now_us();
+        conf_hist_clean(rec.user, sizeof rec.user, user);
+        conf_hist_clean(rec.note, sizeof rec.note, note);
+        rec.has_main = has_main ? 1 : 0;
+        rec.has_extra = has_extra ? 1 : 0;
+        rec.main_hash = trading_ops::conf_fnv1a(main_text.data(), static_cast<int>(main_text.size()));
+        rec.extra_hash = trading_ops::conf_fnv1a(extra_text.data(), static_cast<int>(extra_text.size()));
+        rec.main_len = static_cast<int32_t>(main_text.size());
+        rec.extra_len = static_cast<int32_t>(extra_text.size());
+        rec.adds = adds;
+        rec.dels = dels;
+        rec.prev_id = rows.empty() ? 0 : rows.back().id;
+        char path[620]{};
+        conf_snapshot_path(dir, rec.id, "main", path, sizeof path);
+        if (!write_conf_text(path, main_text.data(), static_cast<int>(main_text.size()))) return 0;
+        conf_snapshot_path(dir, rec.id, "extra", path, sizeof path);
+        if (!write_conf_text(path, extra_text.data(), static_cast<int>(extra_text.size()))) return 0;
+        rows.push_back(rec);
+        if (!conf_hist_write_index(dir, rows)) return 0;
+        return rec.id;
+    }
+
+    // Reads the current config texts from local files or the owning host RPC.
+    bool fetch_proc_conf_text(const ProcConf& pc, bool remote, std::string& main_text, bool& main_exists,
+                              std::string& extra_text, bool& extra_exists, bool& main_cut,
+                              bool& extra_cut) noexcept {
+        main_text.clear();
+        extra_text.clear();
+        main_exists = false;
+        extra_exists = false;
+        main_cut = false;
+        extra_cut = false;
+        char main_buf[48001]{};
+        char extra_buf[48001]{};
+        if (remote) {
+            char msg[trading_conf::kMsgCap]{};
+            int ml = 0;
+            if (pc.main[0] &&
+                conf_rpc_call(pc.node, trading_conf::kFetch, trading_conf::kMain, pc.name, pc.main, nullptr, 0,
+                              nullptr, 0, main_buf, sizeof main_buf, ml, msg, sizeof msg) && ml >= 0) {
+                main_text.assign(main_buf, static_cast<std::size_t>(ml));
+                main_exists = true;
+            } else {
+                return false;
+            }
+            int el = 0;
+            if (pc.extra[0] &&
+                conf_rpc_call(pc.node, trading_conf::kFetch, trading_conf::kExtra, pc.name, pc.main, nullptr, 0,
+                              nullptr, 0, extra_buf, sizeof extra_buf, el, msg, sizeof msg) && el >= 0) {
+                extra_text.assign(extra_buf, static_cast<std::size_t>(el));
+                extra_exists = true;
+            }
+            main_cut = static_cast<int>(main_text.size()) >= static_cast<int>(sizeof main_buf) - 1;
+            extra_cut = static_cast<int>(extra_text.size()) >= static_cast<int>(sizeof extra_buf) - 1;
+            return true;
+        }
+        if (pc.main[0]) {
+            const int n = read_conf_text(pc.main, main_buf, sizeof main_buf, main_cut);
+            if (n >= 0) {
+                main_text.assign(main_buf, static_cast<std::size_t>(n));
+                main_exists = true;
+            }
+        }
+        if (pc.extra[0]) {
+            const int n = read_conf_text(pc.extra, extra_buf, sizeof extra_buf, extra_cut);
+            if (n >= 0) {
+                extra_text.assign(extra_buf, static_cast<std::size_t>(n));
+                extra_exists = true;
+            }
+        }
+        return true;
+    }
+
+    struct ProcPrev {
+        uint32_t pid{0};
+        int64_t ticks{0};
+        int64_t ts_us{0};
+    };
+
+    void proc_append_res(Out& o, uint32_t pid, uint32_t node, uint32_t local_node) noexcept {
+        int64_t rss = 0;
+        int threads = 0, fds = 0, state = '?';
+        int64_t cpu = 0;
+        if (pid > 0 && node == local_node) {
+            const trading_ops::ProcStats ps = trading_ops::read_proc_stats(pid);
+            if (ps.ok) {
+                rss = ps.rss_known ? ps.rss_kb : 0;
+                threads = ps.threads;
+                fds = ps.fds_known ? ps.fds : 0;
+                state = ps.state;
+                const int64_t now = now_us();
+                MonGuard g(proc_prev_lock_);
+                int slot = -1;
+                for (int i = 0; i < 32; ++i) {
+                    if (proc_prev_[i].pid == pid) {
+                        slot = i;
+                        break;
+                    }
+                }
+                if (slot < 0) {
+                    slot = proc_prev_next_++ % 32;
+                    proc_prev_[slot] = ProcPrev{};
+                    proc_prev_[slot].pid = pid;
+                    proc_prev_[slot].ts_us = now;
+                    proc_prev_[slot].ticks = ps.cpu_ticks;
+                } else if (now > proc_prev_[slot].ts_us) {
+                    cpu = trading_ops::proc_cpu_ppm(proc_prev_[slot].ticks, proc_prev_[slot].ts_us, ps.cpu_ticks, now,
+                                                    ::sysconf(_SC_CLK_TCK));
+                    proc_prev_[slot].ts_us = now;
+                    proc_prev_[slot].ticks = ps.cpu_ticks;
+                }
+            }
+        }
+        o.add(",\"rss_kb\":%lld,\"threads\":%d,\"fds\":%d,\"cpu_ppm\":%lld,\"proc_state\":\"%c\"",
+              static_cast<long long>(rss), threads, fds, static_cast<long long>(cpu), state);
+    }
+
+    void render_conf_history(const pitlane::HttpReq& req, pitlane::HttpResp& resp) noexcept {
+        char name[32]{};
+        if (!trading_ops::query_str(req.query, "name", name, sizeof name) || !name[0]) { bad(resp, "name"); return; }
+        ProcConf pc{};
+        if (!resolve_proc_conf(name, pc)) { fail(resp, "app not found or has no config file"); return; }
+        const uint32_t local_node = cluster_share_ ? cluster_share_->cluster_node.load(std::memory_order_relaxed) : 0;
+        const bool remote = pc.node != local_node;
+        char dir[560]{};
+        conf_hist_dir(pc.node, name, dir, sizeof dir);
+        std::vector<ConfHistRec> rows;
+        {
+            MonGuard g(conf_hist_lock_);
+            (void)conf_hist_read_index(dir, rows);
+        }
+        std::string cur_main, cur_extra;
+        bool cur_main_exists = false, cur_extra_exists = false, cur_main_cut = false, cur_extra_cut = false;
+        const bool have_cur = fetch_proc_conf_text(pc, remote, cur_main, cur_main_exists, cur_extra, cur_extra_exists,
+                                                   cur_main_cut, cur_extra_cut);
+        const uint32_t cur_mh = trading_ops::conf_fnv1a(cur_main.data(), static_cast<int>(cur_main.size()));
+        const uint32_t cur_eh = trading_ops::conf_fnv1a(cur_extra.data(), static_cast<int>(cur_extra.size()));
+        Out o{json_, kJsonCap, 0};
+        o.add("{\"code\":0,\"name\":\"%s\",\"node\":%u,\"local_node\":%u,\"remote\":%u,\"path\":", name,
+              static_cast<unsigned>(pc.node), static_cast<unsigned>(local_node), remote ? 1u : 0u);
+        json_str(o, dir);
+        o.add(",\"count\":%d,\"items\":[", static_cast<int>(rows.size()));
+        bool first = true;
+        for (auto it = rows.rbegin(); it != rows.rend(); ++it) {
+            const ConfHistRec& r = *it;
+            if (!first) o.add(",");
+            first = false;
+            const bool is_cur = have_cur && r.main_hash == cur_mh && r.extra_hash == cur_eh &&
+                                static_cast<bool>(r.has_main) == cur_main_exists &&
+                                static_cast<bool>(r.has_extra) == cur_extra_exists;
+            o.add("{\"id\":%llu,\"ts_us\":%lld,\"user\":", static_cast<unsigned long long>(r.id),
+                  static_cast<long long>(r.ts_us));
+            json_str(o, r.user);
+            o.add(",\"note\":");
+            json_str(o, r.note);
+            o.add(",\"has_main\":%u,\"has_extra\":%u,\"main_bytes\":%d,\"extra_bytes\":%d,"
+                  "\"adds\":%d,\"dels\":%d,\"prev_id\":%llu,\"current\":%u}",
+                  static_cast<unsigned>(r.has_main), static_cast<unsigned>(r.has_extra), r.main_len, r.extra_len,
+                  r.adds, r.dels, static_cast<unsigned long long>(r.prev_id), is_cur ? 1u : 0u);
+        }
+        o.add("]}");
+        json_len_ = o.n;
+        resp.json(200, json_, static_cast<uint32_t>(json_len_));
+    }
+
+    void render_conf_snapshot(const pitlane::HttpReq& req, pitlane::HttpResp& resp) noexcept {
+        char name[32]{};
+        if (!trading_ops::query_str(req.query, "name", name, sizeof name) || !name[0]) { bad(resp, "name"); return; }
+        int64_t id = 0;
+        if (!trading_ops::query_i64(req.query, "id", id) || id <= 0) { bad(resp, "id"); return; }
+        ProcConf pc{};
+        if (!resolve_proc_conf(name, pc)) { fail(resp, "app not found or has no config file"); return; }
+        char dir[560]{};
+        conf_hist_dir(pc.node, name, dir, sizeof dir);
+        ConfHistRec rec{};
+        std::string main_text, extra_text;
+        {
+            MonGuard g(conf_hist_lock_);
+            std::vector<ConfHistRec> rows;
+            (void)conf_hist_read_index(dir, rows);
+            bool found = false;
+            for (const auto& r : rows) {
+                if (r.id == static_cast<uint64_t>(id)) {
+                    rec = r;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) { fail(resp, "snapshot not found"); return; }
+            if (!conf_hist_read_text(dir, rec.id, "main", main_text) ||
+                !conf_hist_read_text(dir, rec.id, "extra", extra_text)) {
+                fail(resp, "snapshot file missing");
+                return;
+            }
+        }
+        Out o{json_, kJsonCap, 0};
+        o.add("{\"code\":0,\"name\":\"%s\",\"id\":%llu,\"ts_us\":%lld,\"user\":", name,
+              static_cast<unsigned long long>(rec.id), static_cast<long long>(rec.ts_us));
+        json_str(o, rec.user);
+        o.add(",\"note\":");
+        json_str(o, rec.note);
+        o.add(",\"has_main\":%u,\"has_extra\":%u,\"main\":", static_cast<unsigned>(rec.has_main),
+              static_cast<unsigned>(rec.has_extra));
+        json_str(o, main_text.c_str());
+        o.add(",\"extra\":");
+        json_str(o, extra_text.c_str());
+        o.add("}");
+        json_len_ = o.n;
+        resp.json(200, json_, static_cast<uint32_t>(json_len_));
+    }
+
+    bool post_conf_diff(const pitlane::HttpReq& req, pitlane::HttpResp& resp) noexcept {
+        char name[32]{};
+        if (!trading_ops::key_str(req.body, req.body_len, "name", name, sizeof name) || !name[0])
+            return bad(resp, "name");
+        int64_t id = 0;
+        if (!trading_ops::key_i64(req.body, req.body_len, "id", id) || id <= 0) return bad(resp, "id");
+        ProcConf pc{};
+        if (!resolve_proc_conf(name, pc)) return fail(resp, "app not found or has no config file");
+        const uint32_t local_node = cluster_share_ ? cluster_share_->cluster_node.load(std::memory_order_relaxed) : 0;
+        const bool remote = pc.node != local_node;
+        char dir[560]{};
+        conf_hist_dir(pc.node, name, dir, sizeof dir);
+        ConfHistRec rec{};
+        std::string snap_main, snap_extra;
+        {
+            MonGuard g(conf_hist_lock_);
+            std::vector<ConfHistRec> rows;
+            (void)conf_hist_read_index(dir, rows);
+            bool found = false;
+            for (const auto& r : rows) {
+                if (r.id == static_cast<uint64_t>(id)) {
+                    rec = r;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) return fail(resp, "snapshot not found");
+            if (!conf_hist_read_text(dir, rec.id, "main", snap_main) ||
+                !conf_hist_read_text(dir, rec.id, "extra", snap_extra))
+                return fail(resp, "snapshot file missing");
+        }
+        std::string cur_main = snap_main, cur_extra = snap_extra;
+        const char* rawp = nullptr;
+        int rawl = 0;
+        bool have_main = false, have_extra = false;
+        if (json_str_span(req.body, req.body_len, "main", rawp, rawl)) {
+            std::vector<char> buf(static_cast<std::size_t>(rawl) + 1);
+            json_unescape_str(rawp, rawl, buf.data(), static_cast<int>(buf.size()));
+            cur_main.assign(buf.data());
+            have_main = true;
+        }
+        if (json_str_span(req.body, req.body_len, "extra", rawp, rawl)) {
+            std::vector<char> buf(static_cast<std::size_t>(rawl) + 1);
+            json_unescape_str(rawp, rawl, buf.data(), static_cast<int>(buf.size()));
+            cur_extra.assign(buf.data());
+            have_extra = true;
+        }
+        if (!have_main && !have_extra) {
+            std::string cm, ce;
+            bool me = false, ee = false, mc = false, ec = false;
+            if (fetch_proc_conf_text(pc, remote, cm, me, ce, ee, mc, ec)) {
+                cur_main = cm;
+                cur_extra = ce;
+            }
+        }
+        char diff_main[16384]{};
+        char diff_extra[8192]{};
+        const auto stm = trading_ops::conf_diff(snap_main.data(), static_cast<int>(snap_main.size()), cur_main.data(),
+                                                static_cast<int>(cur_main.size()), diff_main, sizeof diff_main);
+        const auto ste = trading_ops::conf_diff(snap_extra.data(), static_cast<int>(snap_extra.size()),
+                                                cur_extra.data(), static_cast<int>(cur_extra.size()), diff_extra,
+                                                sizeof diff_extra);
+        std::string combined;
+        if (stm.changed) combined += diff_main;
+        if (ste.changed) {
+            if (!combined.empty()) combined += "\n";
+            combined += "[extra config]\n";
+            combined += diff_extra;
+        }
+        const bool truncated = stm.truncated || ste.truncated || combined.size() > 15000;
+        Out o{json_, kJsonCap, 0};
+        o.add("{\"code\":0,\"id\":%llu,\"changed\":%u,\"adds\":%d,\"dels\":%d,\"truncated\":%u,\"diff\":",
+              static_cast<unsigned long long>(id), (stm.changed || ste.changed) ? 1u : 0u, stm.adds + ste.adds,
+              stm.dels + ste.dels, truncated ? 1u : 0u);
+        json_str(o, combined.c_str());
+        o.add("}");
+        json_len_ = o.n;
+        resp.json(200, json_, static_cast<uint32_t>(json_len_));
+        return true;
+    }
+
+    bool post_conf_rollback(const pitlane::OpsSession& sess, const pitlane::HttpReq& req,
+                            pitlane::HttpResp& resp) noexcept {
+        char name[32]{};
+        if (!trading_ops::key_str(req.body, req.body_len, "name", name, sizeof name) || !name[0])
+            return bad(resp, "name");
+        int64_t id = 0;
+        if (!trading_ops::key_i64(req.body, req.body_len, "id", id) || id <= 0) return bad(resp, "id");
+        ProcConf pc{};
+        if (!resolve_proc_conf(name, pc)) return fail(resp, "app not found or has no config file");
+        const uint32_t local_node = cluster_share_ ? cluster_share_->cluster_node.load(std::memory_order_relaxed) : 0;
+        const bool remote = pc.node != local_node;
+        char dir[560]{};
+        conf_hist_dir(pc.node, name, dir, sizeof dir);
+        ConfHistRec rec{};
+        std::string snap_main, snap_extra;
+        {
+            MonGuard g(conf_hist_lock_);
+            std::vector<ConfHistRec> rows;
+            (void)conf_hist_read_index(dir, rows);
+            bool found = false;
+            for (const auto& r : rows) {
+                if (r.id == static_cast<uint64_t>(id)) {
+                    rec = r;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) return fail(resp, "snapshot not found");
+            if (!conf_hist_read_text(dir, rec.id, "main", snap_main) ||
+                !conf_hist_read_text(dir, rec.id, "extra", snap_extra))
+                return fail(resp, "snapshot file missing");
+        }
+        if (rec.has_main && !pc.main[0]) return fail(resp, "snapshot has main config but process path is empty");
+        if (rec.has_extra && !pc.extra[0]) return fail(resp, "snapshot has adapter config but process path is empty");
+        std::string cur_main, cur_extra;
+        bool cm_ex = false, ce_ex = false, cm_cut = false, ce_cut = false;
+        if (!fetch_proc_conf_text(pc, remote, cur_main, cm_ex, cur_extra, ce_ex, cm_cut, ce_cut))
+            return fail(resp, "cannot read current config");
+        const std::string new_main = rec.has_main ? snap_main : cur_main;
+        const std::string new_extra = rec.has_extra ? snap_extra : cur_extra;
+        const bool changed = new_main != cur_main || new_extra != cur_extra;
+        int64_t restart = 0;
+        (void)trading_ops::key_i64(req.body, req.body_len, "restart", restart);
+        bool queued = false;
+        uint64_t new_id = 0;
+        int rb_adds = 0, rb_dels = 0;
+        if (changed) {
+            char dbuf[8192]{};
+            const auto dm = trading_ops::conf_diff(cur_main.data(), static_cast<int>(cur_main.size()),
+                                                   new_main.data(), static_cast<int>(new_main.size()), dbuf,
+                                                   sizeof dbuf);
+            const auto de = trading_ops::conf_diff(cur_extra.data(), static_cast<int>(cur_extra.size()),
+                                                   new_extra.data(), static_cast<int>(new_extra.size()), dbuf,
+                                                   sizeof dbuf);
+            rb_adds = dm.adds + de.adds;
+            rb_dels = dm.dels + de.dels;
+            char msg[trading_conf::kMsgCap]{};
+            if (remote) {
+                int ignored = 0;
+                if (rec.has_main &&
+                    !conf_rpc_call(pc.node, trading_conf::kSave, trading_conf::kMain, name, pc.main, new_main.data(),
+                                   static_cast<int>(new_main.size()), nullptr, 0, nullptr, 0, ignored, msg,
+                                   sizeof msg))
+                    return fail(resp, msg[0] ? msg : "remote config write failed");
+                if (rec.has_extra &&
+                    !conf_rpc_call(pc.node, trading_conf::kSave, trading_conf::kExtra, name, pc.main,
+                                   new_extra.data(), static_cast<int>(new_extra.size()), nullptr, 0, nullptr, 0,
+                                   ignored, msg, sizeof msg))
+                    return fail(resp, msg[0] ? msg : "remote adapter config write failed");
+            } else {
+                if (rec.has_main && !write_conf_text(pc.main, new_main.data(), static_cast<int>(new_main.size())))
+                    return fail(resp, "cannot write config file");
+                if (rec.has_extra && !write_conf_text(pc.extra, new_extra.data(), static_cast<int>(new_extra.size())))
+                    return fail(resp, "cannot write adapter config");
+            }
+            char note[64]{};
+            std::snprintf(note, sizeof note, "rollback #%lld", static_cast<long long>(id));
+            new_id = conf_hist_record(pc.node, name, sess.user, note, new_main, rec.has_main != 0, new_extra,
+                                      rec.has_extra != 0, rb_adds, rb_dels);
+            if (restart != 0) {
+                if (remote) {
+                    int ignored = 0;
+                    queued = conf_rpc_call(pc.node, trading_conf::kRestart, trading_conf::kMain, name, pc.main,
+                                           nullptr, 0, nullptr, 0, nullptr, 0, ignored, msg, sizeof msg);
+                    if (!queued) return fail(resp, msg[0] ? msg : "remote restart failed");
+                } else if (cluster_share_) {
+                    trading_mp::mp_gw_cmd_send(cluster_share_, name, 2);
+                    queued = true;
+                } else if (pc.gateway) {
+                    const int gi = gw_.index_of(name);
+                    if (gi >= 0) {
+                        pitlane::OpsCommand c{};
+                        c.kind = static_cast<uint8_t>(pitlane::OpsKind::GatewayRestart);
+                        std::snprintf(c.target, sizeof c.target, "%s", name);
+                        c.env = sess_env(sess);
+                        pitlane::OpsResult rr{};
+                        bool pend = false;
+                        if (send(c, rr, pend, &sess)) queued = true;
+                    }
+                }
+            }
+            audit_op(sess, "app-config-rollback", name);
+        }
+        Out o{json_, kJsonCap, 0};
+        o.add("{\"code\":0,\"msg\":\"%s\",\"name\":\"%s\",\"from_id\":%llu,\"snapshot_id\":%llu,"
+              "\"changed\":%u,\"restarted\":%u}",
+              changed ? (queued ? "restored and restart queued" : "restored") : "already at snapshot", name,
+              static_cast<unsigned long long>(id), static_cast<unsigned long long>(new_id), changed ? 1u : 0u,
+              queued ? 1u : 0u);
+        json_len_ = o.n;
+        resp.json(200, json_, static_cast<uint32_t>(json_len_));
+        return true;
+    }
+
     bool get_app_config(const pitlane::HttpReq& req, pitlane::HttpResp& resp) noexcept {
         char name[32]{};
         if (!trading_ops::query_str(req.query, "name", name, sizeof name) || !name[0]) return bad(resp, "name");
@@ -13863,6 +14461,60 @@ private:
         if (has_main && !pc.main[0]) return fail(resp, "process has no main config file");
         if (!remote && has_extra && !pc.extra[0]) return fail(resp, "process has no adapter config file");
 
+        std::string old_main, old_extra;
+        bool old_main_exists = false, old_extra_exists = false, old_main_cut = false, old_extra_cut = false;
+        if (!fetch_proc_conf_text(pc, remote, old_main, old_main_exists, old_extra, old_extra_exists, old_main_cut,
+                                  old_extra_cut))
+            return fail(resp, "cannot read current config");
+        const std::string new_main = has_main ? std::string(main_text, static_cast<std::size_t>(main_len)) : old_main;
+        const std::string new_extra =
+            has_extra ? std::string(extra_text, static_cast<std::size_t>(extra_len)) : old_extra;
+        char diff_main[16384]{};
+        char diff_extra[8192]{};
+        const auto dst_m = trading_ops::conf_diff(old_main.data(), static_cast<int>(old_main.size()),
+                                                  new_main.data(), static_cast<int>(new_main.size()), diff_main,
+                                                  sizeof diff_main);
+        const auto dst_e = trading_ops::conf_diff(old_extra.data(), static_cast<int>(old_extra.size()),
+                                                  new_extra.data(), static_cast<int>(new_extra.size()), diff_extra,
+                                                  sizeof diff_extra);
+        const bool changed = dst_m.changed || dst_e.changed;
+        const int adds = dst_m.adds + dst_e.adds;
+        const int dels = dst_m.dels + dst_e.dels;
+        std::string combined_diff;
+        if (dst_m.changed) combined_diff += diff_main;
+        if (dst_e.changed) {
+            if (!combined_diff.empty()) combined_diff += "\n";
+            combined_diff += "[extra config]\n";
+            combined_diff += diff_extra;
+        }
+        const bool diff_truncated = dst_m.truncated || dst_e.truncated || combined_diff.size() > 15000;
+        int64_t preview = 0;
+        (void)trading_ops::key_i64(req.body, req.body_len, "preview", preview);
+        if (preview != 0) {
+            Out o{json_, kJsonCap, 0};
+            o.add("{\"code\":0,\"preview\":1,\"changed\":%u,\"adds\":%d,\"dels\":%d,\"truncated\":%u,"
+                  "\"diff\":",
+                  changed ? 1u : 0u, adds, dels, diff_truncated ? 1u : 0u);
+            json_str(o, combined_diff.c_str());
+            o.add("}");
+            resp.json(200, json_, static_cast<uint32_t>(o.n));
+            return true;
+        }
+
+        // Keep the pre-edit version once so an operator can compare and roll
+        // back even if this is the first save made through the console.
+        bool hist_empty = false;
+        {
+            char dir[560]{};
+            conf_hist_dir(pc.node, name, dir, sizeof dir);
+            MonGuard g(conf_hist_lock_);
+            std::vector<ConfHistRec> rows;
+            (void)conf_hist_read_index(dir, rows);
+            hist_empty = rows.empty();
+        }
+        if (hist_empty && (old_main_exists || old_extra_exists))
+            (void)conf_hist_record(pc.node, name, "system", "initial", old_main, old_main_exists, old_extra,
+                                   old_extra_exists, 0, 0);
         int saved = 0;
         char rpc_msg[trading_conf::kMsgCap]{};
         if (remote) {
@@ -13922,10 +14574,16 @@ private:
                 }
             }
         }
+        uint64_t snap_id = 0;
+        if (saved > 0 && changed)
+            snap_id = conf_hist_record(pc.node, name, sess.user, "save", new_main, has_main || old_main_exists,
+                                       new_extra, has_extra || old_extra_exists, adds, dels);
         audit_op(sess, "app-config", name);
         Out o{json_, kJsonCap, 0};
-        o.add("{\"code\":0,\"msg\":\"%s\",\"app\":\"%s\",\"saved\":%d,\"restarted\":%u,\"main\":\"",
-              queued ? "saved and restart queued" : "saved", name, saved, queued ? 1u : 0u);
+        o.add("{\"code\":0,\"msg\":\"%s\",\"app\":\"%s\",\"saved\":%d,\"restarted\":%u,"
+              "\"changed\":%u,\"adds\":%d,\"dels\":%d,\"snapshot_id\":%llu,\"main\":\"",
+              queued ? "saved and restart queued" : "saved", name, saved, queued ? 1u : 0u, changed ? 1u : 0u, adds,
+              dels, static_cast<unsigned long long>(snap_id));
         json_escape(o, pc.main, static_cast<int>(std::strlen(pc.main)));
         o.add("\"}");
         resp.json(200, json_, static_cast<uint32_t>(o.n));
@@ -14802,6 +15460,10 @@ private:
     trading_mp::MpShare* cluster_share_{nullptr};
     trading_mp::ExecLogBoard local_exec_log_{};
     char work_dir_[512]{};
+    std::atomic_flag conf_hist_lock_ = ATOMIC_FLAG_INIT;
+    std::atomic_flag proc_prev_lock_ = ATOMIC_FLAG_INIT;
+    ProcPrev proc_prev_[32]{};
+    int proc_prev_next_{0};
     uint32_t cluster_node_{0};
     uint32_t cluster_nodes_{0};
     char cluster_conf_[512]{};

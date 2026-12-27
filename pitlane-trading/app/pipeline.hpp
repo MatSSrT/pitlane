@@ -103,5 +103,7 @@ struct CrossCliOpts {
     int64_t winsor_k{3};
 };
 int run_cross_section_cli(const char* panel, const CrossCliOpts& opts);
+int run_config_diff(const char* old_path, const char* new_path);
+int run_proc_stats(const char* pid_arg);
 
 }  // namespace trading_app

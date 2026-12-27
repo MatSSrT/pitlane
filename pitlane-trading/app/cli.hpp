@@ -88,6 +88,9 @@ struct Options {
     int64_t cross_preprocess = 0;
     int64_t cross_fee_ppm = 0;
     int64_t cross_winsor_k = 3;
+    const char* config_diff_a = nullptr;
+    const char* config_diff_b = nullptr;
+    const char* proc_stats = nullptr;
 
     // Role process selection.
     const char* role = nullptr;

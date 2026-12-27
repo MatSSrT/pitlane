@@ -373,6 +373,16 @@ if(PITLANE_TRADING_BUILD_TESTS AND BUILD_TESTING)
     add_test(NAME trading_research_models COMMAND pitlane_trading_test_research_models)
     set_tests_properties(trading_research_models PROPERTIES RUN_SERIAL TRUE)
 
+    add_executable(pitlane_trading_test_ops_models tests/ops_models_check.cpp)
+    target_link_libraries(pitlane_trading_test_ops_models PRIVATE pitlane_trading_core)
+    target_include_directories(pitlane_trading_test_ops_models PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    set_target_properties(pitlane_trading_test_ops_models PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+    target_compile_options(pitlane_trading_test_ops_models PRIVATE ${PITLANE_TRADING_FLAGS})
+    pitlane_trading_pgo(pitlane_trading_test_ops_models)
+    add_test(NAME trading_ops_models COMMAND pitlane_trading_test_ops_models)
+    set_tests_properties(trading_ops_models PROPERTIES RUN_SERIAL TRUE)
+
     # XTP Pro stock adapter checks: conf, ticker/exchange/shareholder-card and
     # price-type mapping, and ten-level snapshot decode. Header-only, no session.
     add_executable(pitlane_trading_test_xtp tests/xtp_check.cpp)
@@ -609,6 +619,10 @@ if(PITLANE_TRADING_BUILD_TESTS AND BUILD_TESTING AND TARGET pitlane_trading)
         COMMAND pitlane_trading --cross-panel ${CMAKE_CURRENT_SOURCE_DIR}/run/data/cross_panel.csv
                 --cross-groups 3 --cross-long-groups 1 --cross-short-groups 1 --cross-top-k 2
                 --cross-preprocess 7 --cross-fee-ppm 100 --cross-winsor-k 3)
+    add_test(NAME trading_config_diff
+        COMMAND pitlane_trading --config-diff ${CMAKE_CURRENT_SOURCE_DIR}/run/data/cross_panel.csv
+                ${CMAKE_CURRENT_SOURCE_DIR}/run/data/ref_ci.csv)
+    add_test(NAME trading_proc_stats COMMAND pitlane_trading --proc-stats self)
     # A live conf without --full/--serve must be refused before any adapter work.
     add_test(NAME trading_live_guard
         COMMAND pitlane_trading ${CMAKE_CURRENT_SOURCE_DIR}/conf/live.conf.example)
@@ -618,6 +632,7 @@ if(PITLANE_TRADING_BUILD_TESTS AND BUILD_TESTING AND TARGET pitlane_trading)
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
         RUN_SERIAL TRUE)
     set_tests_properties(trading_data_catalog trading_data_preview trading_data_dictionary trading_cross_section_cli
+                         trading_config_diff trading_proc_stats
                          PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} RUN_SERIAL TRUE)
     set_tests_properties(trading_record PROPERTIES FIXTURES_SETUP tape_ci)
     set_tests_properties(trading_research PROPERTIES FIXTURES_REQUIRED tape_ci FIXTURES_SETUP study_ci)

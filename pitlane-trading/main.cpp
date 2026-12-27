@@ -499,6 +499,9 @@ int main(int argc, char** argv) {
     if (!web_root) web_root = web_root_default();
 
     if (opt.data_catalog_dir) return trading_app::run_data_catalog(opt.data_catalog_dir);
+    if (opt.config_diff_a && opt.config_diff_b)
+        return trading_app::run_config_diff(opt.config_diff_a, opt.config_diff_b);
+    if (opt.proc_stats) return trading_app::run_proc_stats(opt.proc_stats);
     if (opt.data_dict) return trading_app::run_data_dictionary();
     if (opt.data_preview)
         return trading_app::run_data_preview(opt.data_preview, opt.data_preview_limit, opt.data_preview_offset,

@@ -1592,8 +1592,24 @@
           <div class="row">
             <button type="button" onclick="appConfSave(false)" data-t="appConfSave">保存</button>
             <button type="button" id="pc_restart_btn" onclick="appConfSave(true)" data-t="appConfSaveRestart">保存并重启</button>
+            <button type="button" onclick="appConfPreview()" data-t="appConfDiff">预览差异</button>
+            <button type="button" onclick="appConfCloseDiff()" data-t="appConfCloseDiff">关闭差异</button>
             <button type="button" onclick="appConfLoad(appConfCur && appConfCur.name)" data-t="appConfReload">重新读取</button>
           </div>
+          <div id="pc_diff_wrap" class="hidden">
+            <div class="hint" id="pc_diff_meta"></div>
+            <pre id="pc_diff" class="diffbox"></pre>
+          </div>
+          <div class="toolbar" style="margin:10px 0 4px">
+            <span class="sub" data-t="appHist">版本历史</span>
+            <span class="grow"></span>
+            <span class="hint" id="pc_hist_meta"></span>
+            <button type="button" class="sm" onclick="appConfHistory()" data-t="appHistRefresh">刷新历史</button>
+          </div>
+          <table><thead><tr><th data-t="appHistVersion">版本</th><th data-t="appHistTime">时间</th>
+            <th data-t="appHistUser">操作人</th><th data-t="appHistNote">说明</th><th data-t="appHistSize">大小</th>
+            <th data-t="appHistChange">变更</th><th data-t="appHistAction">操作</th></tr></thead>
+            <tbody id="pc_hist_rows"></tbody></table>
         </div>
       </div>
       <div class="mon-pane" data-pane="ops_overview">
@@ -1700,7 +1716,7 @@
       <table><thead><tr><th data-t="appsOrder">顺序</th><th data-t="appsName">名称</th>
         <th data-t="appsRole">角色</th><th data-t="monSiteId">站点</th><th data-t="appsDepends">依赖</th><th data-t="appsWindow">运行窗口</th>
         <th data-t="appsPy">Python</th><th data-t="appsHealth">实际状态</th>
-        <th data-t="appPid">PID</th><th data-t="gwAction">操作</th><th data-t="appConf">配置</th></tr></thead>
+        <th data-t="appPid">PID</th><th data-t="appsRes">资源</th><th data-t="gwAction">操作</th><th data-t="appConf">配置</th></tr></thead>
         <tbody id="apps_rows"></tbody></table>
     
   
