@@ -309,7 +309,8 @@ inline int run_engine_role(const pitlane::Account& acct, const pitlane::StratCfg
         (void)now;
 #ifdef PITLANE_LATENCY_PROBES
         if (t2t_auto) {
-            const uint64_t t0 = trading_t2t::probe().last_quote(q.name);
+            uint64_t t0 = q.probe_t0;
+            if (t0 == 0) t0 = trading_t2t::probe().last_quote(q.name);
             if (t0 != 0) probe_last_quote[q.name & (trading_t2t::kProbeNames - 1u)] = t0;
         }
 #endif
@@ -322,6 +323,7 @@ inline int run_engine_role(const pitlane::Account& acct, const pitlane::StratCfg
             ql.ask_px = q.ask_px;
             ql.last_px = q.last_px;
             desk->quote_lites.publish(ql);
+            desk->quote_lites.prefetch_next_write();
         }
         // In the direct topology the engine is the sole writer forwarding the
         // full quote to the optional dedicated signal process and to a paper
@@ -330,7 +332,9 @@ inline int run_engine_role(const pitlane::Account& acct, const pitlane::StratCfg
             uint64_t fwd_mask = 0;
             if (signal_host) fwd_mask |= 1ull << pitlane::kSignalReader;
             if (need_paper_quotes) fwd_mask |= 1ull << pitlane::kPaperReader;
-            if (fwd_mask != 0) (void)desk->quotes.publish(q, fwd_mask);
+            if (fwd_mask != 0) {
+                if (desk->quotes.publish(q, fwd_mask)) desk->quotes.prefetch_slot(desk->quotes.tail());
+            }
         }
         // Engine bookkeeping/factor state runs after the strategy mirror and
         // signal forward, so a quote reaches the order path before the engine's
@@ -575,10 +579,21 @@ inline int run_engine_role(const pitlane::Account& acct, const pitlane::StratCfg
     pitlane::SpinWait wait;
     int64_t last_clock_us = 0;
     int64_t last_beat_engine = 0;
+    int64_t now = 0;
+    bool have_now = false;
+    int moved = 0;
+    uint64_t idle_laps = 0;
+    bool first_lap = true;
+    auto ensure_now = [&]() -> int64_t {
+        if (!have_now) {
+            now = now_us();
+            have_now = true;
+        }
+        return now;
+    };
     while (!stop->load(std::memory_order_acquire)) {
-        int64_t now = now_us();
-        hot_config_tick(now);
-        int moved = 0;
+        moved = 0;
+        have_now = false;
         if (direct_gw) {
             for (int i = 0; i < gw_count && i < kLocalGwCap; ++i) {
                 if (!gw_is_md[i]) continue;
@@ -587,199 +602,210 @@ inline int run_engine_role(const pitlane::Account& acct, const pitlane::StratCfg
                 for (;;) {
                     if (qdone >= 64) break;
                     pitlane::Quote q{};
-                    const int st = m.quotes.poll(md_qcur[i], 0, q, false);
+                    const uint64_t qpos = md_qcur[i];
+                    const int st = m.quotes.poll(qpos, 0, q, false);
                     if (st < 0) break;
                     if (st == 0) {
                         ++md_qcur[i];
                         continue;
                     }
-                    m.quotes.prefetch_slot(md_qcur[i] + 1u);
-                    (void)m.quotes.ack_single(md_qcur[i]);
-                    ++md_qcur[i];
-                    dispatch_quote(q, now);
+                    m.quotes.prefetch_slot(qpos + 1u);
+                    md_qcur[i] = qpos + 1u;
+                    // Ack after dispatch: the order reaches TD without waiting on
+                    // the producer-visibility write, and the single-flight quote
+                    // consumer never blocks on one slot.
+                    dispatch_quote(q, ensure_now());
+                    (void)m.quotes.ack_single(qpos);
                     ++qdone;
                     ++moved;
                 }
             }
         } else {
             moved += pitlane::ring_take(desk->quotes, qcur, pitlane::kStratReader, false,
-                                        [&](const pitlane::Quote& q) { dispatch_quote(q, now); });
+                                        [&](const pitlane::Quote& q) { dispatch_quote(q, ensure_now()); });
         }
-        if (direct_gw) {
-            for (int i = 0; i < gw_count && i < kLocalGwCap; ++i) {
-                if (!gw_is_td[i]) continue;
-                TdShard& t = share->td_slots[i];
-                int rdone = 0;
-                for (;;) {
-                    if (rdone >= 64) break;
-                    pitlane::Report r{};
-                    const int st = t.reports.poll(td_rep_cur[i], 0, r, false);
-                    if (st < 0) break;
-                    if (st == 0) {
+        ++idle_laps;
+        if (first_lap || moved > 0 || idle_laps >= 64) {
+            first_lap = false;
+            idle_laps = 0;
+            (void)ensure_now();
+            hot_config_tick(now);
+            if (direct_gw) {
+                for (int i = 0; i < gw_count && i < kLocalGwCap; ++i) {
+                    if (!gw_is_td[i]) continue;
+                    TdShard& t = share->td_slots[i];
+                    int rdone = 0;
+                    for (;;) {
+                        if (rdone >= 64) break;
+                        pitlane::Report r{};
+                        const int st = t.reports.poll(td_rep_cur[i], 0, r, false);
+                        if (st < 0) break;
+                        if (st == 0) {
+                            ++td_rep_cur[i];
+                            continue;
+                        }
+                        t.reports.prefetch_slot(td_rep_cur[i] + 1u);
+                        (void)t.reports.ack_single(td_rep_cur[i]);
                         ++td_rep_cur[i];
-                        continue;
+                        dispatch_report(r, now, gw_is_paper_td[i]);
+                        ++rdone;
+                        ++moved;
                     }
-                    t.reports.prefetch_slot(td_rep_cur[i] + 1u);
-                    (void)t.reports.ack_single(td_rep_cur[i]);
-                    ++td_rep_cur[i];
-                    dispatch_report(r, now, gw_is_paper_td[i]);
-                    ++rdone;
-                    ++moved;
-                }
-                for (;;) {
-                    pitlane::LedgerAssetNote n{};
-                    const int st = t.assets.poll(td_asset_cur[i], 0, n, false);
-                    if (st < 0) break;
-                    if (st == 0) {
+                    for (;;) {
+                        pitlane::LedgerAssetNote n{};
+                        const int st = t.assets.poll(td_asset_cur[i], 0, n, false);
+                        if (st < 0) break;
+                        if (st == 0) {
+                            ++td_asset_cur[i];
+                            continue;
+                        }
+                        (void)t.assets.ack_single(td_asset_cur[i]);
                         ++td_asset_cur[i];
-                        continue;
+                        dispatch_asset(n, led_td[i]);
+                        ++moved;
                     }
-                    (void)t.assets.ack_single(td_asset_cur[i]);
-                    ++td_asset_cur[i];
-                    dispatch_asset(n, led_td[i]);
-                    ++moved;
-                }
-                for (;;) {
-                    pitlane::LedgerPositionNote n{};
-                    const int st = t.positions.poll(td_pos_cur[i], 0, n, false);
-                    if (st < 0) break;
-                    if (st == 0) {
+                    for (;;) {
+                        pitlane::LedgerPositionNote n{};
+                        const int st = t.positions.poll(td_pos_cur[i], 0, n, false);
+                        if (st < 0) break;
+                        if (st == 0) {
+                            ++td_pos_cur[i];
+                            continue;
+                        }
+                        (void)t.positions.ack_single(td_pos_cur[i]);
                         ++td_pos_cur[i];
-                        continue;
+                        dispatch_position(n, led_td[i]);
+                        ++moved;
                     }
-                    (void)t.positions.ack_single(td_pos_cur[i]);
-                    ++td_pos_cur[i];
-                    dispatch_position(n, led_td[i]);
-                    ++moved;
-                }
-            }
-        } else {
-            moved += pitlane::ring_take(desk->reports, rcur, pitlane::kStratReader, false,
-                                        [&](const pitlane::Report& r) {
-                                            dispatch_report(r, now, report_is_paper_venue(r.name));
-                                        });
-            moved += pitlane::ring_take(desk->ledger_assets, lacur, pitlane::kStratReader, false,
-                                        [&](const pitlane::LedgerAssetNote& n) { dispatch_asset(n, led); });
-            moved += pitlane::ring_take(desk->ledger_positions, lpcur, pitlane::kStratReader, false,
-                                        [&](const pitlane::LedgerPositionNote& n) { dispatch_position(n, led); });
-        }
-
-        for (int s = 0; s < n_seats; ++s) {
-            moved += pitlane::ring_take(desk->seat_intents[s], seat_cur[s], pitlane::kSeatIntentReader,
-                false, [&](const pitlane::Intent& raw) {
-                    pitlane::Intent in = raw;
-                    if (in.stamp_us == 0) in.stamp_us = now;
-                    if (static_cast<pitlane::Act>(in.act) == pitlane::Act::Pull) {
-                        (void)flow.cancel_tag(in.tag, now);
-                        return;
-                    }
-                    // A strategy may let the engine mint its tag; the report
-                    // carries it back so the strategy can match fills.
-                    if (in.tag == 0) {
-                        const int64_t sec = in.stamp_us / 1000000;
-                        in.tag = flow.mint().next(static_cast<int>(sec / 86400), static_cast<int>(sec % 86400));
-                        if (in.tag == 0) return;
-                    }
-                    const int rc = flow.submit_manual(in, now);
-                    if (rc == 0) return;
-                    pitlane::Report r{};
-                    r.tag = in.tag;
-                    r.name = in.name;
-                    r.stamp_us = now;
-                    r.phase = static_cast<uint8_t>(pitlane::Phase::Denied);
-                    r.why = static_cast<uint16_t>(rc == 2 ? pitlane::Why::Full : pitlane::Why::Rate);
-                    desk->strat_reports.publish(r);
-                });
-        }
-
-        // A new td epoch means the gateway process was replaced while this
-        // engine kept running. Re-hold new parents and re-reconcile against the
-        // durable rows; keep the book this engine already owns (do not seed the
-        // counter snapshot a second time).
-        const uint32_t td_epoch = share->recovery_epoch.load(std::memory_order_acquire);
-        if (!distributed && td_epoch != td_epoch_seen) {
-            const bool had_book = adopted;
-            td_epoch_seen = td_epoch;
-            adopted = false;
-            flow.set_hold(true);
-            if (had_book) positions_seen = true;
-            last_wait_log = 0;
-            log.log(1, pitlane::lit("[mp] gateway epoch changed; holding orders for re-reconcile epoch="),
-                    static_cast<int>(td_epoch));
-        }
-        // The position snapshot is checked before this loop's flow beat runs,
-        // so book_synced() can flip one iteration after the snapshot arrives.
-        // Re-check every pass: the catalog query that follows the first pair of
-        // ledger replies can hold the counter's query budget and delay the next
-        // snapshot, which would otherwise keep the engine held forever.
-        if (!positions_seen && ops && (ops->paper_book() || ops->book_synced())) positions_seen = true;
-        if (!distributed && !adopted && positions_seen &&
-            share->recovery_done.load(std::memory_order_acquire) != 0) {
-            const uint32_t rday = share->recovery_day.load(std::memory_order_acquire);
-            const uint32_t racct = share->recovery_acct.load(std::memory_order_relaxed);
-            // No order leaves while held, so bind the local account here; the
-            // seeded positions and adopted children then share one account id.
-            flow.set_account(racct ? racct : 1);
-            if (ops) ops->set_account(racct ? racct : 1);
-            // Always try the index: a gateway-only restart may leave every row
-            // terminal, which reconciles nothing new but must still finish a
-            // live child the counter already closed.
-            if (!index.is_open()) (void)index.open(index_path, false);
-            if (index.is_open()) {
-                int n = 0;
-                int g = 0;
-                index.each([&](const trading_recovery::LiveOrderRec& r) {
-                    if (rday && r.trading_day && r.trading_day != static_cast<int32_t>(rday)) return;
-                    if (r.state != static_cast<uint8_t>(trading_recovery::RecState::Working)) return;
-                    if (r.tag == 0 || r.filled >= r.qty) return;
-                    if (flow.adopt_order(r.acct ? r.acct : 1, r.name, r.tag, r.side, r.px, r.qty, r.filled, 1, now))
-                        ++n;
-                });
-                // A live engine already owns these children; book only the
-                // quantity the counter gained while the gateway was down, and
-                // finish a child the counter ended. An adopted child already
-                // carries the counter total, so its delta is a no-op.
-                index.each([&](const trading_recovery::LiveOrderRec& r) {
-                    if (rday && r.trading_day && r.trading_day != static_cast<int32_t>(rday)) return;
-                    if (r.tag == 0) return;
-                    const bool terminal =
-                        r.state == static_cast<uint8_t>(trading_recovery::RecState::Terminal) || r.filled >= r.qty;
-                    if (!terminal && r.filled <= 0) return;
-                    const int64_t px = r.fill_px > 0 ? r.fill_px : r.px;
-                    if (flow.reconcile_child(r.tag, r.filled, px, now, terminal)) ++g;
-                });
-                index.close();
-                adopted = true;
-                flow.set_hold(false);
-                log.log(2, pitlane::lit("[mp] engine adopted working orders="), n, pitlane::lit(" fill gaps="), g,
-                        pitlane::lit(" day="), static_cast<int>(rday));
-                const uint32_t orphans = share->recovery_orphans.load(std::memory_order_relaxed);
-                const uint32_t cancelled = share->recovery_cancelled.load(std::memory_order_relaxed);
-                if (ops && orphans > cancelled) {
-                    char msg[96];
-                    std::snprintf(msg, sizeof msg, "counter has %u working orders with no local tag", orphans - cancelled);
-                    ops->note_recovery(msg, share->recovery_alarm.load(std::memory_order_relaxed) != 0, now);
                 }
             } else {
-                adopted = true;
-                flow.set_hold(false);
-                log.log(2, pitlane::lit("[mp] engine book clear day="), static_cast<int>(rday));
+                moved += pitlane::ring_take(desk->reports, rcur, pitlane::kStratReader, false,
+                                            [&](const pitlane::Report& r) {
+                                                dispatch_report(r, now, report_is_paper_venue(r.name));
+                                            });
+                moved += pitlane::ring_take(desk->ledger_assets, lacur, pitlane::kStratReader, false,
+                                            [&](const pitlane::LedgerAssetNote& n) { dispatch_asset(n, led); });
+                moved += pitlane::ring_take(desk->ledger_positions, lpcur, pitlane::kStratReader, false,
+                                            [&](const pitlane::LedgerPositionNote& n) { dispatch_position(n, led); });
             }
-        }
-        if (!adopted && now - last_wait_log >= 10000000) {
-            log.log(1, pitlane::lit("[mp] engine waiting for counter book recovery; new orders held"));
-            last_wait_log = now;
-        }
-        if (last_clock_us == 0 || now - last_clock_us >= 50) {
-            last_clock_us = now;
-            desk->clock_us.store(now, std::memory_order_release);
-        }
-        flow.on_beat(now);
-        if (last_beat_engine == 0 || now - last_beat_engine >= 100000) {
-            last_beat_engine = now;
-            share->beat_engine_us.store(now, std::memory_order_relaxed);
-        }
 
+            for (int s = 0; s < n_seats; ++s) {
+                moved += pitlane::ring_take(desk->seat_intents[s], seat_cur[s], pitlane::kSeatIntentReader,
+                    false, [&](const pitlane::Intent& raw) {
+                        pitlane::Intent in = raw;
+                        if (in.stamp_us == 0) in.stamp_us = now;
+                        if (static_cast<pitlane::Act>(in.act) == pitlane::Act::Pull) {
+                            (void)flow.cancel_tag(in.tag, now);
+                            return;
+                        }
+                        // A strategy may let the engine mint its tag; the report
+                        // carries it back so the strategy can match fills.
+                        if (in.tag == 0) {
+                            const int64_t sec = in.stamp_us / 1000000;
+                            in.tag = flow.mint().next(static_cast<int>(sec / 86400), static_cast<int>(sec % 86400));
+                            if (in.tag == 0) return;
+                        }
+                        const int rc = flow.submit_manual(in, now);
+                        if (rc == 0) return;
+                        pitlane::Report r{};
+                        r.tag = in.tag;
+                        r.name = in.name;
+                        r.stamp_us = now;
+                        r.phase = static_cast<uint8_t>(pitlane::Phase::Denied);
+                        r.why = static_cast<uint16_t>(rc == 2 ? pitlane::Why::Full : pitlane::Why::Rate);
+                        desk->strat_reports.publish(r);
+                    });
+            }
+
+            // A new td epoch means the gateway process was replaced while this
+            // engine kept running. Re-hold new parents and re-reconcile against the
+            // durable rows; keep the book this engine already owns (do not seed the
+            // counter snapshot a second time).
+            const uint32_t td_epoch = share->recovery_epoch.load(std::memory_order_acquire);
+            if (!distributed && td_epoch != td_epoch_seen) {
+                const bool had_book = adopted;
+                td_epoch_seen = td_epoch;
+                adopted = false;
+                flow.set_hold(true);
+                if (had_book) positions_seen = true;
+                last_wait_log = 0;
+                log.log(1, pitlane::lit("[mp] gateway epoch changed; holding orders for re-reconcile epoch="),
+                        static_cast<int>(td_epoch));
+            }
+            // The position snapshot is checked before this loop's flow beat runs,
+            // so book_synced() can flip one iteration after the snapshot arrives.
+            // Re-check every pass: the catalog query that follows the first pair of
+            // ledger replies can hold the counter's query budget and delay the next
+            // snapshot, which would otherwise keep the engine held forever.
+            if (!positions_seen && ops && (ops->paper_book() || ops->book_synced())) positions_seen = true;
+            if (!distributed && !adopted && positions_seen &&
+                share->recovery_done.load(std::memory_order_acquire) != 0) {
+                const uint32_t rday = share->recovery_day.load(std::memory_order_acquire);
+                const uint32_t racct = share->recovery_acct.load(std::memory_order_relaxed);
+                // No order leaves while held, so bind the local account here; the
+                // seeded positions and adopted children then share one account id.
+                flow.set_account(racct ? racct : 1);
+                if (ops) ops->set_account(racct ? racct : 1);
+                // Always try the index: a gateway-only restart may leave every row
+                // terminal, which reconciles nothing new but must still finish a
+                // live child the counter already closed.
+                if (!index.is_open()) (void)index.open(index_path, false);
+                if (index.is_open()) {
+                    int n = 0;
+                    int g = 0;
+                    index.each([&](const trading_recovery::LiveOrderRec& r) {
+                        if (rday && r.trading_day && r.trading_day != static_cast<int32_t>(rday)) return;
+                        if (r.state != static_cast<uint8_t>(trading_recovery::RecState::Working)) return;
+                        if (r.tag == 0 || r.filled >= r.qty) return;
+                        if (flow.adopt_order(r.acct ? r.acct : 1, r.name, r.tag, r.side, r.px, r.qty, r.filled, 1, now))
+                            ++n;
+                    });
+                    // A live engine already owns these children; book only the
+                    // quantity the counter gained while the gateway was down, and
+                    // finish a child the counter ended. An adopted child already
+                    // carries the counter total, so its delta is a no-op.
+                    index.each([&](const trading_recovery::LiveOrderRec& r) {
+                        if (rday && r.trading_day && r.trading_day != static_cast<int32_t>(rday)) return;
+                        if (r.tag == 0) return;
+                        const bool terminal =
+                            r.state == static_cast<uint8_t>(trading_recovery::RecState::Terminal) || r.filled >= r.qty;
+                        if (!terminal && r.filled <= 0) return;
+                        const int64_t px = r.fill_px > 0 ? r.fill_px : r.px;
+                        if (flow.reconcile_child(r.tag, r.filled, px, now, terminal)) ++g;
+                    });
+                    index.close();
+                    adopted = true;
+                    flow.set_hold(false);
+                    log.log(2, pitlane::lit("[mp] engine adopted working orders="), n, pitlane::lit(" fill gaps="), g,
+                            pitlane::lit(" day="), static_cast<int>(rday));
+                    const uint32_t orphans = share->recovery_orphans.load(std::memory_order_relaxed);
+                    const uint32_t cancelled = share->recovery_cancelled.load(std::memory_order_relaxed);
+                    if (ops && orphans > cancelled) {
+                        char msg[96];
+                        std::snprintf(msg, sizeof msg, "counter has %u working orders with no local tag", orphans - cancelled);
+                        ops->note_recovery(msg, share->recovery_alarm.load(std::memory_order_relaxed) != 0, now);
+                    }
+                } else {
+                    adopted = true;
+                    flow.set_hold(false);
+                    log.log(2, pitlane::lit("[mp] engine book clear day="), static_cast<int>(rday));
+                }
+            }
+            if (!adopted && now - last_wait_log >= 10000000) {
+                log.log(1, pitlane::lit("[mp] engine waiting for counter book recovery; new orders held"));
+                last_wait_log = now;
+            }
+            if (last_clock_us == 0 || now - last_clock_us >= 50) {
+                last_clock_us = now;
+                desk->clock_us.store(now, std::memory_order_release);
+            }
+            flow.on_beat(now);
+            if (last_beat_engine == 0 || now - last_beat_engine >= 100000) {
+                last_beat_engine = now;
+                share->beat_engine_us.store(now, std::memory_order_relaxed);
+            }
+
+        }
         if (moved == 0) {
             wait.relax();
         } else {

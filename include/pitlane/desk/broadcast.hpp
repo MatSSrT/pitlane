@@ -72,12 +72,14 @@ public:
     }
 
     // Warms the next slot's cache lines for a large body, so the next publish
-    // does not stall on cold-line write allocation.
-    void prefetch_next_write() const noexcept {
+    // does not stall on cold-line write allocation. bytes bounds the warmed
+    // prefix for callers using a sparse in-place writer.
+    void prefetch_next_write(std::size_t bytes = sizeof(Slot)) const noexcept {
 #if defined(__GNUC__)
         const uint64_t idx = write_.load(std::memory_order_relaxed) + 1u;
         const char* p = reinterpret_cast<const char*>(&slots_[idx & mask_]);
-        for (std::size_t off = 0; off < sizeof(Slot); off += 64)
+        const std::size_t lim = bytes < sizeof(Slot) ? bytes : sizeof(Slot);
+        for (std::size_t off = 0; off < lim; off += 64)
             __builtin_prefetch(p + off, 1, 3);
 #endif
     }

@@ -843,63 +843,24 @@ inline int run_td_multi_role(const pitlane::Account& acct, const pitlane::tradin
     const bool supervised = role_supervised();
     pitlane::SpinWait pace;
     pitlane::Report paper_buf[32]{};
-    while (!stop->load(std::memory_order_acquire)) {
-        const int64_t now = now_us();
-        const bool global_on = shard ? true : (share->td_run_req.load(std::memory_order_acquire) != 0);
-        bool worked = false;
-
-        for (int i = 0; i < n; ++i) {
-            TdLeg& l = legs[i];
-            uint8_t action = 0;
-            if (!supervised && mp_gw_cmd(share, l.id, l.cmd_seen, action)) {
-                if (action == 2) {
-                    restart_now = true;
-                    break;
-                }
-                l.want = action != 0;
-            }
-            const bool want = shard ? l.want : (global_on && l.want);
-            if (want && !l.on) {
-                const bool started = l.td ? l.td->start() : true;
-                if (shard) {
-                    // Drain any slot a concurrent send placed before the stop was
-                    // seen, then publish the lane to the engine.
-                    cur = shard->orders.release_backlog(0);
-                    cur_store(cur);
-                    shard->active.store(started ? 1 : 0, std::memory_order_release);
-                }
-                l.on = started;
-                mp_gw_state(share, l.id, l.acct, static_cast<uint8_t>(pitlane::kGwTd),
-                            l.on ? pitlane::kGwRunning : pitlane::kGwFailed, 0, 0, 0, static_cast<uint64_t>(::getpid()), sys_conf);
-            } else if (!want && l.on) {
-                if (shard) shard->active.store(0, std::memory_order_release);
-                if (l.td) l.td->stop();
-                l.on = false;
-                mp_gw_state(share, l.id, l.acct, static_cast<uint8_t>(pitlane::kGwTd), pitlane::kGwStopped, 0, 0, 0, static_cast<uint64_t>(::getpid()), sys_conf);
-            }
+    bool have_paper = false;
+    for (int i = 0; i < n; ++i) {
+        if (legs[i].paper) have_paper = true;
+    }
+    int64_t now = 0;
+    bool have_now = false;
+    bool worked = false;
+    bool any_on = true;
+    uint64_t idle_laps = 0;
+    bool first_lap = true;
+    auto ensure_now = [&]() -> int64_t {
+        if (!have_now) {
+            now = now_us();
+            have_now = true;
         }
-        if (restart_now) break;
-
-        bool any_on = false;
-        for (int i = 0; i < n; ++i) {
-            if (legs[i].on) any_on = true;
-        }
-        if (now - last_state >= 1000000) {
-            last_state = now;
-            for (int i = 0; i < n; ++i) {
-                const TdLeg& l = legs[i];
-                mp_gw_state(share, l.id, l.acct, static_cast<uint8_t>(pitlane::kGwTd),
-                            l.on ? pitlane::kGwRunning : pitlane::kGwStopped, 0, 0, 0, static_cast<uint64_t>(::getpid()), sys_conf);
-                if (l.td) mp_proc_hop_publish(share, l.id, l.td->hops(), now);
-            }
-        }
-
-        // Paper legs match against the same quote tape the console shows.
-        bool have_paper = false;
-        for (int i = 0; i < n; ++i) {
-            if (legs[i].paper) have_paper = true;
-        }
-        if (have_paper) {
+        return now;
+    };
+    auto drain_paper = [&]() {
             pitlane::Quote q{};
             bool fresh = false;
             while (desk->quotes.at(quote_cur, quote_reader, q, &fresh)) {
@@ -926,273 +887,335 @@ inline int run_td_multi_role(const pitlane::Account& acct, const pitlane::tradin
                 desk->prints.ack(print_cur, pitlane::kLoopReader);
                 ++print_cur;
             }
-        }
-
-        const uint64_t end = order_tail();
-        while (cur < end && !stop->load(std::memory_order_acquire)) {
-            if (shard) shard->orders.prefetch_slot(cur + 1u);
-            pitlane::Intent in{};
-            const int st = order_poll(cur, in);
-            if (st < 0) break;
-            worked = true;
-            if (st == 0) {
-                ++cur;
-                continue;
-            }
-            int li = -1;
-            const uint32_t want_acct = in.acct ? in.acct : legs[0].acct;
-            for (int i = 0; i < n; ++i) {
-                if (legs[i].acct == want_acct) {
-                    li = i;
-                    break;
+        };
+    while (!stop->load(std::memory_order_acquire)) {
+        worked = false;
+        have_now = false;
+        if (cur < order_tail()) {
+            (void)ensure_now();
+            if (have_paper) drain_paper();
+            const uint64_t end = order_tail();
+            while (cur < end && !stop->load(std::memory_order_acquire)) {
+                if (shard) shard->orders.prefetch_slot(cur + 1u);
+                pitlane::Intent in{};
+                const int st = order_poll(cur, in);
+                if (st < 0) break;
+                worked = true;
+                if (st == 0) {
+                    ++cur;
+                    continue;
                 }
-            }
-            if (li < 0 && (report_mask & (1ull << kRelayReader)) != 0) {
-                // A distributed gateway host only owns its configured accounts;
-                // orders for another host's account are executed there and must
-                // not be denied here.
-                order_ack(cur);
-                ++cur;
-                cur_store(cur);
-                continue;
-            }
-            if (li < 0 || !legs[li].on) {
-                if (static_cast<pitlane::Act>(in.act) == pitlane::Act::Enter) {
-                    pitlane::Report r{};
-                    r.tag = in.tag;
-                    r.name = in.name;
-                    r.px = in.px;
-                    r.qty = 0;
-                    r.left = in.qty;
-                    r.stamp_us = now;
-                    r.side = in.side;
-                    r.phase = static_cast<uint8_t>(pitlane::Phase::Denied);
-                    r.why = static_cast<uint16_t>(li < 0 ? pitlane::Why::Acct : pitlane::Why::Book);
-                    emit_report(r);
-                }
-                order_ack(cur);
-                ++cur;
-                cur_store(cur);
-                continue;
-            }
-            TdLeg& l = legs[li];
-#ifdef PITLANE_LATENCY_PROBES
-            if (static_cast<pitlane::Act>(in.act) == pitlane::Act::Enter &&
-                trading_t2t::probe().ensure()) {
-                uint64_t t1 = 0;
-                if (pitlane::cycles_ordered(t1)) trading_t2t::probe().end_order(in.tag, t1);
-            }
-#endif
-            if (l.venue) {
-                const pitlane::VenueOut out = l.venue->admit(in, now, paper_buf, 32);
-                for (int k = 0; k < out.reports; ++k) emit_report(paper_buf[k]);
-                if (out.why != pitlane::Why::None && out.reports == 0 &&
-                    static_cast<pitlane::Act>(in.act) == pitlane::Act::Enter) {
-                    pitlane::Report r{};
-                    r.tag = in.tag;
-                    r.name = in.name;
-                    r.px = in.px;
-                    r.left = in.qty;
-                    r.side = in.side;
-                    r.stamp_us = now;
-                    r.phase = static_cast<uint8_t>(pitlane::Phase::Denied);
-                    r.why = static_cast<uint16_t>(out.why);
-                    emit_report(r);
-                }
-                order_ack(cur);
-                ++cur;
-                cur_store(cur);
-                continue;
-            }
-            if (static_cast<pitlane::Act>(in.act) == pitlane::Act::Pull) {
-                (void)l.td->cancel(in.tag, in.name);
-                order_ack(cur);
-                ++cur;
-                cur_store(cur);
-                continue;
-            }
-            if (static_cast<pitlane::Act>(in.act) != pitlane::Act::Enter) {
-                order_ack(cur);
-                ++cur;
-                continue;
-            }
-            if (!l.td->can_trade()) {
-                pitlane::Report r{};
-                r.tag = in.tag;
-                r.name = in.name;
-                r.stamp_us = now;
-                r.phase = static_cast<uint8_t>(pitlane::Phase::Denied);
-                r.why = static_cast<uint16_t>(pitlane::Why::Book);
-                td_push_report(&l.sink, r);
-                order_ack(cur);
-                ++cur;
-                cur_store(cur);
-                continue;
-            }
-            cur_store(cur + 1);
-            if (static_cast<pitlane::Biz>(in.biz) == pitlane::Biz::Trade) {
-                uint64_t c0 = 1;
-#ifdef PITLANE_LATENCY_PROBES
-                if (!pitlane::cycles_ordered(c0) || c0 < 2) c0 = 1;
-#endif
-                l.td->note_t0(in.tag, c0, in.stamp_us, 0);
-            }
-            const int rc = l.td->insert(in);
-            if (rc == -3) {
-                cur_store(cur);
-                break;
-            }
-            if (rc == -5) {
-                // Already rejected and reported by the adapter.
-            } else if (rc == -2 || rc == -4) {
-                pitlane::Report r{};
-                r.tag = in.tag;
-                r.name = in.name;
-                r.stamp_us = now;
-                r.phase = static_cast<uint8_t>(pitlane::Phase::Denied);
-                r.why = static_cast<uint16_t>(rc == -2 ? pitlane::Why::Name : pitlane::Why::Biz);
-                td_push_report(&l.sink, r);
-            } else if (rc != 0) {
-                cur_store(cur);
-                break;
-            }
-            order_ack(cur);
-            ++cur;
-        }
-
-        // Option exercise / abandon notes from the engine. They route by
-        // funding account just like orders; a stopped or paper leg rejects
-        // explicitly so the console always sees a terminal result.
-        for (;;) {
-            pitlane::ExecNote en{};
-            const int st = shard ? shard->execs.poll(exec_cur, 0, en, false)
-                                 : desk->execs.poll(exec_cur, pitlane::kGateReader, en, false);
-            if (st < 0) break;
-            worked = true;
-            if (st == 0) {
-                ++exec_cur;
-                continue;
-            }
-            if (shard) (void)shard->execs.ack_single(exec_cur);
-            else (void)desk->execs.ack(exec_cur, pitlane::kGateReader);
-            ++exec_cur;
-            const uint32_t want_acct = en.acct ? en.acct : legs[0].acct;
-            int li = -1;
-            for (int i = 0; i < n; ++i) {
-                if (legs[i].acct == want_acct) {
-                    li = i;
-                    break;
-                }
-            }
-            ExecLogRow row{};
-            row.tag = en.tag;
-            row.name = en.name;
-            row.acct = want_acct;
-            row.qty = en.qty;
-            row.stamp_us = now;
-            row.kind = en.kind;
-            row.phase = static_cast<uint8_t>(pitlane::kExecSubmitted);
-            row.origin = mp_exec_origin(share);
-            std::snprintf(row.msg, sizeof row.msg, "submitted");
-            if (!en.tag) continue;
-            if (li < 0 || !legs[li].on || !legs[li].td) {
-                row.phase = static_cast<uint8_t>(pitlane::kExecRejected);
-                row.code = -1;
-                std::snprintf(row.msg, sizeof row.msg, li < 0 ? "no trading leg for account"
-                                                               : (!legs[li].on ? "gateway stopped" : "paper venue has no exercise"));
-                (void)share->exec_log.upsert(row);
-                continue;
-            }
-            if (!legs[li].td->can_trade()) {
-                row.phase = static_cast<uint8_t>(pitlane::kExecRejected);
-                row.code = -2;
-                std::snprintf(row.msg, sizeof row.msg, "gateway not ready");
-                (void)share->exec_log.upsert(row);
-                continue;
-            }
-            (void)share->exec_log.upsert(row);
-            const int rc = legs[li].td->exercise(en);
-            if (rc != 0) {
-                row.phase = static_cast<uint8_t>(pitlane::kExecRejected);
-                row.code = rc;
-                std::snprintf(row.msg, sizeof row.msg, "exercise request refused");
-                (void)share->exec_log.upsert(row);
-            }
-        }
-
-        const bool house = (last_house == 0 || now - last_house >= 100);
-        if (house) last_house = now;
-        for (int i = 0; i < n; ++i) {
-            TdLeg& l = legs[i];
-            if (l.venue) {
-                if (l.on) {
-                    const int rn = l.venue->on_clock(now, paper_buf, 32);
-                    if (rn > 0) worked = true;
-                    for (int k = 0; k < rn; ++k) emit_report(paper_buf[k]);
-                    // A paper venue has no counter ledger. Publish a synthetic
-                    // account snapshot so the engine's live console can finish
-                    // book sync and release its pre-trade book guard.
-                    if (now - l.last_ledger >= 1000000) {
-                        l.last_ledger = now;
-                        pitlane::LedgerAsset a{};
-                        a.tier = static_cast<uint8_t>(pitlane::LedgerTier::Trader);
-                        a.acct = l.acct;
-                        a.initial_equity = l.cash > 0 ? l.cash : 100000000000ll;
-                        a.static_equity = a.initial_equity;
-                        a.dynamic_equity = a.initial_equity;
-                        a.total_cash = a.initial_equity;
-                        a.available_cash = a.initial_equity;
-                        a.asset_balance = a.initial_equity;
-                        a.fetch_balance = a.initial_equity;
-                        a.stamp_us = now;
-                        a.send_us = now;
-                        td_ledger(&l.sink, 1, &a, 1, nullptr, 0, now);
-                        td_ledger(&l.sink, 2, nullptr, 0, nullptr, 0, now);
-                        (void)td_flush(&l.sink);
+                int li = -1;
+                const uint32_t want_acct = in.acct ? in.acct : legs[0].acct;
+                for (int i = 0; i < n; ++i) {
+                    if (legs[i].acct == want_acct) {
+                        li = i;
+                        break;
                     }
                 }
-            } else if (l.td && l.on && house) {
-                const uint32_t pull = share->ledger_pull.load(std::memory_order_acquire);
-                if (pull != l.pull_seen) {
-                    l.pull_seen = pull;
-                    l.last_ledger = 0;
+                if (li < 0 && (report_mask & (1ull << kRelayReader)) != 0) {
+                    // A distributed gateway host only owns its configured accounts;
+                    // orders for another host's account are executed there and must
+                    // not be denied here.
+                    order_ack(cur);
+                    ++cur;
+                    cur_store(cur);
+                    continue;
                 }
-                l.td->recovery_poll(now);
-                l.td->qry_expire(now);
-                if (l.td->recovered() && now - l.last_ledger >= 2000000) {
-                    l.td->query_ledger();
-                    l.last_ledger = now;
+                if (li < 0 || !legs[li].on) {
+                    if (static_cast<pitlane::Act>(in.act) == pitlane::Act::Enter) {
+                        pitlane::Report r{};
+                        r.tag = in.tag;
+                        r.name = in.name;
+                        r.px = in.px;
+                        r.qty = 0;
+                        r.left = in.qty;
+                        r.stamp_us = now;
+                        r.side = in.side;
+                        r.phase = static_cast<uint8_t>(pitlane::Phase::Denied);
+                        r.why = static_cast<uint16_t>(li < 0 ? pitlane::Why::Acct : pitlane::Why::Book);
+                        emit_report(r);
+                    }
+                    order_ack(cur);
+                    ++cur;
+                    cur_store(cur);
+                    continue;
                 }
-                l.td->catalog_poll(now);
+                TdLeg& l = legs[li];
+    #ifdef PITLANE_LATENCY_PROBES
+                if (static_cast<pitlane::Act>(in.act) == pitlane::Act::Enter &&
+                    trading_t2t::probe().ensure()) {
+                    uint64_t t1 = 0;
+                    if (pitlane::cycles_ordered(t1)) trading_t2t::probe().end_order(in.tag, t1);
+                }
+    #endif
+                if (l.venue) {
+                    const pitlane::VenueOut out = l.venue->admit(in, now, paper_buf, 32);
+                    for (int k = 0; k < out.reports; ++k) emit_report(paper_buf[k]);
+                    if (out.why != pitlane::Why::None && out.reports == 0 &&
+                        static_cast<pitlane::Act>(in.act) == pitlane::Act::Enter) {
+                        pitlane::Report r{};
+                        r.tag = in.tag;
+                        r.name = in.name;
+                        r.px = in.px;
+                        r.left = in.qty;
+                        r.side = in.side;
+                        r.stamp_us = now;
+                        r.phase = static_cast<uint8_t>(pitlane::Phase::Denied);
+                        r.why = static_cast<uint16_t>(out.why);
+                        emit_report(r);
+                    }
+                    order_ack(cur);
+                    ++cur;
+                    cur_store(cur);
+                    continue;
+                }
+                if (static_cast<pitlane::Act>(in.act) == pitlane::Act::Pull) {
+                    (void)l.td->cancel(in.tag, in.name);
+                    order_ack(cur);
+                    ++cur;
+                    cur_store(cur);
+                    continue;
+                }
+                if (static_cast<pitlane::Act>(in.act) != pitlane::Act::Enter) {
+                    order_ack(cur);
+                    ++cur;
+                    continue;
+                }
+                if (!l.td->can_trade()) {
+                    pitlane::Report r{};
+                    r.tag = in.tag;
+                    r.name = in.name;
+                    r.stamp_us = now;
+                    r.phase = static_cast<uint8_t>(pitlane::Phase::Denied);
+                    r.why = static_cast<uint16_t>(pitlane::Why::Book);
+                    td_push_report(&l.sink, r);
+                    order_ack(cur);
+                    ++cur;
+                    cur_store(cur);
+                    continue;
+                }
+                cur_store(cur + 1);
+                if (static_cast<pitlane::Biz>(in.biz) == pitlane::Biz::Trade) {
+                    uint64_t c0 = 1;
+    #ifdef PITLANE_LATENCY_PROBES
+                    if (!pitlane::cycles_ordered(c0) || c0 < 2) c0 = 1;
+    #endif
+                    l.td->note_t0(in.tag, c0, in.stamp_us, 0);
+                }
+                const int rc = l.td->insert(in);
+                if (rc == -3) {
+                    cur_store(cur);
+                    break;
+                }
+                if (rc == -5) {
+                    // Already rejected and reported by the adapter.
+                } else if (rc == -2 || rc == -4) {
+                    pitlane::Report r{};
+                    r.tag = in.tag;
+                    r.name = in.name;
+                    r.stamp_us = now;
+                    r.phase = static_cast<uint8_t>(pitlane::Phase::Denied);
+                    r.why = static_cast<uint16_t>(rc == -2 ? pitlane::Why::Name : pitlane::Why::Biz);
+                    td_push_report(&l.sink, r);
+                } else if (rc != 0) {
+                    cur_store(cur);
+                    break;
+                }
+                order_ack(cur);
+                ++cur;
             }
-            if (!l.venue) worked |= (td_flush(&l.sink) > 0);
-        }
-        if (last_beat == 0 || now - last_beat >= 100000) {
-            last_beat = now;
-            if (shard) shard->beat_us.store(now, std::memory_order_relaxed);
-            else share->beat_td_us.store(now, std::memory_order_relaxed);
-        }
 
-        bool failed = true;
-        for (int i = 0; i < n; ++i) {
-            if (legs[i].td && !legs[i].td->failed()) failed = false;
-            if (legs[i].venue) failed = false;
         }
-        if (failed) {
-            log.log(0, pitlane::lit("[mp] td login failed"));
-            break;
-        }
-        if (!any_on) {
-            pace.reset();
-            timespec ts{0, 500000};
-            nanosleep(&ts, nullptr);
-        } else if (worked) {
-            pace.reset();
+        if (worked) idle_laps = 0;
+        ++idle_laps;
+        if (first_lap || worked || !any_on || idle_laps >= 64) {
+            first_lap = false;
+            idle_laps = 0;
+            (void)ensure_now();
+            const bool global_on = shard ? true : (share->td_run_req.load(std::memory_order_acquire) != 0);
+            for (int i = 0; i < n; ++i) {
+                TdLeg& l = legs[i];
+                uint8_t action = 0;
+                if (!supervised && mp_gw_cmd(share, l.id, l.cmd_seen, action)) {
+                    if (action == 2) {
+                        restart_now = true;
+                        break;
+                    }
+                    l.want = action != 0;
+                }
+                const bool want = shard ? l.want : (global_on && l.want);
+                if (want && !l.on) {
+                    const bool started = l.td ? l.td->start() : true;
+                    if (shard) {
+                        // Drain any slot a concurrent send placed before the stop was
+                        // seen, then publish the lane to the engine.
+                        cur = shard->orders.release_backlog(0);
+                        cur_store(cur);
+                        shard->active.store(started ? 1 : 0, std::memory_order_release);
+                    }
+                    l.on = started;
+                    mp_gw_state(share, l.id, l.acct, static_cast<uint8_t>(pitlane::kGwTd),
+                                l.on ? pitlane::kGwRunning : pitlane::kGwFailed, 0, 0, 0, static_cast<uint64_t>(::getpid()), sys_conf);
+                } else if (!want && l.on) {
+                    if (shard) shard->active.store(0, std::memory_order_release);
+                    if (l.td) l.td->stop();
+                    l.on = false;
+                    mp_gw_state(share, l.id, l.acct, static_cast<uint8_t>(pitlane::kGwTd), pitlane::kGwStopped, 0, 0, 0, static_cast<uint64_t>(::getpid()), sys_conf);
+                }
+            }
+
+            if (restart_now) break;
+            any_on = false;
+            for (int i = 0; i < n; ++i) {
+                if (legs[i].on) any_on = true;
+            }
+            if (now - last_state >= 1000000) {
+                last_state = now;
+                for (int i = 0; i < n; ++i) {
+                    const TdLeg& l = legs[i];
+                    mp_gw_state(share, l.id, l.acct, static_cast<uint8_t>(pitlane::kGwTd),
+                                l.on ? pitlane::kGwRunning : pitlane::kGwStopped, 0, 0, 0, static_cast<uint64_t>(::getpid()), sys_conf);
+                    if (l.td) mp_proc_hop_publish(share, l.id, l.td->hops(), now);
+                }
+            }
+
+            if (have_paper) drain_paper();
+            // Option exercise / abandon notes from the engine. They route by
+            // funding account just like orders; a stopped or paper leg rejects
+            // explicitly so the console always sees a terminal result.
+            for (;;) {
+                pitlane::ExecNote en{};
+                const int st = shard ? shard->execs.poll(exec_cur, 0, en, false)
+                                     : desk->execs.poll(exec_cur, pitlane::kGateReader, en, false);
+                if (st < 0) break;
+                worked = true;
+                if (st == 0) {
+                    ++exec_cur;
+                    continue;
+                }
+                if (shard) (void)shard->execs.ack_single(exec_cur);
+                else (void)desk->execs.ack(exec_cur, pitlane::kGateReader);
+                ++exec_cur;
+                const uint32_t want_acct = en.acct ? en.acct : legs[0].acct;
+                int li = -1;
+                for (int i = 0; i < n; ++i) {
+                    if (legs[i].acct == want_acct) {
+                        li = i;
+                        break;
+                    }
+                }
+                ExecLogRow row{};
+                row.tag = en.tag;
+                row.name = en.name;
+                row.acct = want_acct;
+                row.qty = en.qty;
+                row.stamp_us = now;
+                row.kind = en.kind;
+                row.phase = static_cast<uint8_t>(pitlane::kExecSubmitted);
+                row.origin = mp_exec_origin(share);
+                std::snprintf(row.msg, sizeof row.msg, "submitted");
+                if (!en.tag) continue;
+                if (li < 0 || !legs[li].on || !legs[li].td) {
+                    row.phase = static_cast<uint8_t>(pitlane::kExecRejected);
+                    row.code = -1;
+                    std::snprintf(row.msg, sizeof row.msg, li < 0 ? "no trading leg for account"
+                                                                   : (!legs[li].on ? "gateway stopped" : "paper venue has no exercise"));
+                    (void)share->exec_log.upsert(row);
+                    continue;
+                }
+                if (!legs[li].td->can_trade()) {
+                    row.phase = static_cast<uint8_t>(pitlane::kExecRejected);
+                    row.code = -2;
+                    std::snprintf(row.msg, sizeof row.msg, "gateway not ready");
+                    (void)share->exec_log.upsert(row);
+                    continue;
+                }
+                (void)share->exec_log.upsert(row);
+                const int rc = legs[li].td->exercise(en);
+                if (rc != 0) {
+                    row.phase = static_cast<uint8_t>(pitlane::kExecRejected);
+                    row.code = rc;
+                    std::snprintf(row.msg, sizeof row.msg, "exercise request refused");
+                    (void)share->exec_log.upsert(row);
+                }
+            }
+
+            const bool house = (last_house == 0 || now - last_house >= 100);
+            if (house) last_house = now;
+            for (int i = 0; i < n; ++i) {
+                TdLeg& l = legs[i];
+                if (l.venue) {
+                    if (l.on) {
+                        const int rn = l.venue->on_clock(now, paper_buf, 32);
+                        if (rn > 0) worked = true;
+                        for (int k = 0; k < rn; ++k) emit_report(paper_buf[k]);
+                        // A paper venue has no counter ledger. Publish a synthetic
+                        // account snapshot so the engine's live console can finish
+                        // book sync and release its pre-trade book guard.
+                        if (now - l.last_ledger >= 1000000) {
+                            l.last_ledger = now;
+                            pitlane::LedgerAsset a{};
+                            a.tier = static_cast<uint8_t>(pitlane::LedgerTier::Trader);
+                            a.acct = l.acct;
+                            a.initial_equity = l.cash > 0 ? l.cash : 100000000000ll;
+                            a.static_equity = a.initial_equity;
+                            a.dynamic_equity = a.initial_equity;
+                            a.total_cash = a.initial_equity;
+                            a.available_cash = a.initial_equity;
+                            a.asset_balance = a.initial_equity;
+                            a.fetch_balance = a.initial_equity;
+                            a.stamp_us = now;
+                            a.send_us = now;
+                            td_ledger(&l.sink, 1, &a, 1, nullptr, 0, now);
+                            td_ledger(&l.sink, 2, nullptr, 0, nullptr, 0, now);
+                            (void)td_flush(&l.sink);
+                        }
+                    }
+                } else if (l.td && l.on && house) {
+                    const uint32_t pull = share->ledger_pull.load(std::memory_order_acquire);
+                    if (pull != l.pull_seen) {
+                        l.pull_seen = pull;
+                        l.last_ledger = 0;
+                    }
+                    l.td->recovery_poll(now);
+                    l.td->qry_expire(now);
+                    if (l.td->recovered() && now - l.last_ledger >= 2000000) {
+                        l.td->query_ledger();
+                        l.last_ledger = now;
+                    }
+                    l.td->catalog_poll(now);
+                }
+                if (!l.venue) worked |= (td_flush(&l.sink) > 0);
+            }
+            if (last_beat == 0 || now - last_beat >= 100000) {
+                last_beat = now;
+                if (shard) shard->beat_us.store(now, std::memory_order_relaxed);
+                else share->beat_td_us.store(now, std::memory_order_relaxed);
+            }
+
+            bool failed = true;
+            for (int i = 0; i < n; ++i) {
+                if (legs[i].td && !legs[i].td->failed()) failed = false;
+                if (legs[i].venue) failed = false;
+            }
+            if (failed) {
+                log.log(0, pitlane::lit("[mp] td login failed"));
+                break;
+            }
+            if (!any_on) {
+                pace.reset();
+                timespec ts{0, 500000};
+                nanosleep(&ts, nullptr);
+            } else if (worked) {
+                pace.reset();
+            } else {
+                pace.relax();
+            }
         } else {
             pace.relax();
         }
     }
-
     for (int i = 0; i < n; ++i) {
         if (legs[i].td) {
             if (legs[i].on) legs[i].td->stop();

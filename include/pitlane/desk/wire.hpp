@@ -259,11 +259,9 @@ static_assert(sizeof(SigNote) == 896, "signal bar stays a fixed slot");
 
 inline void sig_copy(char* dst, int cap, const char* src) noexcept {
     if (!dst || cap <= 0) return;
-    int i = 0;
-    if (src) {
-        for (; src[i] && i < cap - 1; ++i) dst[i] = src[i];
-    }
-    for (int j = i; j < cap; ++j) dst[j] = 0;
+    std::memset(dst, 0, static_cast<std::size_t>(cap));
+    if (!src) return;
+    for (int i = 0; i < cap - 1 && src[i]; ++i) dst[i] = src[i];
 }
 
 // Appends one reading. The first reading also fills topic, value, scale, and filled.
@@ -272,12 +270,12 @@ inline bool sig_add_reading(SigNote& s, const char* label, int64_t value, int32_
     if (s.n_read >= kSigReadings) return false;
     if (corp_ppm <= 0) corp_ppm = kCorpPpm;
     SigReading& r = s.read[s.n_read++];
-    r = SigReading{};
     sig_copy(r.label, static_cast<int>(sizeof r.label), label);
     r.value = value;
     r.scale_ppm = scale_ppm;
     r.corp_ppm = corp_ppm;
     r.filled = filled;
+    for (int k = 0; k < 7; ++k) r.pad[k] = 0;
     if (s.n_read == 1) {
         s.value = value;
         s.scale_ppm = scale_ppm;
@@ -286,6 +284,39 @@ inline bool sig_add_reading(SigNote& s, const char* label, int64_t value, int32_
         sig_copy(s.topic, static_cast<int>(sizeof s.topic), label);
     }
     return true;
+}
+
+// Sparse copy into a broadcast slot. Broadcast slots start zeroed and every
+// publish clears the readings it removes, so untouched trailing readings stay
+// zero across ring reuse. This writes only the header and active readings
+// instead of touching all fourteen cache lines of an unused 896-byte bar.
+PITLANE_HOT inline void sig_store_sparse(SigNote& dst, const SigNote& src) noexcept {
+    const uint8_t old_n = dst.n_read <= kSigReadings ? dst.n_read : static_cast<uint8_t>(kSigReadings);
+    dst.name = src.name;
+    dst.seq = src.seq;
+    dst.stamp_us = src.stamp_us;
+    dst.computed_us = src.computed_us;
+    dst.produced_us = src.produced_us;
+    dst.value = src.value;
+    dst.scale_ppm = src.scale_ppm;
+    dst.corp_ppm = src.corp_ppm;
+    dst.last = src.last;
+    dst.filled = src.filled;
+    dst.pad0 = 0;
+    std::memcpy(dst.freq, src.freq, sizeof dst.freq);
+    std::memcpy(dst.topic, src.topic, sizeof dst.topic);
+    const uint8_t new_n = src.n_read <= kSigReadings ? src.n_read : static_cast<uint8_t>(kSigReadings);
+    for (uint8_t i = 0; i < new_n; ++i) dst.read[i] = src.read[i];
+    for (uint8_t i = new_n; i < old_n; ++i) {
+        SigReading& r = dst.read[i];
+        std::memset(r.label, 0, sizeof r.label);
+        r.value = 0;
+        r.scale_ppm = 0;
+        r.corp_ppm = 0;
+        r.filled = 0;
+        std::memset(r.pad, 0, sizeof r.pad);
+    }
+    dst.n_read = new_n;
 }
 
 // raw * corp_ppm / 1000000. A zero or identity multiplier leaves raw unchanged.

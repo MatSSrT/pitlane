@@ -479,6 +479,7 @@ public:
         child_[ci].side = side;
         child_[ci].venue = static_cast<uint8_t>(venue);
         child_[ci].used = 1;
+        if (ci + 1 > child_high_) child_high_ = ci + 1;
         child_[ci].px = px;
         child_[ci].cash_settled = 1;  // the counter position already carries it
         push_order(tag, name, side, qty, filled, px, phase_for(filled, qty), now_us, kSrcKeep,
@@ -1017,21 +1018,7 @@ public:
             ++send_fail_;
             return 2;
         }
-        OmsOrder draft{};
-        draft.local = in.tag;
-        draft.client = in.tag;
-        draft.parent = 0;
-        draft.name = in.name;
-        draft.acct = in.acct;
-        draft.venue = 1;
-        draft.px = in.px;
-        draft.qty = in.qty;
-        draft.side = in.side;
-        draft.type = 1;
-        draft.tif = 3;
-        draft.created_us = now_us;
-        draft.updated_us = now_us;
-        if (!oms_.submit(draft)) {
+        if (!oms_.submit_new(in.tag, in.tag, 0, in.name, in.acct, 1, in.px, in.qty, in.side, 1, 3, now_us)) {
             ++send_fail_;
             return 2;
         }
@@ -1053,6 +1040,7 @@ public:
         child_[ci].venue = 1;
         child_[ci].acct = in.acct;
         child_[ci].used = 1;
+        if (ci + 1 > child_high_) child_high_ = ci + 1;
         child_[ci].px = in.px;
         child_[ci].send_us = now_us;
         if (in.side == static_cast<uint8_t>(Side::Buy)) {
@@ -1155,7 +1143,9 @@ public:
         if (px <= 0) return;
         const int64_t now = q.local_us > 0 ? q.local_us : last_local_us();
         int64_t fwd = 0;
-        if (prev_px_ > 0) fwd = (px - prev_px_) * 1000000 / prev_px_;
+        const PipeStage pstage = pipe_.stage();
+        if (prev_px_ > 0 && (pstage == PipeStage::Research || pstage == PipeStage::Backtest))
+            fwd = pitlane::span_ratio(px - prev_px_, prev_px_);
         if (!pipe_.on_sample(px, now, fwd)) return;
         prev_px_ = px;
         (void)pipe_.on_quote(q.bid_px, q.ask_px, q.bid_qty, q.ask_qty, now);
@@ -1177,26 +1167,24 @@ public:
         (void)t1_cycles;
 #endif
 
-        SigNote sig{};
-        if (!pipe_.signal(0, signal_ppm_, sig, name, cfg_kind_ == static_cast<uint8_t>(FactorKind::Ofi) ? "ofi" : "sig",
-                          now))
+        SigNote sig;
+        if (!pipe_.signal_into(0, signal_ppm_, sig, name,
+                               cfg_kind_ == static_cast<uint8_t>(FactorKind::Ofi) ? "ofi" : "sig", now))
             return;
         mom_ppm_.store(sig.value, std::memory_order_relaxed);
         int64_t ofi_v = 0;
-        if (confirm_slot_ >= 0) {
-            SigNote ofi{};
-            if (pipe_.signal(confirm_slot_, 0, ofi, name, "ofi", now)) {
-                ofi_v = ofi.value;
-                (void)sig_add_reading(sig, "ofi", ofi.value, ofi.scale_ppm, ofi.filled);
-            }
-        }
+        if (confirm_slot_ >= 0 && pipe_.signal_value(confirm_slot_, 0, ofi_v))
+            (void)sig_add_reading(sig, "ofi", ofi_v, 1000000, 0);
         if (sig_desk_ && emit_signals_) {
             const int32_t corp = sig_desk_->signal_book.corp(name);
-            sig.corp_ppm = corp;
-            for (int i = 0; i < sig.n_read && i < kSigReadings; ++i) sig.read[i].corp_ppm = corp;
+            if (corp != kCorpPpm) {
+                sig.corp_ppm = corp;
+                for (int i = 0; i < sig.n_read && i < kSigReadings; ++i) sig.read[i].corp_ppm = corp;
+            }
             sig_desk_->signal_book.file(sig);
-            sig_desk_->signals.publish(sig);
-            sig_desk_->signals.prefetch_next_write();
+            sig_desk_->signals.publish_with(
+                [&sig](SigNote& body) noexcept { sig_store_sparse(body, sig); });
+            sig_desk_->signals.prefetch_next_write(256);
         }
         ofi_ppm_.store(confirm_slot_ >= 0 ? ofi_v : 0, std::memory_order_relaxed);
         if (has_parent_.load(std::memory_order_acquire) != 0) return;
@@ -1665,7 +1653,7 @@ private:
     }
 
     int child_index(uint64_t tag) const noexcept {
-        for (int i = 0; i < kChildCap; ++i) {
+        for (int i = 0; i < child_high_; ++i) {
             if (child_[i].used && child_[i].tag == tag) return i;
         }
         return -1;
@@ -1679,7 +1667,10 @@ private:
 
     int alloc_child() noexcept {
         for (int i = 0; i < kChildCap; ++i) {
-            if (!child_[i].used) return i;
+            if (!child_[i].used) {
+                if (i + 1 > child_high_) child_high_ = i + 1;
+                return i;
+            }
             const OmsOrder* o = oms_.find_local(child_[i].local);
             if (o && (o->phase == static_cast<uint8_t>(Phase::Filled) ||
                       o->phase == static_cast<uint8_t>(Phase::Cancelled) ||
@@ -1828,6 +1819,7 @@ private:
         child_[ci].side = parent_side_;
         child_[ci].venue = static_cast<uint8_t>(s.venue);
         child_[ci].used = 1;
+        if (ci + 1 > child_high_) child_high_ = ci + 1;
         child_[ci].px = in.px;
         child_[ci].send_us = now_us;
         if (in.side == static_cast<uint8_t>(Side::Buy)) {
@@ -2092,7 +2084,7 @@ private:
         // One row per order: refresh in place, then move it to the newest slot.
         for (int i = 0; i < recent_n_; ++i) {
             const int idx = (recent_head_ - recent_n_ + i + kRecentOrders) % kRecentOrders;
-            if (recent_[idx].tag != tag) continue;
+            if (recent_tag_[idx] != tag) continue;
             if (r.px == 0) r.px = recent_[idx].px;
             if (r.src == kSrcKeep) r.src = recent_[idx].src;
             if (r.acct == 0) r.acct = recent_[idx].acct;
@@ -2100,11 +2092,15 @@ private:
                 const int dst = (recent_head_ - recent_n_ + j + kRecentOrders) % kRecentOrders;
                 const int src = (recent_head_ - recent_n_ + j + 1 + kRecentOrders) % kRecentOrders;
                 recent_[dst] = recent_[src];
+                recent_tag_[dst] = recent_tag_[src];
             }
-            recent_[(recent_head_ - 1 + kRecentOrders) % kRecentOrders] = r;
+            const int newest = (recent_head_ - 1 + kRecentOrders) % kRecentOrders;
+            recent_[newest] = r;
+            recent_tag_[newest] = tag;
             return;
         }
         recent_[recent_head_] = r;
+        recent_tag_[recent_head_] = tag;
         recent_head_ = (recent_head_ + 1) % kRecentOrders;
         if (recent_n_ < kRecentOrders) ++recent_n_;
     }
@@ -2172,9 +2168,13 @@ private:
     SnapRing<FlowSnap, 64>* snap_{nullptr};
     EventQueue queue_{};
     Child child_[kChildCap]{};
+    int child_high_{0};
     ClosedChild closed_[kClosedCap]{};
     int closed_at_{0};
     FlowOrderRow recent_[kRecentOrders]{};
+    // Compact mirror of tag at each recent slot: scanning 32 tags stays in a
+    // few cache lines instead of touching a 64-byte row per entry.
+    uint64_t recent_tag_[kRecentOrders]{};
     int recent_head_{0};
     int recent_n_{0};
     SorSlice slices_[8]{};

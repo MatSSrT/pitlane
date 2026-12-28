@@ -174,6 +174,9 @@ struct Quote {
     int64_t bid_qty;
     int64_t ask_qty;
     int64_t last_qty;
+#ifdef PITLANE_LATENCY_PROBES
+    uint64_t probe_t0;
+#endif
 };
 
 static_assert(std::is_trivially_copyable<Intent>::value, "Intent");

@@ -80,6 +80,42 @@ public:
         return true;
     }
 
+    // Builds a staged order directly in its pool slot, avoiding the draft zero,
+    // stack copy and pool copy of submit() on the manual order hot path.
+    PITLANE_HOT bool submit_new(uint64_t local, uint64_t client, uint64_t parent, uint32_t name,
+                                uint32_t acct, uint32_t venue, int64_t px, int64_t qty, uint8_t side,
+                                uint8_t type, uint8_t tif, int64_t now_us) noexcept {
+        if (unlikely(local == 0 || !known_side(side) || qty <= 0 || px <= 0)) return false;
+        OmsOrder* o = pool_.take_slot(local);
+        if (unlikely(!o)) return false;
+        o->local = local;
+        o->client = client;
+        o->parent = parent;
+        o->venue_id = 0;
+        o->name = name;
+        o->acct = acct;
+        o->venue = venue;
+        o->px = px;
+        o->qty = qty;
+        o->filled = 0;
+        o->leaves = qty;
+        o->avg_px = 0;
+        o->created_us = now_us;
+        o->updated_us = now_us;
+        o->version = 1;
+        o->side = side;
+        o->phase = static_cast<uint8_t>(Phase::Staged);
+        o->type = type;
+        o->tif = tif;
+        for (int i = 0; i < 8; ++i) o->seen[i] = 0;
+        o->seen_n = 0;
+        o->seen_head = 0;
+        o->review = 0;
+        ids_[n_++] = local;
+        ++active_;
+        return true;
+    }
+
     // Staged -> Working. Only the first ack is accepted.
     PITLANE_HOT bool ack(uint64_t local, uint64_t venue_id, uint32_t venue, int64_t now_us) noexcept {
         OmsOrder* o = pool_.find(local);

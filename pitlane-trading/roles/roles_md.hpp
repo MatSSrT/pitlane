@@ -32,10 +32,19 @@ inline bool shard_quote_sink(void* user, const pitlane::Quote& q) {
 #ifdef PITLANE_LATENCY_PROBES
     if (trading_t2t::probe().ensure()) {
         uint64_t cyc = 0;
-        if (pitlane::cycles_ordered(cyc)) trading_t2t::probe().note_quote(q.name, cyc);
+        if (pitlane::cycles_ordered(cyc)) {
+            pitlane::Quote tagged = q;
+            tagged.probe_t0 = cyc;
+            const bool ok = c->shard->quotes.publish(tagged, 0);
+            if (ok) c->shard->quotes.prefetch_slot(c->shard->quotes.tail());
+            trading_t2t::probe().note_quote(q.name, cyc);
+            return ok;
+        }
     }
 #endif
-    return c->shard->quotes.publish(q, 0);
+    if (!c->shard->quotes.publish(q, 0)) return false;
+    c->shard->quotes.prefetch_slot(c->shard->quotes.tail());
+    return true;
 }
 
 inline bool shard_ladder_sink(void* user, const pitlane::LadderNote& l) {
@@ -398,13 +407,19 @@ inline int run_tape_md_role(const pitlane::Account& acct, pitlane::Desk* desk, M
                 q.last_px = px;
                 q.local_us = now;
 #ifdef PITLANE_LATENCY_PROBES
+                uint64_t probe_cyc = 0;
                 if (trading_t2t::probe().ensure()) {
-                    uint64_t cyc = 0;
-                    if (pitlane::cycles_ordered(cyc)) trading_t2t::probe().note_quote(q.name, cyc);
+                    if (pitlane::cycles_ordered(probe_cyc)) q.probe_t0 = probe_cyc;
                 }
 #endif
-                if (shard) (void)shard->quotes.publish(q, 0);
-                else (void)desk->quotes.publish(q, quote_mask);
+                if (shard) {
+                    if (shard->quotes.publish(q, 0)) shard->quotes.prefetch_slot(shard->quotes.tail());
+                } else {
+                    if (desk->quotes.publish(q, quote_mask)) desk->quotes.prefetch_slot(desk->quotes.tail());
+                }
+#ifdef PITLANE_LATENCY_PROBES
+                if (probe_cyc != 0) trading_t2t::probe().note_quote(q.name, probe_cyc);
+#endif
                 if (!write_snap) continue;
                 pitlane::MarketBook& b = snap.book[i];
                 b.name = q.name;

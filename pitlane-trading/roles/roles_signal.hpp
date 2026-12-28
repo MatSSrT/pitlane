@@ -94,12 +94,16 @@ inline int run_signal_role(const pitlane::Account& acct, const pitlane::StratCfg
                                                  pitlane::SigNote note{};
                                                  if (!producer.on_quote(q, note)) return;
                                                  const int32_t corp = desk->signal_book.corp(note.name);
-                                                 note.corp_ppm = corp;
-                                                 for (int i = 0; i < note.n_read && i < pitlane::kSigReadings; ++i)
-                                                     note.read[i].corp_ppm = corp;
+                                                 if (corp != pitlane::kCorpPpm) {
+                                                     note.corp_ppm = corp;
+                                                     for (int i = 0; i < note.n_read && i < pitlane::kSigReadings; ++i)
+                                                         note.read[i].corp_ppm = corp;
+                                                 }
                                                  desk->signal_book.file(note);
-                                                 desk->signals.publish(note);
-                                                 desk->signals.prefetch_next_write();
+                                                 desk->signals.publish_with([&note](pitlane::SigNote& body) noexcept {
+                                                     pitlane::sig_store_sparse(body, note);
+                                                 });
+                                                 desk->signals.prefetch_next_write(256);
                                                  ++bars;
                                              });
         if (moved > 0 || (++laps & 63u) == 0u) now = now_us();

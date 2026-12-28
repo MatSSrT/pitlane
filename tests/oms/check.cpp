@@ -151,6 +151,39 @@ static void check_oms() {
     expect(small.submit(s3) && small.size() == 2 && small.active() == 2, "oms recycled capacity");
     expect(small.pull_staged(3, 11) && small.active() == 1, "oms pull staged");
     expect(small.ack(2, 901, 1, 1) && small.expire(2, 12) && small.active() == 0, "oms active after expire");
+
+    pitlane::Oms<4> fast;
+    expect(!fast.submit_new(0, 1, 0, 1, 1, 1, 10, 5, 1, 1, 3, 7), "oms submit_new zero tag");
+    expect(!fast.submit_new(1, 1, 0, 1, 1, 1, 0, 5, 1, 1, 3, 7), "oms submit_new zero px");
+    expect(fast.submit_new(77, 770, 7, 2, 3, 1, 30, 5, 2, 1, 3, 123), "oms submit_new");
+    pitlane::Oms<4> ref;
+    pitlane::OmsOrder draft{};
+    draft.local = 77;
+    draft.client = 770;
+    draft.parent = 7;
+    draft.name = 2;
+    draft.acct = 3;
+    draft.venue = 1;
+    draft.px = 30;
+    draft.qty = 5;
+    draft.side = 2;
+    draft.type = 1;
+    draft.tif = 3;
+    draft.created_us = 123;
+    draft.updated_us = 123;
+    expect(ref.submit(draft), "oms ref submit");
+    const pitlane::OmsOrder* a = fast.find_local(77);
+    const pitlane::OmsOrder* b = ref.find_local(77);
+    expect(a && b && a->local == b->local && a->client == b->client && a->parent == b->parent &&
+               a->venue_id == b->venue_id && a->name == b->name && a->acct == b->acct &&
+               a->venue == b->venue && a->px == b->px && a->qty == b->qty && a->filled == b->filled &&
+               a->leaves == b->leaves && a->avg_px == b->avg_px && a->created_us == b->created_us &&
+               a->updated_us == b->updated_us && a->version == b->version && a->side == b->side &&
+               a->phase == b->phase && a->type == b->type && a->tif == b->tif &&
+               a->seen_n == b->seen_n && a->seen_head == b->seen_head && a->review == b->review,
+           "oms submit_new matches submit");
+    expect(!fast.submit_new(77, 1, 0, 1, 1, 1, 10, 5, 1, 1, 3, 7) && fast.active() == 1,
+           "oms submit_new duplicate");
 }
 
 static void check_sor() {

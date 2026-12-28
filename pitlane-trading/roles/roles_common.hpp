@@ -194,7 +194,9 @@ inline int engine_send_shard(EngineCtx* ctx, const pitlane::Intent& in, uint32_t
         const uint32_t slot = ctx->td_slot[i];
         if (slot >= kLocalGwCap) return 1;
         if (ctx->share->td_slots[slot].active.load(std::memory_order_acquire) == 0) return 1;
-        return ctx->share->td_slots[slot].orders.publish(in, 0) ? 0 : 1;
+        if (!ctx->share->td_slots[slot].orders.publish(in, 0)) return 1;
+        ctx->share->td_slots[slot].orders.prefetch_slot(ctx->share->td_slots[slot].orders.tail());
+        return 0;
     }
     return 1;
 }

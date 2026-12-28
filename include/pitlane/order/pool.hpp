@@ -55,6 +55,20 @@ public:
         return true;
     }
 
+    // Reserves the slot and id index, then returns the storage for the caller
+    // to initialize in place. Duplicate id or a full pool returns nullptr.
+    PITLANE_HOT T* take_slot(uint64_t id) noexcept {
+        if (unlikely(id == 0 || nfree_ == 0 || find_key(id) >= 0)) return nullptr;
+        const int slot = free_[--nfree_];
+        if (unlikely(!insert_key(id, slot))) {
+            ++nfree_;
+            return nullptr;
+        }
+        slot_[slot].id = id;
+        slot_[slot].live = 1;
+        return &slot_[slot].body;
+    }
+
     PITLANE_HOT T* find(uint64_t id) noexcept {
         const int k = find_key(id);
         if (unlikely(k < 0)) return nullptr;

@@ -42,7 +42,22 @@ PITLANE_HOT inline int64_t span_ratio(int64_t num, int64_t den) noexcept {
     // Quote-sized numerators stay inside 64-bit arithmetic; avoid a wide
     // division on the per-tick span path.
     if (mag <= static_cast<uint64_t>(INT64_MAX) / 1000000ull) {
-        const int64_t q = static_cast<int64_t>((mag * 1000000ull) / static_cast<uint64_t>(den));
+        const uint64_t prod = mag * 1000000ull;
+        const uint64_t d = static_cast<uint64_t>(den);
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+        // Quote-sized ratios fit a 32-bit divisor and quotient; the 32-bit DIV
+        // is markedly shorter than the 64-bit form on the per-tick span path.
+        if (d <= 0xFFFFFFFFull && prod <= d * 0xFFFFFFFFull) {
+            uint32_t q = 0, rem = 0;
+            const uint32_t lo = static_cast<uint32_t>(prod);
+            const uint32_t hi = static_cast<uint32_t>(prod >> 32);
+            const uint32_t dd = static_cast<uint32_t>(d);
+            __asm__("divl %4" : "=a"(q), "=d"(rem) : "a"(lo), "d"(hi), "r"(dd) : "cc");
+            const int64_t out = static_cast<int64_t>(q);
+            return neg ? -out : out;
+        }
+#endif
+        const int64_t q = static_cast<int64_t>(prod / d);
         return neg ? -q : q;
     }
     const Wide prod = mul_wide(mag, 1000000ull);

@@ -8,6 +8,9 @@
 #include <cstdint>
 #include <cstring>
 #include <new>
+#if defined(__SSE4_2__)
+#include <nmmintrin.h>
+#endif
 #include <sys/mman.h>
 #include <type_traits>
 
@@ -76,6 +79,21 @@ inline std::size_t wal_bytes(uint32_t cap) noexcept {
 }
 
 inline uint32_t wal_crc_update(uint32_t crc, const void* src, std::size_t n) noexcept {
+#if defined(__SSE4_2__)
+    // SSE4.2 CRC32C is bit-identical to the table below for the same
+    // reflected polynomial (0x82F63B78), with one instruction per 8 bytes.
+    const auto* p = static_cast<const uint8_t*>(src);
+    uint64_t c = crc;
+    while (n >= 8) {
+        uint64_t v = 0;
+        std::memcpy(&v, p, sizeof v);
+        c = _mm_crc32_u64(c, v);
+        p += 8;
+        n -= 8;
+    }
+    while (n-- > 0) c = _mm_crc32_u8(static_cast<uint32_t>(c), *p++);
+    return static_cast<uint32_t>(c);
+#else
     struct Table {
         uint32_t cell[256];
         constexpr Table() : cell{} {
@@ -91,6 +109,7 @@ inline uint32_t wal_crc_update(uint32_t crc, const void* src, std::size_t n) noe
     const auto* p = static_cast<const uint8_t*>(src);
     for (std::size_t i = 0; i < n; ++i) crc = kTable.cell[(crc ^ p[i]) & 0xFFu] ^ (crc >> 8);
     return crc;
+#endif
 }
 
 // CRC32C over the record fields, not over the struct padding.
@@ -187,6 +206,9 @@ PITLANE_HOT inline bool wal_append(WalView& view, WalKind kind, const void* data
     rec.crc = wal_crc_record(rec);
     std::atomic_thread_fence(std::memory_order_release);
     view.head->tail.store(tail + 1u, std::memory_order_release);
+#if defined(__GNUC__)
+    if (tail + 1u < view.cap) __builtin_prefetch(&view.rec[tail + 1u], 1, 3);
+#endif
     if (seq_out) *seq_out = tail + 1u;
     return true;
 }

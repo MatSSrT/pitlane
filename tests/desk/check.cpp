@@ -2084,6 +2084,51 @@ static void check_router() {
     expect(full_book.put(extra) && full_book.count() == pitlane::RequestBook::kRows, "request full replace");
 }
 
+static void check_fastpaths() {
+    expect(pitlane::wal_crc_update(0, "123456789", 9) == 0x58e3fa20u, "wal crc32c vector");
+    const char* part = "1234";
+    const char* rest = "56789";
+    const uint32_t mid = pitlane::wal_crc_update(0, part, 4);
+    expect(pitlane::wal_crc_update(mid, rest, 5) == 0x58e3fa20u, "wal crc32c split update");
+
+    pitlane::SigNote src{};
+    src.name = 5;
+    src.seq = 9;
+    src.stamp_us = 100;
+    src.computed_us = 90;
+    src.produced_us = 95;
+    src.last = 1;
+    pitlane::sig_copy(src.freq, static_cast<int>(sizeof src.freq), "1m");
+    pitlane::sig_copy(src.topic, static_cast<int>(sizeof src.topic), "ret");
+    expect(pitlane::sig_add_reading(src, "ret", 11, 1000000, 0, 2000000), "sparse src r0");
+    expect(pitlane::sig_add_reading(src, "ofi", -4, 1000000, 1, 2000000), "sparse src r1");
+    pitlane::SigNote dst{};
+    pitlane::sig_store_sparse(dst, src);
+    expect(dst.name == 5 && dst.seq == 9 && dst.stamp_us == 100 && dst.computed_us == 90 &&
+               dst.produced_us == 95 && dst.last == 1 && dst.filled == 0 && dst.n_read == 2 &&
+               std::strcmp(dst.freq, "1m") == 0 && std::strcmp(dst.topic, "ret") == 0 &&
+               std::strcmp(dst.read[0].label, "ret") == 0 && dst.read[0].value == 11 &&
+               std::strcmp(dst.read[1].label, "ofi") == 0 && dst.read[1].value == -4,
+           "sparse signal store full");
+    pitlane::SigNote small{};
+    small.name = 5;
+    small.seq = 10;
+    small.stamp_us = 200;
+    small.computed_us = 190;
+    small.produced_us = 195;
+    small.value = 12;
+    pitlane::sig_copy(small.freq, static_cast<int>(sizeof small.freq), "1m");
+    pitlane::sig_copy(small.topic, static_cast<int>(sizeof small.topic), "ret");
+    expect(pitlane::sig_add_reading(small, "ret", 12, 1000000, 0, 2000000), "sparse small r0");
+    pitlane::sig_store_sparse(dst, small);
+    expect(dst.n_read == 1 && dst.seq == 10 && dst.stamp_us == 200 && dst.value == 12 &&
+               std::strcmp(dst.read[0].label, "ret") == 0 && dst.read[0].value == 12,
+           "sparse signal store shrink");
+    expect(dst.read[1].value == 0 && dst.read[1].label[0] == 0 && dst.read[1].scale_ppm == 0 &&
+               dst.read[1].corp_ppm == 0 && dst.read[1].filled == 0,
+           "sparse signal clears removed reading");
+}
+
 int main() {
     isolate_cwd();
     expect(pitlane::kVersionMajor == 1 && pitlane::kVersionMinor == 0 && pitlane::kVersionPatch == 0, "release");
@@ -2118,6 +2163,7 @@ int main() {
     check_router();
     check_replay();
     check_tape_rec();
+    check_fastpaths();
     if (g_fails) {
         std::fprintf(stderr, "%d desk check(s) failed\n", g_fails);
         return 1;

@@ -128,6 +128,11 @@ struct SignalShelf {
     // Files one published bar into the factor series and the open-bar series.
     void file(const SigNote& note) noexcept {
         if (note.name == 0 || note.name >= slot_cap_ || note.name >= kSignalSlots) return;
+        Slot& slot = slot_[note.name];
+        if (!slot.used) {
+            slot.used = 1;
+            slot.name = note.name;
+        }
         HistCell cell{};
         cell.stamp_us = note.stamp_us;
         const int n = note.n_read < kSigReadings ? note.n_read : kSigReadings;
@@ -137,7 +142,7 @@ struct SignalShelf {
             cell.value = r.value;
             cell.scale_ppm = r.scale_ppm;
             cell.filled = r.filled;
-            (void)push_factor(note.name, r.label, cell);
+            (void)shelf_push(slot.factor, r.label, cell, factor_n_);
         }
         if (!note.topic[0] && !note.freq[0]) return;
         OpenBar bar{};
@@ -150,7 +155,7 @@ struct SignalShelf {
         bar.scale_ppm = note.scale_ppm;
         bar.filled = note.filled;
         const char* key = note.topic[0] ? note.topic : note.freq;
-        (void)push_open(note.name, key, bar);
+        (void)shelf_push(slot.open_bar, key, bar, open_n_);
     }
 
     bool set_corp(uint32_t name, int32_t corp_ppm) noexcept {
