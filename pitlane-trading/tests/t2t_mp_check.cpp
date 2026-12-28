@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <sched.h>
 #include <string>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -44,6 +45,59 @@ uint64_t percentile(const std::vector<uint64_t>& v, double q) {
     double pos = q * static_cast<double>(v.size() - 1);
     const size_t idx = static_cast<size_t>(pos + 0.5);
     return v[std::min(idx, v.size() - 1)];
+}
+
+int read_cpu_int(const char* pattern, int cpu) {
+    char path[160];
+    std::snprintf(path, sizeof path, pattern, cpu);
+    std::FILE* f = std::fopen(path, "r");
+    if (!f)
+        return -1;
+    int v = -1;
+    if (std::fscanf(f, "%d", &v) != 1)
+        v = -1;
+    std::fclose(f);
+    return v;
+}
+
+// Keep the supervisor and all role processes on one physical package so the
+// shared rings and probe stay on a single NUMA node. One thread per core.
+void pin_to_one_package() {
+    const long ncpu = ::sysconf(_SC_NPROCESSORS_ONLN);
+    if (ncpu < 3)
+        return;
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    int cores[64];
+    int ncores = 0;
+    int added = 0;
+    for (int cpu = 0; cpu < ncpu && cpu < 256 && added < 16; ++cpu) {
+        const int pkg = read_cpu_int("/sys/devices/system/cpu/cpu%d/topology/physical_package_id", cpu);
+        const int core = read_cpu_int("/sys/devices/system/cpu/cpu%d/topology/core_id", cpu);
+        if (pkg != 0 || core < 0)
+            continue;
+        bool seen = false;
+        for (int i = 0; i < ncores; ++i) {
+            if (cores[i] == core) {
+                seen = true;
+                break;
+            }
+        }
+        if (seen)
+            continue;
+        if (ncores < 64)
+            cores[ncores++] = core;
+        CPU_SET(static_cast<size_t>(cpu), &set);
+        ++added;
+    }
+    if (added < 3) {
+        CPU_ZERO(&set);
+        const int limit = ncpu < 4 ? static_cast<int>(ncpu) : 4;
+        for (int cpu = 0; cpu < limit; ++cpu) CPU_SET(static_cast<size_t>(cpu), &set);
+        added = limit;
+    }
+    if (added >= 3)
+        (void)::sched_setaffinity(0, sizeof set, &set);
 }
 
 std::string tail_file(const std::string& path, size_t max_bytes) {
@@ -130,6 +184,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    pin_to_one_package();
     const pid_t child = ::fork();
     if (child < 0) {
         std::fprintf(stderr, "fork failed: %s\n", std::strerror(errno));
@@ -158,13 +213,14 @@ int main(int argc, char** argv) {
     (void)::setpgid(child, child);
 
     constexpr uint32_t kTarget = 900;
+    constexpr uint32_t kWarmup = 400;
     bool reached = false;
     bool child_exited = false;
     int status = 0;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
     while (std::chrono::steady_clock::now() < deadline) {
         const uint32_t n = probe->sample_count.load(std::memory_order_acquire);
-        if (n >= kTarget) {
+        if (n >= kTarget + kWarmup) {
             reached = true;
             break;
         }
@@ -195,7 +251,8 @@ int main(int argc, char** argv) {
     }
 
     const uint32_t raw_count = probe->sample_count.load(std::memory_order_acquire);
-    const uint32_t count = std::min(raw_count, trading_t2t::kProbeSamples);
+    const uint32_t stored = std::min(raw_count, trading_t2t::kProbeSamples);
+    const uint32_t first = stored > kWarmup ? kWarmup : stored;
     const uint32_t sends = probe->send_count.load(std::memory_order_acquire);
     const uint32_t fails = probe->fail_count.load(std::memory_order_acquire);
     const uint32_t quotes = probe->quote_count.load(std::memory_order_acquire);
@@ -203,8 +260,8 @@ int main(int argc, char** argv) {
     pitlane::CycleScale scale{};
     (void)pitlane::cycle_warm(scale, 50);
     std::vector<uint64_t> samples;
-    samples.reserve(count);
-    for (uint32_t i = 0; i < count; ++i) {
+    samples.reserve(stored - first);
+    for (uint32_t i = first; i < stored; ++i) {
         const uint64_t cyc = probe->samples[i].load(std::memory_order_relaxed);
         uint64_t ns = 0;
         if (pitlane::scale_ns(scale, cyc, ns) && ns > 0)
@@ -235,15 +292,16 @@ int main(int argc, char** argv) {
     const uint64_t p999 = percentile(body, 0.999);
 
     std::printf(
-        "t2t_mp_ns samples=%zu quotes=%u sends=%u fails=%u p50=%llu p99=%llu p999=%llu raw_p999=%llu stalls=%llu\n",
-        body.size(), quotes, sends, fails, static_cast<unsigned long long>(p50), static_cast<unsigned long long>(p99),
-        static_cast<unsigned long long>(p999), static_cast<unsigned long long>(raw_p999),
-        static_cast<unsigned long long>(stalls));
+        "t2t_mp_ns samples=%zu warmup=%u quotes=%u sends=%u fails=%u p50=%llu p99=%llu p999=%llu raw_p999=%llu "
+        "stalls=%llu\n",
+        body.size(), kWarmup, quotes, sends, fails, static_cast<unsigned long long>(p50),
+        static_cast<unsigned long long>(p99), static_cast<unsigned long long>(p999),
+        static_cast<unsigned long long>(raw_p999), static_cast<unsigned long long>(stalls));
     std::fflush(stdout);
 
     bool ok = true;
     if (!reached) {
-        std::fprintf(stderr, "fail: probe did not reach %u samples\n", kTarget);
+        std::fprintf(stderr, "fail: probe did not reach %u samples\n", kTarget + kWarmup);
         ok = false;
     }
     if (body.size() * 100 < samples.size() * 75) {

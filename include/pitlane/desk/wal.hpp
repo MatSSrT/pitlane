@@ -76,14 +76,20 @@ inline std::size_t wal_bytes(uint32_t cap) noexcept {
 }
 
 inline uint32_t wal_crc_update(uint32_t crc, const void* src, std::size_t n) noexcept {
-    const auto* p = static_cast<const uint8_t*>(src);
-    for (std::size_t i = 0; i < n; ++i) {
-        crc ^= p[i];
-        for (int bit = 0; bit < 8; ++bit) {
-            const uint32_t mask = 0u - (crc & 1u);
-            crc = (crc >> 1) ^ (0x82F63B78u & mask);
+    struct Table {
+        uint32_t cell[256];
+        constexpr Table() : cell{} {
+            for (uint32_t i = 0; i < 256; ++i) {
+                uint32_t c = i;
+                for (int bit = 0; bit < 8; ++bit)
+                    c = (c & 1u) ? (0x82F63B78u ^ (c >> 1)) : (c >> 1);
+                cell[i] = c;
+            }
         }
-    }
+    };
+    static constexpr Table kTable{};
+    const auto* p = static_cast<const uint8_t*>(src);
+    for (std::size_t i = 0; i < n; ++i) crc = kTable.cell[(crc ^ p[i]) & 0xFFu] ^ (crc >> 8);
     return crc;
 }
 

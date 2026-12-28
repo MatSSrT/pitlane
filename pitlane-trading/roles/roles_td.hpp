@@ -315,8 +315,7 @@ inline int run_td_role(const pitlane::Account& acct, const char* adapter, const 
     } else {
         const uint64_t tail = desk->orders.tail();
         if (tail > 0) {
-            (void)desk->orders.release_backlog(pitlane::kGateReader);
-            cur = desk->orders.tail();
+            cur = desk->orders.release_backlog(pitlane::kGateReader);
             share->cur_td_order.store(cur, std::memory_order_release);
             log.log(1, pitlane::lit("[mp] td skipped order backlog at "), cur);
         }
@@ -801,10 +800,9 @@ inline int run_td_multi_role(const pitlane::Account& acct, const pitlane::tradin
         cur_store(cur);
     }
     if (shard) {
-        // Start at the current tail of this gateway's lane. Only after the
-        // cursor reset do we expose the gateway as running/active to the engine.
-        (void)shard->orders.release_backlog(0);
-        cur = desk_tail;
+        // Start at the released tail snapshot of this gateway's lane. Only after
+        // the cursor reset do we expose the gateway as running/active to the engine.
+        cur = shard->orders.release_backlog(0);
         cur_store(cur);
         bool any_on = false;
         for (int i = 0; i < n; ++i) {
@@ -834,11 +832,9 @@ inline int run_td_multi_role(const pitlane::Account& acct, const pitlane::tradin
     // trading process never replays a stale request from a replaced engine.
     uint64_t exec_cur = 0;
     if (shard) {
-        (void)shard->execs.release_backlog(0);
-        exec_cur = shard->execs.tail();
+        exec_cur = shard->execs.release_backlog(0);
     } else {
-        (void)desk->execs.release_backlog(pitlane::kGateReader);
-        exec_cur = desk->execs.tail();
+        exec_cur = desk->execs.release_backlog(pitlane::kGateReader);
     }
     int64_t last_state = 0;
     int64_t last_beat = 0;
@@ -846,6 +842,7 @@ inline int run_td_multi_role(const pitlane::Account& acct, const pitlane::tradin
     bool restart_now = false;
     const bool supervised = role_supervised();
     pitlane::SpinWait pace;
+    pitlane::Report paper_buf[32]{};
     while (!stop->load(std::memory_order_acquire)) {
         const int64_t now = now_us();
         const bool global_on = shard ? true : (share->td_run_req.load(std::memory_order_acquire) != 0);
@@ -867,8 +864,7 @@ inline int run_td_multi_role(const pitlane::Account& acct, const pitlane::tradin
                 if (shard) {
                     // Drain any slot a concurrent send placed before the stop was
                     // seen, then publish the lane to the engine.
-                    (void)shard->orders.release_backlog(0);
-                    cur = shard->orders.tail();
+                    cur = shard->orders.release_backlog(0);
                     cur_store(cur);
                     shard->active.store(started ? 1 : 0, std::memory_order_release);
                 }
@@ -924,9 +920,8 @@ inline int run_td_multi_role(const pitlane::Account& acct, const pitlane::tradin
                 worked = true;
                 for (int i = 0; i < n; ++i) {
                     if (!legs[i].venue || !legs[i].on) continue;
-                    pitlane::Report buf[32]{};
-                    const int rn = legs[i].venue->on_tape(pr.name, pr.px, pr.qty, pr.aggressor, now, buf, 32);
-                    for (int k = 0; k < rn; ++k) emit_report(buf[k]);
+                    const int rn = legs[i].venue->on_tape(pr.name, pr.px, pr.qty, pr.aggressor, now, paper_buf, 32);
+                    for (int k = 0; k < rn; ++k) emit_report(paper_buf[k]);
                 }
                 desk->prints.ack(print_cur, pitlane::kLoopReader);
                 ++print_cur;
@@ -989,9 +984,8 @@ inline int run_td_multi_role(const pitlane::Account& acct, const pitlane::tradin
             }
 #endif
             if (l.venue) {
-                pitlane::Report buf[32]{};
-                const pitlane::VenueOut out = l.venue->admit(in, now, buf, 32);
-                for (int k = 0; k < out.reports; ++k) emit_report(buf[k]);
+                const pitlane::VenueOut out = l.venue->admit(in, now, paper_buf, 32);
+                for (int k = 0; k < out.reports; ++k) emit_report(paper_buf[k]);
                 if (out.why != pitlane::Why::None && out.reports == 0 &&
                     static_cast<pitlane::Act>(in.act) == pitlane::Act::Enter) {
                     pitlane::Report r{};
@@ -1132,10 +1126,9 @@ inline int run_td_multi_role(const pitlane::Account& acct, const pitlane::tradin
             TdLeg& l = legs[i];
             if (l.venue) {
                 if (l.on) {
-                    pitlane::Report buf[32]{};
-                    const int rn = l.venue->on_clock(now, buf, 32);
+                    const int rn = l.venue->on_clock(now, paper_buf, 32);
                     if (rn > 0) worked = true;
-                    for (int k = 0; k < rn; ++k) emit_report(buf[k]);
+                    for (int k = 0; k < rn; ++k) emit_report(paper_buf[k]);
                     // A paper venue has no counter ledger. Publish a synthetic
                     // account snapshot so the engine's live console can finish
                     // book sync and release its pre-trade book guard.

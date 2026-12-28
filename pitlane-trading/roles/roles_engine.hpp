@@ -250,16 +250,12 @@ inline int run_engine_role(const pitlane::Account& acct, const pitlane::StratCfg
         flow.set_ops_gap_us(1000);
     }
 
-    // A restarted engine owns no previous order state, so it starts at the tail
-    // and releases whatever the dead reader left unacked.
-    desk->quotes.release_backlog(pitlane::kStratReader);
-    desk->reports.release_backlog(pitlane::kStratReader);
-    desk->ledger_assets.release_backlog(pitlane::kStratReader);
-    desk->ledger_positions.release_backlog(pitlane::kStratReader);
-    uint64_t qcur = desk->quotes.tail();
-    uint64_t rcur = desk->reports.tail();
-    uint64_t lacur = desk->ledger_assets.tail();
-    uint64_t lpcur = desk->ledger_positions.tail();
+    // A restarted engine owns no previous order state, so it starts at the
+    // released tail snapshot and releases whatever the dead reader left unacked.
+    uint64_t qcur = desk->quotes.release_backlog(pitlane::kStratReader);
+    uint64_t rcur = desk->reports.release_backlog(pitlane::kStratReader);
+    uint64_t lacur = desk->ledger_assets.release_backlog(pitlane::kStratReader);
+    uint64_t lpcur = desk->ledger_positions.release_backlog(pitlane::kStratReader);
     // A strategy process may attach later. Old intents belong to a replaced
     // process and must never be executed after a restart. Each configured seat
     // has its own intent lane, so the engine drains one cursor per seat.
@@ -278,8 +274,7 @@ inline int run_engine_role(const pitlane::Account& acct, const pitlane::StratCfg
     uint64_t seat_cur[pitlane::kMaxStrategySeats] = {};
     if (read_intents) {
         for (int s = 0; s < n_seats; ++s) {
-            desk->seat_intents[s].release_backlog(pitlane::kSeatIntentReader);
-            seat_cur[s] = desk->seat_intents[s].tail();
+            seat_cur[s] = desk->seat_intents[s].release_backlog(pitlane::kSeatIntentReader);
         }
     }
 
@@ -293,17 +288,13 @@ inline int run_engine_role(const pitlane::Account& acct, const pitlane::StratCfg
         for (int i = 0; i < gw_count && i < kLocalGwCap; ++i) {
             if (gw_is_md[i]) {
                 MdShard& m = share->md_slots[i];
-                (void)m.quotes.release_backlog(0);
-                md_qcur[i] = m.quotes.tail();
+                md_qcur[i] = m.quotes.release_backlog(0);
             }
             if (gw_is_td[i]) {
                 TdShard& t = share->td_slots[i];
-                (void)t.reports.release_backlog(0);
-                (void)t.assets.release_backlog(0);
-                (void)t.positions.release_backlog(0);
-                td_rep_cur[i] = t.reports.tail();
-                td_asset_cur[i] = t.assets.tail();
-                td_pos_cur[i] = t.positions.tail();
+                td_rep_cur[i] = t.reports.release_backlog(0);
+                td_asset_cur[i] = t.assets.release_backlog(0);
+                td_pos_cur[i] = t.positions.release_backlog(0);
             }
         }
     }
@@ -346,8 +337,9 @@ inline int run_engine_role(const pitlane::Account& acct, const pitlane::StratCfg
         // own mark/signal updates.
         flow.on_tick(q.name, q, 0, 0);
 #ifdef PITLANE_LATENCY_PROBES
-        if (t2t_auto && (paper_book || adopted) && q.name != 0 && q.bid_px > 0 &&
-            q.ask_px >= q.bid_px && q.ask_px > 0) {
+        const uint32_t probe_acct = td_acct ? td_acct : 1;
+        if (t2t_auto && (paper_book || adopted) && direct_acct_gate(&ctx, probe_acct) && q.name != 0 &&
+            q.bid_px > 0 && q.ask_px >= q.bid_px && q.ask_px > 0) {
             const uint64_t t0 = probe_last_quote[q.name & (trading_t2t::kProbeNames - 1u)];
             if (t0 != 0) {
                 const int64_t sec = now / 1000000;
@@ -357,7 +349,7 @@ inline int run_engine_role(const pitlane::Account& acct, const pitlane::StratCfg
                     pitlane::Intent in{};
                     in.tag = tag;
                     in.name = q.name;
-                    in.acct = td_acct ? td_acct : 1;
+                    in.acct = probe_acct;
                     in.px = q.ask_px;
                     in.qty = strat.order_qty > 0
                                  ? strat.order_qty
@@ -539,16 +531,12 @@ inline int run_engine_role(const pitlane::Account& acct, const pitlane::StratCfg
                 const pitlane::GwSpec& spec = gw_reg.spec(i);
                 if (spec.kind == pitlane::kGwMd) {
                     MdShard& m = share->md_slots[i];
-                    (void)m.quotes.release_backlog(0);
-                    md_qcur[i] = m.quotes.tail();
+                    md_qcur[i] = m.quotes.release_backlog(0);
                 } else if (spec.kind == pitlane::kGwTd) {
                     TdShard& t = share->td_slots[i];
-                    (void)t.reports.release_backlog(0);
-                    (void)t.assets.release_backlog(0);
-                    (void)t.positions.release_backlog(0);
-                    td_rep_cur[i] = t.reports.tail();
-                    td_asset_cur[i] = t.assets.tail();
-                    td_pos_cur[i] = t.positions.tail();
+                    td_rep_cur[i] = t.reports.release_backlog(0);
+                    td_asset_cur[i] = t.assets.release_backlog(0);
+                    td_pos_cur[i] = t.positions.release_backlog(0);
                 }
             }
         }

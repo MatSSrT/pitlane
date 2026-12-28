@@ -117,22 +117,16 @@ public:
         // A daemon restart starts each bridged edge at the ring tail; the old
         // reader never acked the slots it was holding.
         if (cfg_.order_in) {
-            desk_->orders.release_backlog(kRelayReader);
-            intent_cur_ = desk_->orders.tail();
-            desk_->execs.release_backlog(kRelayReader);
-            exec_cur_ = desk_->execs.tail();
+            intent_cur_ = desk_->orders.release_backlog(kRelayReader);
+            exec_cur_ = desk_->execs.release_backlog(kRelayReader);
         }
         if (cfg_.report_in) {
-            desk_->reports.release_backlog(kRelayReader);
-            report_cur_ = desk_->reports.tail();
-            desk_->ledger_assets.release_backlog(kRelayReader);
-            desk_->ledger_positions.release_backlog(kRelayReader);
-            la_cur_ = desk_->ledger_assets.tail();
-            lp_cur_ = desk_->ledger_positions.tail();
+            report_cur_ = desk_->reports.release_backlog(kRelayReader);
+            la_cur_ = desk_->ledger_assets.release_backlog(kRelayReader);
+            lp_cur_ = desk_->ledger_positions.release_backlog(kRelayReader);
         }
         if (cfg_.quote_out) {
-            desk_->quotes.release_backlog(kRelayReader);
-            quote_cur_ = desk_->quotes.tail();
+            quote_cur_ = desk_->quotes.release_backlog(kRelayReader);
         }
         // The host role supervisor owns the processes declared in this node's
         // cluster_roles.conf. A host with no manifest spawns nothing.

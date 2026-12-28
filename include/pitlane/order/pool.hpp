@@ -124,27 +124,27 @@ private:
 
     void erase_key(uint32_t i) noexcept {
         const uint32_t mask = kIndex - 1;
-        for (;;) {
-            const uint32_t j = (i + 1u) & mask;
-            if (sig_[j] == 0) {
-                key_[i] = 0;
-                sig_[i] = 0;
-                at_[i] = -1;
-                return;
-            }
+        uint32_t hole = i;
+        uint32_t j = (hole + 1u) & mask;
+        while (sig_[j] != 0) {
             const uint32_t home = static_cast<uint32_t>(mix(key_[j]) & mask);
-            const bool shift = (j > i) ? (home <= i || home > j) : (home <= i && home > j);
-            if (!shift) {
-                key_[i] = 0;
-                sig_[i] = 0;
-                at_[i] = -1;
-                return;
+            const uint32_t dh = (hole - home) & mask;
+            const uint32_t dj = (j - home) & mask;
+            // The entry at j can fill the hole only when the hole lies on its
+            // probe path from home to j. Entries that cannot move stay put;
+            // keep scanning the rest of the cluster because a later entry can
+            // still have a shorter path back to the hole.
+            if (dh < dj) {
+                key_[hole] = key_[j];
+                sig_[hole] = sig_[j];
+                at_[hole] = at_[j];
+                hole = j;
             }
-            key_[i] = key_[j];
-            sig_[i] = sig_[j];
-            at_[i] = at_[j];
-            i = j;
+            j = (j + 1u) & mask;
         }
+        key_[hole] = 0;
+        sig_[hole] = 0;
+        at_[hole] = -1;
     }
 
     Slot slot_[Cap]{};

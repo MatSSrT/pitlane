@@ -39,12 +39,40 @@ PITLANE_HOT inline int64_t span_ratio(int64_t num, int64_t den) noexcept {
     if (num == INT64_MIN) return 0;
     const bool neg = num < 0;
     const uint64_t mag = static_cast<uint64_t>(neg ? -num : num);
+    // Quote-sized numerators stay inside 64-bit arithmetic; avoid a wide
+    // division on the per-tick span path.
+    if (mag <= static_cast<uint64_t>(INT64_MAX) / 1000000ull) {
+        const int64_t q = static_cast<int64_t>((mag * 1000000ull) / static_cast<uint64_t>(den));
+        return neg ? -q : q;
+    }
     const Wide prod = mul_wide(mag, 1000000ull);
     uint64_t q = 0;
     if (!div_wide(prod, static_cast<uint64_t>(den), q)) return 0;
     if (q > static_cast<uint64_t>(INT64_MAX)) return 0;
     const int64_t out = static_cast<int64_t>(q);
     return neg ? -out : out;
+}
+
+// Compile-time horizon lets the compiler replace the division with a
+// multiply/shift; the integer result is identical to span_step.
+template <int64_t Horizon>
+PITLANE_HOT inline int64_t span_step_fixed(int64_t slot, int64_t sample, int64_t dt) noexcept {
+    if (dt <= 0) return slot;
+    if (dt >= Horizon) return sample;
+    const int64_t diff = sample - slot;
+    if (diff == 0 || diff == INT64_MIN) return slot;
+    const bool neg = diff < 0;
+    const uint64_t mag = static_cast<uint64_t>(neg ? -diff : diff);
+    if (mag <= static_cast<uint64_t>(INT64_MAX) / static_cast<uint64_t>(dt)) {
+        const int64_t q = static_cast<int64_t>((mag * static_cast<uint64_t>(dt)) / static_cast<uint64_t>(Horizon));
+        return slot + (neg ? -q : q);
+    }
+    const Wide prod = mul_wide(mag, static_cast<uint64_t>(dt));
+    uint64_t q = 0;
+    if (!div_wide(prod, static_cast<uint64_t>(Horizon), q)) return sample;
+    if (q > static_cast<uint64_t>(INT64_MAX)) return sample;
+    const int64_t step = static_cast<int64_t>(q);
+    return slot + (neg ? -step : step);
 }
 
 PITLANE_HOT inline int64_t span_step(int64_t slot, int64_t sample, int64_t dt, int64_t horizon) noexcept {
@@ -55,6 +83,10 @@ PITLANE_HOT inline int64_t span_step(int64_t slot, int64_t sample, int64_t dt, i
     if (diff == 0 || diff == INT64_MIN) return slot;
     const bool neg = diff < 0;
     const uint64_t mag = static_cast<uint64_t>(neg ? -diff : diff);
+    if (dt > 0 && mag <= static_cast<uint64_t>(INT64_MAX) / static_cast<uint64_t>(dt)) {
+        const int64_t q = static_cast<int64_t>((mag * static_cast<uint64_t>(dt)) / static_cast<uint64_t>(horizon));
+        return slot + (neg ? -q : q);
+    }
     const Wide prod = mul_wide(mag, static_cast<uint64_t>(dt));
     uint64_t q = 0;
     if (!div_wide(prod, static_cast<uint64_t>(horizon), q)) return sample;
@@ -88,9 +120,16 @@ PITLANE_HOT inline bool span_poke(SpanKeep& k, int64_t bid, int64_t ask, int64_t
     const int64_t blend = ret / 2 + imb / 2;
     const bool have_last = last > 0;
     const int64_t gap = have_last ? span_ratio(last - mid, mid) : 0;
-    for (int i = 0; i < kSpanN; ++i) {
-        k.blend[i] = span_step(k.blend[i], blend, dt, kSpanUs[i]);
-        if (have_last) k.gap[i] = span_step(k.gap[i], gap, dt, kSpanUs[i]);
+    static_assert(kSpanN == 4, "span_poke unrolls the four fixed windows");
+    k.blend[0] = span_step_fixed<kSpanUs[0]>(k.blend[0], blend, dt);
+    k.blend[1] = span_step_fixed<kSpanUs[1]>(k.blend[1], blend, dt);
+    k.blend[2] = span_step_fixed<kSpanUs[2]>(k.blend[2], blend, dt);
+    k.blend[3] = span_step_fixed<kSpanUs[3]>(k.blend[3], blend, dt);
+    if (have_last) {
+        k.gap[0] = span_step_fixed<kSpanUs[0]>(k.gap[0], gap, dt);
+        k.gap[1] = span_step_fixed<kSpanUs[1]>(k.gap[1], gap, dt);
+        k.gap[2] = span_step_fixed<kSpanUs[2]>(k.gap[2], gap, dt);
+        k.gap[3] = span_step_fixed<kSpanUs[3]>(k.gap[3], gap, dt);
     }
     k.last_us = now_us;
     k.last_mid = mid;

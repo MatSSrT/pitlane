@@ -220,18 +220,19 @@ public:
     }
 
     // Releases the newest capacity() published slots for this reader. A restarted
-    // consumer starts at the tail instead of replaying history; without this the
-    // producer would stay blocked on slots the dead reader never acked. Bodies
-    // are not read, so this only drops backlog.
-    PITLANE_COLD int release_backlog(unsigned reader) noexcept {
+    // consumer starts at the returned tail snapshot instead of replaying history;
+    // without this the producer would stay blocked on slots the dead reader never
+    // acked. Bodies are not read, so this only drops backlog. Callers must use
+    // the returned position as their cursor: re-reading tail() would let a
+    // concurrent publish land between the release and the read, skipping one
+    // unacked slot and eventually blocking the producer forever when that slot
+    // is recycled.
+    PITLANE_COLD uint64_t release_backlog(unsigned reader) noexcept {
         if (reader >= 64u) return 0;
         const uint64_t end = tail_.load(std::memory_order_acquire);
         const uint64_t n = end < cap_ ? end : cap_;
-        int done = 0;
-        for (uint64_t i = 0; i < n; ++i) {
-            if (ack(end - 1u - i, reader)) ++done;
-        }
-        return done;
+        for (uint64_t i = 0; i < n; ++i) (void)ack(end - 1u - i, reader);
+        return end;
     }
 
     // Acks n positions from pos upward. Stops at the first position this reader cannot ack.

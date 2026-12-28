@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <type_traits>
 
@@ -68,6 +69,17 @@ public:
         fill(s.body);
         s.seq.store(idx * 2u, std::memory_order_release);
         write_.store(idx, std::memory_order_relaxed);
+    }
+
+    // Warms the next slot's cache lines for a large body, so the next publish
+    // does not stall on cold-line write allocation.
+    void prefetch_next_write() const noexcept {
+#if defined(__GNUC__)
+        const uint64_t idx = write_.load(std::memory_order_relaxed) + 1u;
+        const char* p = reinterpret_cast<const char*>(&slots_[idx & mask_]);
+        for (std::size_t off = 0; off < sizeof(Slot); off += 64)
+            __builtin_prefetch(p + off, 1, 3);
+#endif
     }
 
     // Copies the next message. Returns false when idle or when the writer

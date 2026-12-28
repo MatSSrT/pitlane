@@ -146,6 +146,14 @@ void check_batch() {
     const pitlane::Intent* seen = inplace.view(0, 0, &seen_fresh);
     expect(seen && seen->tag == 42 && seen_fresh, "view");
     expect(inplace.ack(0, 0), "view ack");
+
+    pitlane::FanRing<int, 4> backlog;
+    expect(backlog.publish(1, 0) && backlog.publish(2, 0) && backlog.publish(3, 0), "backlog publish");
+    const uint64_t cursor = backlog.release_backlog(0);
+    expect(cursor == 3, "backlog returns tail snapshot");
+    expect(backlog.publish(7, 0), "backlog post publish");
+    int item = 0;
+    expect(backlog.poll(cursor, 0, item, false) == 1 && item == 7, "backlog cursor keeps concurrent publish");
 }
 
 static void check_ids() {

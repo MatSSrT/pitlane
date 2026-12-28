@@ -76,6 +76,7 @@ public:
         for (int i = 0; i < 8; ++i) order.seen[i] = 0;
         if (unlikely(!pool_.take(order.local, order))) return false;
         ids_[n_++] = order.local;
+        ++active_;
         return true;
     }
 
@@ -141,6 +142,7 @@ public:
         ++o->version;
         if (o->leaves == 0) {
             o->phase = static_cast<uint8_t>(Phase::Filled);
+            if (!closed && active_ > 0) --active_;
         } else if (closed) {
             o->phase = phase;
         } else if (phase == pull) {
@@ -178,6 +180,7 @@ public:
         o->phase = static_cast<uint8_t>(Phase::Cancelled);
         o->updated_us = now_us;
         ++o->version;
+        if (active_ > 0) --active_;
         return true;
     }
 
@@ -188,6 +191,7 @@ public:
         o->phase = static_cast<uint8_t>(Phase::Cancelled);
         o->updated_us = now_us;
         ++o->version;
+        if (active_ > 0) --active_;
         return true;
     }
 
@@ -201,6 +205,7 @@ public:
         o->phase = static_cast<uint8_t>(Phase::Expired);
         o->updated_us = now_us;
         ++o->version;
+        if (active_ > 0) --active_;
         return true;
     }
 
@@ -211,6 +216,7 @@ public:
         o->phase = static_cast<uint8_t>(Phase::Denied);
         o->updated_us = now_us;
         ++o->version;
+        if (active_ > 0) --active_;
         return true;
     }
 
@@ -230,6 +236,25 @@ public:
         o->phase = o->filled == 0 ? static_cast<uint8_t>(Phase::Working) : static_cast<uint8_t>(Phase::Partial);
         ++o->version;
         return true;
+    }
+
+    // Removes one terminal order from the pool and the id list. Live orders are
+    // rejected; callers retain terminal history only as long as they need it.
+    PITLANE_HOT bool drop(uint64_t local) noexcept {
+        const OmsOrder* o = pool_.find(local);
+        if (unlikely(!o || live_phase(o->phase))) return false;
+        int at = -1;
+        for (int i = 0; i < n_; ++i) {
+            if (ids_[i] == local) {
+                at = i;
+                break;
+            }
+        }
+        if (unlikely(at < 0)) return false;
+        ids_[at] = ids_[n_ - 1];
+        ids_[n_ - 1] = 0;
+        --n_;
+        return pool_.drop(local);
     }
 
     PITLANE_HOT OmsOrder* find_local(uint64_t local) noexcept { return pool_.find(local); }
@@ -267,14 +292,7 @@ public:
         return children > 0;
     }
 
-    int active() const noexcept {
-        int n = 0;
-        for (int i = 0; i < n_; ++i) {
-            const OmsOrder* o = pool_.find(ids_[i]);
-            if (o && live_phase(o->phase)) ++n;
-        }
-        return n;
-    }
+    int active() const noexcept { return active_; }
 
     int size() const noexcept { return pool_.size(); }
 
@@ -300,6 +318,7 @@ private:
     SlotPool<OmsOrder, Cap> pool_{};
     uint64_t ids_[Cap]{};
     int n_{0};
+    int active_{0};
 };
 
 }  // namespace pitlane

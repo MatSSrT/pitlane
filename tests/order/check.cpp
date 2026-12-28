@@ -523,6 +523,13 @@ void check_pool() {
     for (uint64_t id = 10; id < 16; ++id) expect(pool.take(id, static_cast<int>(id)), "fill");
     expect(!pool.take(20, 1) && pool.size() == 8, "full");
     expect(!pool.take(0, 1), "zero id");
+
+    // Removing a slot whose successor belongs at its own home must keep
+    // scanning the cluster: 92 (home 6) wraps past 91 (home 7) into slot 0 and
+    // becomes unreachable if the hole at slot 6 is left empty.
+    pitlane::SlotPool<int, 4> wrapped;
+    expect(wrapped.take(90, 1) && wrapped.take(91, 2) && wrapped.take(92, 3), "wrapped cluster take");
+    expect(wrapped.drop(90) && wrapped.find(91) && wrapped.find(92), "wrapped cluster drop");
 }
 
 static void check_line() {

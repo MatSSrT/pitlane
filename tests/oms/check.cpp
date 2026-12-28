@@ -29,6 +29,7 @@ static void check_oms() {
     d.created_us = 5;
     d.updated_us = 5;
     expect(oms.submit(d), "oms submit");
+    expect(oms.active() == 1, "oms active after submit");
     const pitlane::OmsOrder* o = oms.find_local(1);
     expect(o && o->phase == static_cast<uint8_t>(pitlane::Phase::Staged) && o->leaves == 100 && o->version == 1 &&
                o->filled == 0 && o->avg_px == 0,
@@ -50,6 +51,7 @@ static void check_oms() {
                f.phase == static_cast<uint8_t>(pitlane::Phase::Filled),
            "oms filled");
     expect(oms.find_local(1)->filled == 100 && oms.find_local(1)->leaves == 0, "oms filled state");
+    expect(oms.active() == 0, "oms active after fill");
 
     pitlane::OmsOrder d2{};
     d2.local = 2;
@@ -57,6 +59,7 @@ static void check_oms() {
     d2.px = 10;
     d2.side = 1;
     expect(oms.submit(d2) && oms.ack(2, 901, 3, 20), "oms second submit");
+    expect(oms.active() == 1, "oms active after ack");
     expect(!oms.fill(2, 600, 11, 10, 21, f), "oms overfill");
 
     pitlane::OmsOrder d3{};
@@ -74,15 +77,18 @@ static void check_oms() {
 
     expect(oms.cancel(2, 40) && oms.find_local(2)->phase == static_cast<uint8_t>(pitlane::Phase::PullWait),
            "oms pull");
+    expect(oms.active() == 2, "oms active while pulling");
     expect(oms.confirm_cancel(2, 41) &&
                oms.find_local(2)->phase == static_cast<uint8_t>(pitlane::Phase::Cancelled),
            "oms cancelled");
+    expect(oms.active() == 1, "oms active after cancel");
     expect(oms.fill(2, 601, 4, 10, 42, f) && f.qty == 4 && f.leaves == 6 &&
                oms.find_local(2)->phase == static_cast<uint8_t>(pitlane::Phase::Cancelled) &&
                oms.find_local(2)->filled == 4 && oms.find_local(2)->review == 0,
            "oms fill after cancel");
     expect(!oms.fill(2, 602, 7, 10, 43, f) && oms.find_local(2)->review == 1 && oms.find_local(2)->filled == 4,
            "oms late fill that does not fit");
+    expect(oms.active() == 1, "oms active after closed fill");
 
     pitlane::OmsOrder d4{};
     d4.local = 4;
@@ -92,6 +98,19 @@ static void check_oms() {
     expect(oms.submit(d4) && oms.reject(4, 50) &&
                oms.find_local(4)->phase == static_cast<uint8_t>(pitlane::Phase::Denied),
            "oms reject");
+    expect(oms.active() == 1, "oms active after reject");
+
+    // Terminal history can be dropped to reuse pool slots; live orders cannot.
+    expect(oms.drop(1) && !oms.find_local(1), "oms drop filled");
+    expect(oms.drop(2) && !oms.find_local(2) && oms.drop(4) && !oms.find_local(4), "oms drop terminal");
+    expect(!oms.drop(777), "oms drop unknown");
+    pitlane::OmsOrder d5{};
+    d5.local = 5;
+    d5.qty = 3;
+    d5.px = 10;
+    d5.side = 1;
+    expect(oms.submit(d5) && oms.active() == 2 && !oms.drop(5), "oms drop live refused");
+    expect(oms.reject(5, 60) && oms.active() == 1 && oms.drop(5), "oms drop after reject");
 
     pitlane::Oms<8> prog;
     pitlane::OmsOrder p1{};
@@ -128,6 +147,10 @@ static void check_oms() {
     s3.local = 3;
     expect(small.submit(s1) && small.submit(s2) && !small.submit(s3), "oms capacity");
     expect(small.size() == 2 && small.active() == 2, "oms size");
+    expect(small.reject(1, 10) && small.active() == 1 && small.drop(1) && small.size() == 1, "oms recycle one");
+    expect(small.submit(s3) && small.size() == 2 && small.active() == 2, "oms recycled capacity");
+    expect(small.pull_staged(3, 11) && small.active() == 1, "oms pull staged");
+    expect(small.ack(2, 901, 1, 1) && small.expire(2, 12) && small.active() == 0, "oms active after expire");
 }
 
 static void check_sor() {

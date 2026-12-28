@@ -456,10 +456,17 @@ public:
         draft.created_us = now_us;
         draft.updated_us = now_us;
         if (!oms_.submit(draft)) return false;
-        if (!oms_.ack(tag, tag, venue, now_us)) return false;
+        if (!oms_.ack(tag, tag, venue, now_us)) {
+            (void)oms_.reject(tag, now_us);
+            (void)oms_.drop(tag);
+            return false;
+        }
         if (filled > 0) {
             OmsFill f{};
-            if (!oms_.fill(tag, 0, filled, px, now_us, f)) return false;
+            if (!oms_.fill(tag, 0, filled, px, now_us, f)) {
+                if (oms_.cancel(tag, now_us) && oms_.confirm_cancel(tag, now_us)) (void)oms_.drop(tag);
+                return false;
+            }
         }
         child_[ci] = Child{};
         child_[ci].tag = tag;
@@ -831,6 +838,7 @@ public:
             pre_->on_done(child_[i].local);
         }
         settle_cash(i);
+        (void)oms_.drop(child_[i].local);
         child_[i] = Child{};
         return 1;
     }
@@ -1032,6 +1040,7 @@ public:
         if (rc != 0) {
             ++send_fail_;
             (void)oms_.reject(in.tag, now_us);
+            (void)oms_.drop(in.tag);
             return 2;
         }
         child_[ci] = Child{};
@@ -1187,6 +1196,7 @@ public:
             for (int i = 0; i < sig.n_read && i < kSigReadings; ++i) sig.read[i].corp_ppm = corp;
             sig_desk_->signal_book.file(sig);
             sig_desk_->signals.publish(sig);
+            sig_desk_->signals.prefetch_next_write();
         }
         ofi_ppm_.store(confirm_slot_ >= 0 ? ofi_v : 0, std::memory_order_relaxed);
         if (has_parent_.load(std::memory_order_acquire) != 0) return;
@@ -1676,6 +1686,7 @@ private:
                       o->phase == static_cast<uint8_t>(Phase::Denied) ||
                       o->phase == static_cast<uint8_t>(Phase::Expired))) {
                 settle_cash(i);
+                (void)oms_.drop(child_[i].local);
                 child_[i] = Child{};
                 return i;
             }
@@ -1799,6 +1810,7 @@ private:
             ++send_fail_;
             note_strategy_order(true, now_us);
             (void)oms_.reject(tag, now_us);
+            (void)oms_.drop(tag);
             (void)ems_.on_reject(active_parent_, s.qty);
             parent_lost_ += s.qty;
             parent_lost_total_ += s.qty;
@@ -1976,6 +1988,7 @@ private:
     void remember_closed(const Child& c) noexcept {
         if (c.tag == 0 || c.local == 0) return;
         ClosedChild& g = closed_[closed_at_];
+        if (g.used && g.local != 0) (void)oms_.drop(g.local);
         closed_at_ = (closed_at_ + 1) % kClosedCap;
         g.tag = c.tag;
         g.local = c.local;
@@ -2009,6 +2022,7 @@ private:
         }
         push_order(child_[ci].tag, child_[ci].name, child_[ci].side, child_[ci].qty, 0, 0,
                    static_cast<uint8_t>(Phase::Denied), now_us, kSrcKeep, child_[ci].acct);
+        (void)oms_.drop(child_[ci].local);
         if (log_) log_->log(1, lit("[flow] reject tag="), tag, lit(" code="), code);
         settle_cash(ci);
         child_[ci] = Child{};

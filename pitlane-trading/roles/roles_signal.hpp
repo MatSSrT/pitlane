@@ -99,6 +99,7 @@ inline int run_signal_role(const pitlane::Account& acct, const pitlane::StratCfg
                                                      note.read[i].corp_ppm = corp;
                                                  desk->signal_book.file(note);
                                                  desk->signals.publish(note);
+                                                 desk->signals.prefetch_next_write();
                                                  ++bars;
                                              });
         if (moved > 0 || (++laps & 63u) == 0u) now = now_us();
