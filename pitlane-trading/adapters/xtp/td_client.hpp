@@ -129,12 +129,13 @@ public:
                       bool is_last, uint64_t session_id) override;
 
 private:
-    void finish_ref(int ref) noexcept;
+    void finish_slot(int slot) noexcept;
     int find_live(int ref) const noexcept;
+    int find_live_tag(uint64_t tag) const noexcept;
     int find_live_any(int ref, uint64_t xtp_id, uint64_t cancel_id) const noexcept;
     int find_t0(uint64_t tag) const noexcept;
     bool find_tag(int ref, uint64_t& tag, uint32_t& name) const noexcept;
-    void remember_live(const LiveOrder& lo) noexcept;
+    int remember_live(const LiveOrder& lo) noexcept;
 
     struct PendQry {
         int id{0};
@@ -211,14 +212,6 @@ private:
     void finish_recovery(int64_t now_us) noexcept;
     void escalate_orphans(int64_t now_us) noexcept;
 
-    struct RefKey {
-        int32_t ref{0};
-        int32_t row{0};
-    };
-    static constexpr int kRefMapCap = 2048;
-    void ref_map_clear() noexcept;
-    void ref_map_build() noexcept;
-    bool ref_map_find(int ref, int* row) const noexcept;
     int index_put(LiveOrder& lo, uint8_t state, int64_t filled, int64_t px, int64_t now_us) noexcept;
     void index_mark(uint64_t tag, uint8_t state, int64_t filled, int64_t px, int64_t now_us) noexcept;
     void index_update(uint64_t tag, int rec_row, uint8_t state, int64_t px, const char* exchange,
@@ -300,7 +293,6 @@ private:
     RecoveryStats rec_stats_{};
     RecOrder rec_orders_[trading_recovery::kIndexCap]{};
     int rec_order_n_{0};
-    RefKey ref_map_[kRefMapCap]{};
     uint64_t matched_[trading_recovery::kIndexCap / 64 + 1]{};
     int rec_fail_count_{0};
     int64_t rec_retry_at_us_{0};

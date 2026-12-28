@@ -207,19 +207,32 @@ int XtpTdClient::find_live(int ref) const noexcept {
 }
 
 // XTP may report an update for an adopted order (or its cancel leg) with
-// order_client_id = 0; fall back to the counter order id on the live slot.
-int XtpTdClient::find_live_any(int ref, uint64_t xtp_id, uint64_t cancel_id) const noexcept {
-    if (ref != 0) {
-        const int i = find_live(ref);
-        if (i >= 0) return i;
-    }
-    if (xtp_id == 0 && cancel_id == 0) return -1;
+// order_client_id = 0; match the unique counter order id first, then fall back
+// to a ref only when it names exactly one live slot.
+int XtpTdClient::find_live_tag(uint64_t tag) const noexcept {
+    if (tag == 0) return -1;
     for (int i = 0; i < kLive; ++i) {
-        if (!live_used_[i]) continue;
-        const uint64_t oid = parse_xid(live_slot_[i].sys_id);
-        if (oid != 0 && (oid == xtp_id || oid == cancel_id)) return i;
+        if (live_used_[i] && live_slot_[i].tag == tag) return i;
     }
     return -1;
+}
+
+int XtpTdClient::find_live_any(int ref, uint64_t xtp_id, uint64_t cancel_id) const noexcept {
+    if (xtp_id != 0 || cancel_id != 0) {
+        for (int i = 0; i < kLive; ++i) {
+            if (!live_used_[i]) continue;
+            const uint64_t oid = parse_xid(live_slot_[i].sys_id);
+            if (oid != 0 && (oid == xtp_id || oid == cancel_id)) return i;
+        }
+    }
+    if (ref == 0) return -1;
+    int found = -1;
+    for (int i = 0; i < kLive; ++i) {
+        if (!live_used_[i] || live_ref_[i] != ref) continue;
+        if (found >= 0) return -1;
+        found = i;
+    }
+    return found;
 }
 
 bool XtpTdClient::find_tag(int ref, uint64_t& tag, uint32_t& name) const noexcept {
@@ -238,15 +251,13 @@ bool XtpTdClient::find_tag(int ref, uint64_t& tag, uint32_t& name) const noexcep
     return false;
 }
 
-void XtpTdClient::finish_ref(int ref) noexcept {
-    const int i = find_live(ref);
-    if (i >= 0) {
-        live_used_[i] = 0;
-        live_accepted_[i] = 0;
-    }
+void XtpTdClient::finish_slot(int slot) noexcept {
+    if (slot < 0 || slot >= kLive) return;
+    live_used_[slot] = 0;
+    live_accepted_[slot] = 0;
 }
 
-void XtpTdClient::remember_live(const LiveOrder& lo) noexcept {
+int XtpTdClient::remember_live(const LiveOrder& lo) noexcept {
     int slot = -1;
     for (int i = 0; i < kLive; ++i) {
         if (!live_used_[i]) {
@@ -262,6 +273,7 @@ void XtpTdClient::remember_live(const LiveOrder& lo) noexcept {
     }
     recent_[recent_pos_] = RecentRef{lo.order_ref, 0, 0, lo.tag, lo.name};
     recent_pos_ = (recent_pos_ + 1) % static_cast<uint32_t>(kRecent);
+    return slot;
 }
 
 int32_t XtpTdClient::parse_day(const char* text) const noexcept {
@@ -653,7 +665,7 @@ void XtpTdClient::OnOrderEvent(XTPOrderInfo* o, XTPRI* error_info, uint64_t sess
         index_update(live_slot_[li].tag, live_slot_[li].rec_row,
                      static_cast<uint8_t>(trading_recovery::RecState::Terminal), px, ex, o->order_xtp_id, now);
         if (reject_fn_) reject_fn_(reject_user_, live_slot_[li].tag, err_id, now);
-        finish_ref(live_ref);
+        finish_slot(li);
         return;
     }
     const bool working = trading::xtp_status_working(st);
@@ -701,7 +713,7 @@ void XtpTdClient::OnOrderEvent(XTPOrderInfo* o, XTPRI* error_info, uint64_t sess
                       static_cast<long long>(o->qty_traded), lit("/"), static_cast<long long>(o->quantity));
         }
         if (done_fn_) done_fn_(done_user_, live_slot_[li].tag, o->qty_traded, trading::xtp_done_status(st), now);
-        finish_ref(live_ref);
+        finish_slot(li);
     }
 }
 
@@ -975,45 +987,6 @@ void XtpTdClient::OnQueryPosition(XTPQueryStkPositionRsp* position, XTPRI* error
     }
 }
 
-void XtpTdClient::ref_map_clear() noexcept {
-    std::memset(ref_map_, 0, sizeof ref_map_);
-    std::memset(matched_, 0, sizeof matched_);
-}
-
-void XtpTdClient::ref_map_build() noexcept {
-    ref_map_clear();
-    if (!index_.is_open()) return;
-    for (int i = 0; i < static_cast<int>(trading_recovery::kIndexCap); ++i) {
-        trading_recovery::LiveOrderRec r{};
-        if (!index_.get_at(i, r)) continue;
-        if (r.tag == 0 || r.state == static_cast<uint8_t>(trading_recovery::RecState::Free)) continue;
-        uint32_t h = static_cast<uint32_t>(r.order_ref) * 2654435761u;
-        h &= static_cast<uint32_t>(kRefMapCap - 1);
-        for (int n = 0; n < kRefMapCap; ++n) {
-            RefKey& k = ref_map_[(h + static_cast<uint32_t>(n)) & static_cast<uint32_t>(kRefMapCap - 1)];
-            if (k.row == 0) {
-                k.ref = r.order_ref;
-                k.row = i + 1;
-                break;
-            }
-        }
-    }
-}
-
-bool XtpTdClient::ref_map_find(int ref, int* row) const noexcept {
-    uint32_t h = static_cast<uint32_t>(ref) * 2654435761u;
-    h &= static_cast<uint32_t>(kRefMapCap - 1);
-    for (int n = 0; n < kRefMapCap; ++n) {
-        const RefKey& k = ref_map_[(h + static_cast<uint32_t>(n)) & static_cast<uint32_t>(kRefMapCap - 1)];
-        if (k.row == 0) return false;
-        if (k.ref == ref) {
-            *row = k.row - 1;
-            return true;
-        }
-    }
-    return false;
-}
-
 void XtpTdClient::begin_recovery() noexcept {
     if (recovered_.load(std::memory_order_acquire) || rec_phase_.load() != kRecIdle) return;
     if (!api_ || !ready()) return;
@@ -1031,7 +1004,6 @@ void XtpTdClient::begin_recovery() noexcept {
         }
     }
     max_ref_.store(maxr, std::memory_order_relaxed);
-    ref_map_build();
     orphan_n_ = 0;
     orphan_deadline_us_ = 0;
     orphan_escalated_ = false;
@@ -1105,12 +1077,11 @@ void XtpTdClient::handle_order_row(const XTPOrderInfo& o, int64_t now_us) noexce
     xid_text(o.order_xtp_id, oid, sizeof oid);
 
     trading_recovery::LiveOrderRec row{};
-    int row_i = -1;
-    bool known = false;
-    if (index_.is_open() && ref_map_find(ref, &row_i) && index_.get_at(row_i, row) && row.tag != 0 &&
-        row.state != static_cast<uint8_t>(trading_recovery::RecState::Free)) {
-        known = true;
-    }
+    const uint8_t qside = o.side == XTP_SIDE_SELL ? static_cast<uint8_t>(Side::Sell)
+                                                  : static_cast<uint8_t>(Side::Buy);
+    const int row_i = trading_recovery::find_recovery_row(index_, trading_day_, ref, o.order_xtp_id, ticker,
+                                                          o.quantity, qside, working, &row);
+    const bool known = row_i >= 0;
     if (!known) {
         if (!working) return;
         ++rec_stats_.orphans;
@@ -1160,24 +1131,6 @@ void XtpTdClient::handle_order_row(const XTPOrderInfo& o, int64_t now_us) noexce
     r.gap = r.counter_filled > r.local_filled ? r.counter_filled - r.local_filled : 0;
     r.gap_skip = r.local_filled;
 
-    if (find_live(ref) < 0) {
-        LiveOrder lo{};
-        lo.tag = row.tag;
-        lo.name = r.name;
-        lo.acct = row.acct ? row.acct : 1;
-        lo.side = r.side;
-        lo.off = row.off;
-        lo.style = row.style;
-        lo.order_ref = ref;
-        lo.front_id = 0;
-        lo.session_id = 0;
-        lo.qty = r.qty;
-        std::memcpy(lo.instrument, r.instrument, sizeof lo.instrument);
-        std::memcpy(lo.exchange, r.exchange, sizeof lo.exchange);
-        std::memcpy(lo.sys_id, r.sys_id, sizeof lo.sys_id);
-        remember_live(lo);
-    }
-
     row.state = working ? static_cast<uint8_t>(trading_recovery::RecState::Working)
                         : static_cast<uint8_t>(trading_recovery::RecState::Terminal);
     if (r.counter_filled > row.filled) row.filled = r.counter_filled;
@@ -1185,29 +1138,38 @@ void XtpTdClient::handle_order_row(const XTPOrderInfo& o, int64_t now_us) noexce
     std::snprintf(row.exchange, sizeof row.exchange, "%.8s", ex);
     std::snprintf(row.sys_id, sizeof row.sys_id, "%.20s", oid);
     row.updated_us = now_us;
-    (void)index_.put(row);
+    (void)index_.put_at(row_i, row);
 
     if (working) {
-        ++rec_stats_.adopted;
-        const int li = find_live(ref);
-        if (li >= 0) live_accepted_[li] = 1;
-        if (accept_fn_) {
-            LiveOrder lo{};
-            lo.tag = row.tag;
-            lo.name = r.name;
-            lo.acct = row.acct ? row.acct : 1;
-            lo.side = r.side;
-            lo.off = r.off;
-            lo.style = r.style;
-            lo.order_ref = ref;
-            lo.front_id = 0;
-            lo.session_id = 0;
-            lo.qty = r.qty;
-            std::memcpy(lo.instrument, r.instrument, sizeof lo.instrument);
-            std::memcpy(lo.exchange, r.exchange, sizeof lo.exchange);
-            std::memcpy(lo.sys_id, r.sys_id, sizeof lo.sys_id);
-            accept_fn_(accept_user_, lo, now_us, 0);
+        // Only working rows own a live slot. A terminal row with the same
+        // reused ref must never create or update the working order's slot.
+        LiveOrder lo{};
+        lo.tag = row.tag;
+        lo.name = r.name;
+        lo.acct = row.acct ? row.acct : 1;
+        lo.side = r.side;
+        lo.off = r.off;
+        lo.style = r.style;
+        lo.order_ref = ref;
+        lo.front_id = 0;
+        lo.session_id = 0;
+        lo.rec_row = row_i;
+        lo.qty = r.qty;
+        std::memcpy(lo.instrument, r.instrument, sizeof lo.instrument);
+        std::memcpy(lo.exchange, r.exchange, sizeof lo.exchange);
+        std::memcpy(lo.sys_id, r.sys_id, sizeof lo.sys_id);
+        int li = find_live_tag(row.tag);
+        if (li < 0) li = remember_live(lo);
+        else {
+            live_slot_[li] = lo;
+            live_ref_[li] = ref;
         }
+        if (li >= 0) live_accepted_[li] = 1;
+        ++rec_stats_.adopted;
+        if (accept_fn_) accept_fn_(accept_user_, lo, now_us, 0);
+    } else {
+        const int li = find_live_tag(row.tag);
+        if (li >= 0) finish_slot(li);
     }
 }
 

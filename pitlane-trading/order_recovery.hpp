@@ -297,4 +297,82 @@ private:
     mutable std::atomic_flag lock_ = ATOMIC_FLAG_INIT;
 };
 
+// Recovery row lookup with counter identity. A client order_ref is only unique
+// within one gateway session: after a restart the counter's same-day query can
+// still return an earlier terminal order that reused the same ref. Match the
+// counter order id first; only fall back to (ref, instrument, qty, side) for an
+// unfinished row that has not recorded a counter id yet.
+inline uint64_t recovery_counter_id(const char* sys_id) noexcept {
+    if (!sys_id || !sys_id[0]) return 0;
+    uint64_t v = 0;
+    const unsigned char* p = reinterpret_cast<const unsigned char*>(sys_id);
+    while (*p == ' ') ++p;
+    if (*p < '0' || *p > '9') return 0;
+    while (*p >= '0' && *p <= '9') {
+        v = v * 10u + static_cast<uint64_t>(*p - '0');
+        ++p;
+    }
+    return v;
+}
+
+inline bool recovery_same_text(const char* a, const char* b, std::size_t cap) noexcept {
+    if (!a || !b) return false;
+    for (std::size_t i = 0; i < cap; ++i) {
+        if (a[i] != b[i]) return false;
+        if (a[i] == '\0') return true;
+    }
+    return true;
+}
+
+inline int find_recovery_row(const LiveOrderIndex& index, int32_t day, int32_t order_ref, uint64_t counter_id,
+                             const char* instrument, int64_t qty, uint8_t side, bool working,
+                             LiveOrderRec* out = nullptr) noexcept {
+    if (!index.is_open()) return -1;
+    if (counter_id != 0) {
+        for (uint32_t i = 0; i < kIndexCap; ++i) {
+            LiveOrderRec r{};
+            if (!index.get_at(static_cast<int>(i), r)) continue;
+            if (r.state == static_cast<uint8_t>(RecState::Free)) continue;
+            if (day > 0 && r.trading_day != 0 && r.trading_day != day) continue;
+            if (recovery_counter_id(r.sys_id) == counter_id) {
+                if (out) *out = r;
+                return static_cast<int>(i);
+            }
+        }
+    }
+    if (order_ref == 0 || !working) return -1;
+    int best = -1;
+    int64_t best_us = -1;
+    uint64_t best_tag = 0;
+    LiveOrderRec best_row{};
+    for (uint32_t i = 0; i < kIndexCap; ++i) {
+        LiveOrderRec r{};
+        if (!index.get_at(static_cast<int>(i), r)) continue;
+        if (r.state == static_cast<uint8_t>(RecState::Free)) continue;
+        if (day > 0 && r.trading_day != 0 && r.trading_day != day) continue;
+        if (r.order_ref != order_ref) continue;
+        if (r.state != static_cast<uint8_t>(RecState::Sent) &&
+            r.state != static_cast<uint8_t>(RecState::Working)) {
+            continue;
+        }
+        const uint64_t rid = recovery_counter_id(r.sys_id);
+        if (rid != 0 && counter_id != 0 && rid != counter_id) continue;
+        if (instrument && instrument[0] && r.instrument[0] &&
+            !recovery_same_text(r.instrument, instrument, sizeof r.instrument)) {
+            continue;
+        }
+        if (qty > 0 && r.qty > 0 && r.qty != qty) continue;
+        if (side != 0 && r.side != 0 && r.side != side) continue;
+        if (r.updated_us > best_us || (r.updated_us == best_us && r.tag > best_tag)) {
+            best = static_cast<int>(i);
+            best_us = r.updated_us;
+            best_tag = r.tag;
+            best_row = r;
+        }
+    }
+    if (best >= 0 && out) *out = best_row;
+    return best;
+}
+
+
 } // namespace trading_recovery

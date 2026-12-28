@@ -135,6 +135,54 @@ int main() {
         CHECK(idx.get(21, out));
     }
 
+    // XTP-style reused client ref after restart: the same-day counter query
+    // returns both the old terminal order and the new working order with ref=1.
+    // Match by counter order id first; fallback only to an unfinished local row
+    // whose recorded id is absent or equal.
+    {
+        char path2[256];
+        std::snprintf(path2, sizeof path2, "/tmp/pitlane_recovery_xtp_%d.idx", static_cast<int>(getpid()));
+        std::remove(path2);
+        LiveOrderIndex idx;
+        CHECK(idx.open(path2, true));
+        idx.roll(20261228);
+        LiveOrderRec oldr = make_rec(101, 1, RecState::Terminal, 0, "600000", 20261228);
+        std::snprintf(oldr.sys_id, sizeof oldr.sys_id, "%s", "2258087679361124");
+        oldr.side = static_cast<uint8_t>(pitlane::Side::Buy);
+        oldr.qty = 100;
+        oldr.updated_us = 10;
+        LiveOrderRec newr = make_rec(202, 1, RecState::Working, 0, "600000", 20261228);
+        std::snprintf(newr.sys_id, sizeof newr.sys_id, "%s", "2258087679361636");
+        newr.side = static_cast<uint8_t>(pitlane::Side::Buy);
+        newr.qty = 100;
+        newr.updated_us = 20;
+        CHECK(idx.put(oldr));
+        CHECK(idx.put(newr));
+        LiveOrderRec got{};
+        CHECK(trading_recovery::find_recovery_row(idx, 20261228, 1, 2258087679361636ull, "600000", 100,
+                                                  static_cast<uint8_t>(pitlane::Side::Buy), true, &got) >= 0);
+        CHECK(got.tag == 202 && got.state == static_cast<uint8_t>(RecState::Working));
+        CHECK(trading_recovery::find_recovery_row(idx, 20261228, 1, 2258087679361124ull, "600000", 100,
+                                                  static_cast<uint8_t>(pitlane::Side::Buy), false, &got) >= 0);
+        CHECK(got.tag == 101 && got.state == static_cast<uint8_t>(RecState::Terminal));
+        // Sent before ack: no sys_id recorded yet, so ref+identity is the only match.
+        LiveOrderRec sent = make_rec(303, 2, RecState::Sent, 0, "000001", 20261228);
+        sent.sys_id[0] = 0;
+        sent.side = static_cast<uint8_t>(pitlane::Side::Buy);
+        sent.qty = 200;
+        sent.updated_us = 30;
+        CHECK(idx.put(sent));
+        CHECK(trading_recovery::find_recovery_row(idx, 20261228, 2, 999999ull, "000001", 200,
+                                                  static_cast<uint8_t>(pitlane::Side::Buy), true, &got) >= 0);
+        CHECK(got.tag == 303);
+        CHECK(trading_recovery::find_recovery_row(idx, 20261228, 2, 999999ull, "000001", 100,
+                                                  static_cast<uint8_t>(pitlane::Side::Buy), true, &got) < 0);
+        CHECK(trading_recovery::find_recovery_row(idx, 20261228, 2, 123ull, "000001", 200,
+                                                  static_cast<uint8_t>(pitlane::Side::Buy), false, &got) < 0);
+        idx.close();
+        std::remove(path2);
+    }
+
     std::remove(path);
 
     // Engine side: adopt a working order without touching PMS, then book only
