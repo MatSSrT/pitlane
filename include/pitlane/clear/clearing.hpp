@@ -845,7 +845,7 @@ public:
     }
 
     void report(const ClrMark* marks, int n, uint8_t env, ClearingReport& out) noexcept {
-        std::memset(&out, 0, sizeof out);
+        std::memset(static_cast<void*>(&out), 0, sizeof out);
         out.acct = acct_;
         out.env = env;
         env_ = env;
@@ -1162,7 +1162,7 @@ public:
     bool save_state(const char* path) const noexcept {
         if (!path || !path[0]) return false;
         State s{};
-        std::memset(&s, 0, sizeof s);
+        std::memset(static_cast<void*>(&s), 0, sizeof s);
         s.magic = kStateMagic;
         s.version = kStateVersion;
         s.acct = acct_;
