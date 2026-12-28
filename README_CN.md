@@ -125,7 +125,7 @@ pitlane 是面向**同一台机器或同一组机器**上多个交易进程的 C
 - 多台行情机各自运行 `--role md`，行情与行情板按标的合并到交易核心机；交易网关、行情网关与交易核心可以是完全独立的进程和机器。
 - `paper`/`tape` 是不需要券商会话的本机适配器，用于离线演练同样的跨机拓扑。
 - 单机多网关不要求 cluster：系统 conf 设置 `gateway_processes = 1` 后，宿主进程创建并独占核心 desk 与共享块，按 `gateways.conf` 中每条 `md`/`td` 行各启动一个独立网关进程（例如 `xtp-md`、`xtp-td`、`ctp-md`、`ctp-td`）。每个网关只读写自己在共享块中的单写者分片通道，**引擎热路径直接读写这些分片环**（直接消费 MD 行情与 TD 回报/账本，按账户把已批准委托/撤单直接写入对应 TD 订单环），宿主进程只保留合并市场板、席位板、订阅路由、账本刷新与恢复状态等控制面；控制台的 Start/Stop/Restart 针对每个网关进程独立生效，不启动任何 `pitlane_consensus`。`instruments.conf` 的 `gw=<gateway>` 把标的绑定到交易网关，同一适配器的 `md` 行自动承接对应行情；`paper`/`tape` 虚拟适配器也可使用同一套直连分片拓扑。
-- 多系统统一控制台：一个控制台前端可以同时监控、操作和运维多台机器上的多套完整交易系统。各系统保留自己的 desk/共享内存、engine 控制台、网关、账户、风控与策略，不做跨机行情/委托复制；控制台后端只在 `systems.conf` 中配置远端系统 URL/凭据/token，把 `/api/remote/<id>/api/...` 代理到目标控制台后端（自动登录、token 缓存、401 重登、400 ms 连接/2 s 总超时、本地权限映射）。清算通过 `/api/federation/clearing`（快照/跑批/结算/流水线/任务/报表/历史/区间/成交）跨系统协调：每套系统保留自己的清算账本，协调端汇总合并结果并返回逐系统状态与失败计数。前端不使用全局下拉选择器：头部系统胶囊展示各系统状态并可聚焦，“系统”页是统一运维墙（每系统卡片含网关逐行启停/重启、控制按钮、告警确认与页签跳转），其余每个页签只嵌入一份统一视图：交易/算法/组合/两融/清算按账户/柜台/产品路由，参考配置统一同步，系统墙动作携带目标系统只作用于对应子系统。模板见 `pitlane-trading/conf/systems.conf.example`。
+- 多系统统一控制台：一个控制台前端可以同时监控、操作和运维多台机器上的多套完整交易系统。各系统保留自己的 desk/共享内存、engine 控制台、网关、账户、风控与策略，不做跨机行情/委托复制；控制台后端只在 `systems.conf` 中配置远端系统 URL/凭据/token，把 `/api/remote/<id>/api/...` 代理到目标控制台后端（自动登录、token 缓存、401 重登、1000 ms 连接/10 s 总超时、本地权限映射）。清算通过 `/api/federation/clearing`（快照/跑批/结算/流水线/任务/报表/历史/区间/成交）跨系统协调：每套系统保留自己的清算账本，协调端汇总合并结果并返回逐系统状态与失败计数。前端不使用全局下拉选择器：头部系统胶囊展示各系统状态并可聚焦，“系统”页是统一运维墙（每系统卡片含网关逐行启停/重启、控制按钮、告警确认与页签跳转），其余每个页签只嵌入一份统一视图：交易/算法/组合/两融/清算按账户/柜台/产品路由，参考配置统一同步，系统墙动作携带目标系统只作用于对应子系统。模板见 `pitlane-trading/conf/systems.conf.example`。
 - 策略也以若干独立进程接入同一块共享内存：C++ 用 `--role strat --seat N [--name NAME] [--acct N] [--qty N]`，Python 用 `pitlane.Desk.open(desk_path, seat=N)`（示例 `python/examples/desk_strategy.py`）；`strategy_seats` 决定引擎排空的席位通道数量，`strategy_spawn` 决定宿主自动 fork 多少个内置 C++ 策略实例，其余席位可留给外部 C++/Python 策略进程。
 
 `run/cluster-{engine,gw,md}.conf` 是一个三节点布局；给每个节点设置不同的 `PITLANE_WORK_DIR` 即可在一台机器上演练：
@@ -252,9 +252,11 @@ CTP 合约目录（`OnRspQryInstrument`）把 `Options`/`SpotOption` 映射为�
 - 订单生命周期表：9 种阶段 × 10 种事件共 90 个转移全枚举，验证终态（Filled/Cancelled/Denied/Expired）无成功出边且成功目标不为 None。
 - OMS 订单状态机：12,000 步 submit/ack/fill/cancel/confirm_cancel/expire/reject/amend 模型检查，对照独立参考订单模型逐字段比较（phase/filled/leaves/avg/version/review/venue 与去重 fill id 环）；覆盖非法转移、重复成交、超量成交封存、撤单后成交、版本号冲突与 amend 快照，并每步核对 `filled + leaves == qty` 及 active/size 不变量。
 - FactorEngine 因子引擎：Return/Momentum/Volatility/ZScore/Ema/Rsi/Ofi/Imbalance 8 类因子 × 400 步确定性样本/盘口流，与独立参考公式逐项比较 ready/value/stamp，覆盖整数截断、饱和与窗口预热。
-- 两组测试仍需配合 `trading_ctp`、`trading_option_exercise`、`ops`、`verify`、`trading_session_frontend` 回归。
+- 清算账本 `ClearingBook`：9,604 步有界穷举（7 种动作的 4 步序列：开仓/平仓/卖空/结算/入金/出金及最低佣金）与 700 步随机多品种/多币种全功能操作序列，对照独立参考模型逐项比较成交回报、FIFO 平今/平昨费用、卖空、多空持仓、费用/印花税、出入金/费用利息/份额申赎、公司行为（幂等、拆并股校验、空头送股拒绝、现金分红税）、结算与日终记录、终表全部字段与会计恒等式、NAV/回撤、成交/现金/日终环容量、对账（含仅 PMS 行）与 `ClearingBoard` 双缓冲；非法数量/价格/超额出金/扩股合并等拒绝不改变状态。
+- 清算任务板与联邦合并：`ClearTaskBoard` 800 步随机转移校验提交/启动/步骤/完成/取消/淘汰、槽位与流水线同步、状态域与容量；联邦清算页合并校验 155 个正常页与 37 个坏页的账户/合计守恒、`_sys`/`_sysName`/`_native_id` 标记保留原字段、失败页不改变已有结果，以及不同节点复用相同原生账户 id 时仍可区分。
+- 两组测试仍需配合 `trading_ctp`、`trading_option_exercise`、`trading_federation_clearing`、`ops`、`verify`、`trading_session_frontend` 回归。
 
-**假设与边界**：验证覆盖控制面校验、引擎路由、共享日志、期权类别判定、RMS 规则、订单簿数据结构不变量和两类共享环的有界操作序列；CTP 适配器的具体字段编码与柜台交互由 SimNow 实盘测试验证（2026-12-23，`au2701C600` 经控制台订阅、下单 1 手成交、行权申请被柜台受理为“未执行”，非到期日放弃申请被交易所拒绝并完整展示原因，浏览器无 JS 错误）；柜台/交易所最终裁决、网络与会话重连、多线程/多进程内存序与并发交错不在当前模型内，由原子操作、压力测试、sanitizer 和真实联调覆盖。运行命令：`./build/pitlane_trading_test_option_exercise`、`./build/pitlane_trading_test_formal_verify`。
+**假设与边界**：验证覆盖控制面校验、引擎路由、共享日志、期权类别判定、RMS 规则、订单簿数据结构不变量、两类共享环、清算账本/任务板/联邦合并的有界操作序列；清算模型的并发内存序、真实跨主机网络/文件系统与柜台适配器具体字段编码由原子操作、跨地址集成测试、双 7x24 实盘 API/浏览器控制台审计和 CTP/XTP SimNow 联调覆盖（2026-12-28：XTP 12 笔 + CTP 2 笔真实成交的统一清算、跨非回环地址远端、浏览器 live 模式统一清算与远端出入金入账；以及 2026-12-23 `au2701C600` 行权/放弃流程）。柜台/交易所最终裁决、网络断连重连、多线程/多进程内存序与并发交错不在当前模型内，由原子操作、压力测试、sanitizer 和真实联调覆盖。运行命令：`./build/pitlane_trading_test_option_exercise`、`./build/pitlane_trading_test_formal_verify`。
 
 ## 构建和安装
 

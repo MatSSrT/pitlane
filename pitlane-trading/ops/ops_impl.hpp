@@ -7469,29 +7469,15 @@ private:
             } else if (snap.status != 200) {
                 if (!fed_clear_error_msg(snap.body, err)) err = "HTTP " + std::to_string(snap.status);
             } else {
-                trading_ops::FedJson root;
-                if (!trading_ops::fed_json_parse(snap.body, root) || root.type != trading_ops::FedJson::kObj) {
-                    err = "invalid JSON response";
+                const trading_ops::FedClearPageMerge pm =
+                    trading_ops::fed_clear_merge_page(snap.body, id, name, accounts, stamp_us);
+                if (!pm.ok) {
+                    err = pm.error;
                 } else {
-                    const trading_ops::FedJson* arr = root.get("accounts");
-                    if (!arr || arr->type != trading_ops::FedJson::kArr) {
-                        err = "missing accounts";
-                    } else {
-                        snap_ok = true;
-                        for (const auto& a0 : arr->arr) {
-                            if (a0.type != trading_ops::FedJson::kObj) continue;
-                            sys_totals.add_account(a0);
-                            all_totals.add_account(a0);
-                            if (const auto* st = a0.get("stamp_us")) {
-                                if (st->type == trading_ops::FedJson::kNum && st->i64 > stamp_us)
-                                    stamp_us = st->i64;
-                            }
-                            trading_ops::FedJson a = a0;
-                            trading_ops::fed_clear_tag_account(a, id, name);
-                            accounts.push_back(std::move(a));
-                            ++accts;
-                        }
-                    }
+                    snap_ok = true;
+                    accts = pm.accounts;
+                    sys_totals = pm.totals;
+                    all_totals.merge(pm.totals);
                 }
             }
             const bool sys_ok = snap_ok && ar.ok;

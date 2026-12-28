@@ -3,6 +3,8 @@
 // reference model over a finite or bounded input domain.
 
 #include "pitlane/book/orderbook.hpp"
+#include "pitlane/clear/clearing.hpp"
+#include "pitlane/clear/task.hpp"
 #include "pitlane/desk/broadcast.hpp"
 #include "pitlane/desk/ring.hpp"
 #include "pitlane/order/life.hpp"
@@ -11,14 +13,18 @@
 #include "pitlane/study/factor.hpp"
 #include "study/backtest_report.hpp"
 #include "ops/config_history.hpp"
+#include "ops/federation_clearing.hpp"
 #include "study/option_analytics.hpp"
 
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <map>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -1183,6 +1189,1468 @@ void check_option_model() {
     std::printf("[formal] option analytics cases=%d american_cases=%d\n", cases, american_cases);
 }
 
+// ---------------------------------------------------------------------------
+// 10. Clearing book: bounded exhaustive fill/cash/settle traces plus a
+//     randomized full-feature trace against an independent reference model.
+// ---------------------------------------------------------------------------
+using namespace pitlane;
+
+struct RefClearing {
+    struct Lot {
+        uint32_t name{0};
+        int side{1};
+        int64_t qty{0};
+        int64_t px{0};
+        int64_t settle_px{0};
+        int64_t mult{1};
+        int64_t margin_ppm{0};
+        uint8_t ccy{0};
+        bool today{true};
+    };
+    struct Agg {
+        uint32_t name{0};
+        uint8_t ccy{0};
+        int64_t realized{0};
+        int64_t realized_settle{0};
+        int64_t fees{0};
+        int64_t commission{0};
+        int64_t stamp{0};
+        int64_t trades{0};
+        int64_t turnover{0};
+    };
+    std::vector<Lot> lots;
+    std::vector<Agg> aggs;
+    std::vector<ClrCashMove> moves;
+    std::vector<ClrTrade> trades;
+    std::vector<ClrDayStat> days;
+    std::map<std::pair<uint32_t, int64_t>, bool> corp_seen;
+    int64_t rates[kClrMaxCcy]{};
+    int64_t cash_in{0};
+    int64_t deposits{0};
+    int64_t withdrawals{0};
+    int64_t income{0};
+    int64_t expense{0};
+    int64_t mgmt_fee{0};
+    int64_t custody_fee{0};
+    int64_t sales_fee{0};
+    int64_t fin_interest{0};
+    int64_t shares{0};
+    int64_t shares_in{0};
+    int64_t shares_out{0};
+    int64_t subs{0};
+    int64_t redemptions{0};
+    int64_t distributions_ppm{0};
+    int64_t flow_since_settle{0};
+    int64_t pre_equity{0};
+    bool has_pre{false};
+    int64_t peak_nav{0};
+    int64_t last_equity{0};
+    int64_t last_nav{0};
+    bool has_nav{false};
+    int64_t trade_count{0};
+    int64_t day_realized{0};
+    int64_t day_fees{0};
+    int64_t day_trades{0};
+    int64_t day_turnover{0};
+    int64_t day_settled{0};
+    int64_t settle_us{0};
+    uint32_t day_seq{0};
+    int64_t trade_seq{0};
+    int64_t cash_seq{0};
+
+    RefClearing() { rates[0] = kClrPpm; }
+
+    static int64_t sat_mul(int64_t a, int64_t b) {
+        const __int128 p = static_cast<__int128>(a) * b;
+        if (p > INT64_MAX) return INT64_MAX;
+        if (p < INT64_MIN) return INT64_MIN;
+        return static_cast<int64_t>(p);
+    }
+    void register_ccy(int id) {
+        if (id >= 0 && id < kClrMaxCcy && rates[id] == 0) rates[id] = kClrPpm;
+    }
+    void set_rate(int id, int64_t fx) {
+        if (id >= 0 && id < kClrMaxCcy) rates[id] = fx;
+    }
+    int64_t rate(int id) const { return id >= 0 && id < kClrMaxCcy ? rates[id] : 0; }
+    int64_t cash_balance() const {
+        return cash_in + deposits - withdrawals + income - expense + subs - redemptions;
+    }
+    int64_t unit_nav() const {
+        const int64_t eq = has_nav ? last_equity : cash_balance();
+        return shares > 0 ? eq * kClrNavScale / shares : 0;
+    }
+    void set_cash(int64_t v) {
+        cash_in = v;
+        if (!has_pre) {
+            pre_equity = v;
+            has_pre = true;
+        }
+    }
+    void set_shares(int64_t v) {
+        shares = v > 0 ? v : 0;
+        if (shares > 0 && peak_nav == 0 && last_equity > 0) peak_nav = last_equity * kClrNavScale / shares;
+    }
+    Agg& agg(uint32_t name, uint8_t ccy) {
+        for (auto& a : aggs)
+            if (a.name == name) return a;
+        Agg a{};
+        a.name = name;
+        a.ccy = ccy;
+        aggs.push_back(a);
+        return aggs.back();
+    }
+    int64_t net_qty(uint32_t name) const {
+        int64_t v = 0;
+        for (const auto& l : lots)
+            if (l.name == name) v += l.side * l.qty;
+        return v;
+    }
+    void add_lot(uint32_t name, int side, int64_t qty, int64_t px, int64_t mult, int64_t margin, uint8_t ccy,
+                 bool today) {
+        if (lots.size() < static_cast<size_t>(kClrMaxLots)) {
+            Lot l;
+            l.name = name;
+            l.side = side;
+            l.qty = qty;
+            l.px = px;
+            l.settle_px = px;
+            l.mult = mult;
+            l.margin_ppm = margin;
+            l.ccy = ccy;
+            l.today = today;
+            lots.push_back(l);
+            return;
+        }
+        for (int i = static_cast<int>(lots.size()) - 1; i >= 0; --i) {
+            Lot& l = lots[static_cast<size_t>(i)];
+            if (l.name == name && l.side == side) {
+                const int64_t total = l.qty + qty;
+                l.px = (l.px * l.qty + px * qty) / (total > 0 ? total : 1);
+                l.settle_px = (l.settle_px * l.qty + px * qty) / (total > 0 ? total : 1);
+                l.qty = total;
+                return;
+            }
+        }
+    }
+    void add_zero_cost(uint32_t name, int64_t qty, int64_t mult, int64_t margin, uint8_t ccy, bool today) {
+        if (qty <= 0) return;
+        if (lots.size() < static_cast<size_t>(kClrMaxLots)) {
+            Lot l;
+            l.name = name;
+            l.side = 1;
+            l.qty = qty;
+            l.px = 0;
+            l.settle_px = 0;
+            l.mult = mult;
+            l.margin_ppm = margin;
+            l.ccy = ccy;
+            l.today = today;
+            lots.push_back(l);
+            return;
+        }
+        for (int i = static_cast<int>(lots.size()) - 1; i >= 0; --i) {
+            Lot& l = lots[static_cast<size_t>(i)];
+            if (l.name == name && l.side > 0) {
+                l.qty += qty;
+                return;
+            }
+        }
+    }
+    void book_internal(uint8_t kind, int64_t amount, int64_t stamp) {
+        ClrCashMove m{};
+        m.seq = ++cash_seq;
+        m.stamp_us = stamp;
+        m.kind = kind;
+        m.ccy = 0;
+        m.amount = amount;
+        m.base_amount = amount;
+        moves.push_back(m);
+    }
+    ClrCashMove book_cash(uint8_t kind, int64_t amount, uint8_t ccy, int64_t stamp) {
+        ClrCashMove m{};
+        if (amount <= 0 || kind < kClrDeposit || kind > kClrWithdraw) return m;
+        const int64_t fx = rate(ccy);
+        if (fx <= 0) return m;
+        const int64_t base = amount * fx / kClrPpm;
+        if (base <= 0) return m;
+        if (kind == kClrWithdraw && base > cash_balance()) return m;
+        m.seq = ++cash_seq;
+        m.stamp_us = stamp;
+        m.kind = kind;
+        m.ccy = ccy;
+        m.amount = amount;
+        m.base_amount = base;
+        if (kind == kClrDeposit) {
+            deposits += base;
+            flow_since_settle += base;
+        } else {
+            withdrawals += base;
+            flow_since_settle -= base;
+        }
+        moves.push_back(m);
+        return m;
+    }
+    void accrue_expense(uint8_t kind, int64_t amount, int64_t stamp) {
+        if (amount == 0) return;
+        expense += amount;
+        switch (kind) {
+            case kClrMgmtFee: mgmt_fee += amount; break;
+            case kClrCustodyFee: custody_fee += amount; break;
+            case kClrSalesFee: sales_fee += amount; break;
+            default: break;
+        }
+        book_internal(kClrFee, amount, stamp);
+    }
+    void accrue_interest(int64_t amount, int64_t stamp) {
+        if (amount == 0) return;
+        expense += amount;
+        fin_interest += amount;
+        book_internal(kClrInterest, amount, stamp);
+    }
+    bool subscribe(int64_t sh, int64_t stamp) {
+        if (sh <= 0 || shares <= 0) return false;
+        const int64_t nav = unit_nav();
+        if (nav <= 0) return false;
+        const int64_t amount = sh * nav / kClrNavScale;
+        if (amount <= 0) return false;
+        shares += sh;
+        shares_in += sh;
+        subs += amount;
+        flow_since_settle += amount;
+        book_internal(kClrSubscribe, amount, stamp);
+        return true;
+    }
+    bool redeem(int64_t sh, int64_t stamp) {
+        if (sh <= 0 || sh > shares) return false;
+        const int64_t nav = unit_nav();
+        if (nav <= 0) return false;
+        const int64_t amount = sh * nav / kClrNavScale;
+        shares -= sh;
+        shares_out += sh;
+        redemptions += amount;
+        flow_since_settle -= amount;
+        book_internal(kClrRedeem, -amount, stamp);
+        return true;
+    }
+    ClrCorpOut apply_corp(const ClrCorp& c, int64_t now) {
+        ClrCorpOut out{};
+        if (c.name == 0) return out;
+        if (corp_seen.find({c.name, c.event_id}) != corp_seen.end()) return out;
+        if (c.kind == kClrCashDiv) {
+            const int64_t qty = net_qty(c.name);
+            const int64_t gross = sat_mul(qty, c.per10_cash) / 10 / kClrPxScale;
+            const int64_t tax = gross > 0 ? gross * c.tax_ppm / kClrPpm : 0;
+            const int64_t net = gross - tax;
+            out.cash = net;
+            out.tax = tax;
+            income += net;
+            if (net != 0) book_internal(kClrDividend, net, now);
+            if (gross > 0 && shares > 0) distributions_ppm += gross * kClrNavScale / shares;
+            out.applied = true;
+            corp_seen[{c.name, c.event_id}] = true;
+            return out;
+        }
+        if (c.kind == kClrStockDiv) {
+            const int64_t qty = net_qty(c.name);
+            if (qty < 0) {
+                out.short_blocked = true;
+                return out;
+            }
+            const int64_t add = sat_mul(qty, c.per10_stock) / 10;
+            if (add > 0) {
+                int64_t mult = 1, margin = 0;
+                uint8_t ccy = 0;
+                bool today = true, found = false;
+                for (const auto& l : lots) {
+                    if (l.name != c.name || l.side < 0 || l.qty <= 0) continue;
+                    mult = l.mult;
+                    margin = l.margin_ppm;
+                    ccy = l.ccy;
+                    today = l.today;
+                    found = true;
+                    break;
+                }
+                if (!found) return out;
+                add_zero_cost(c.name, add, mult, margin, ccy, today);
+                out.qty_added = add;
+            }
+            out.applied = true;
+            corp_seen[{c.name, c.event_id}] = true;
+            return out;
+        }
+        if (c.kind == kClrSplit || c.kind == kClrMerge) {
+            if (c.num <= 0 || c.den <= 0) return out;
+            if (c.kind == kClrMerge && c.num >= c.den) return out;
+            if (net_qty(c.name) == 0) {
+                out.applied = true;
+                corp_seen[{c.name, c.event_id}] = true;
+                return out;
+            }
+            for (const auto& l : lots) {
+                if (l.name != c.name || l.qty <= 0) continue;
+                if (sat_mul(l.qty, c.num) / c.den <= 0) return out;
+            }
+            int64_t added = 0, removed = 0;
+            for (auto& l : lots) {
+                if (l.name != c.name || l.qty <= 0) continue;
+                const int64_t nq = sat_mul(l.qty, c.num) / c.den;
+                int64_t np = sat_mul(l.px, c.den) / c.num;
+                int64_t ns = sat_mul(l.settle_px, c.den) / c.num;
+                if (l.px > 0 && np <= 0) np = 1;
+                if (l.settle_px > 0 && ns <= 0) ns = 1;
+                if (nq > l.qty) added += nq - l.qty;
+                else removed += l.qty - nq;
+                l.qty = nq;
+                l.px = np;
+                l.settle_px = ns;
+            }
+            out.qty_added = added;
+            out.qty_removed = removed;
+            out.applied = true;
+            corp_seen[{c.name, c.event_id}] = true;
+            return out;
+        }
+        return out;
+    }
+    ClrFillOut apply(const ClrFillIn& f, int64_t stamp) {
+        ClrFillOut out{};
+        if (f.qty <= 0 || f.px <= 0 || f.name == 0) return out;
+        const int64_t mult = f.mult > 0 ? f.mult : 1;
+        const int64_t notional = f.px * f.qty * mult / kClrPxScale;
+        const int64_t close_fee_ppm = f.close_fee_ppm >= 0 ? f.close_fee_ppm : f.fee_ppm;
+        const int64_t close_today_ppm = f.close_today_fee_ppm >= 0 ? f.close_today_fee_ppm : close_fee_ppm;
+        const int8_t close_side = f.side == 1 ? static_cast<int8_t>(-1) : static_cast<int8_t>(1);
+        int64_t remaining = f.qty;
+        for (size_t i = 0; i < lots.size() && remaining > 0;) {
+            Lot& l = lots[i];
+            if (l.name != f.name || l.side != close_side || l.qty <= 0) {
+                ++i;
+                continue;
+            }
+            const int64_t take = l.qty < remaining ? l.qty : remaining;
+            const int64_t close_delta =
+                (close_side > 0 ? (f.px - l.px) : (l.px - f.px)) * take * l.mult / kClrPxScale;
+            const int64_t settle_delta =
+                (close_side > 0 ? (f.px - l.settle_px) : (l.settle_px - f.px)) * take * l.mult / kClrPxScale;
+            out.realized += close_delta;
+            out.realized_settle += settle_delta;
+            out.closed_qty += take;
+            if (l.today) out.closed_today += take;
+            else out.closed_yday += take;
+            const int64_t cr = l.today ? close_today_ppm : close_fee_ppm;
+            out.close_fee += take * f.px * l.mult / kClrPxScale * cr / kClrPpm;
+            remaining -= take;
+            l.qty -= take;
+            if (l.qty == 0) lots.erase(lots.begin() + static_cast<std::ptrdiff_t>(i));
+            else ++i;
+        }
+        int64_t open_var = 0;
+        const int8_t open_side = f.side == 1 ? static_cast<int8_t>(1) : static_cast<int8_t>(-1);
+        if (remaining > 0 && (f.side == 1 || f.allow_short)) {
+            add_lot(f.name, open_side, remaining, f.px, mult, f.margin_ppm, f.ccy, true);
+            out.opened_qty = remaining;
+            open_var = remaining * f.px * mult / kClrPxScale * f.fee_ppm / kClrPpm;
+        }
+        out.open_fee = open_var;
+        int64_t commission = out.open_fee + out.close_fee;
+        if (f.min_fee > 0 && commission < f.min_fee) commission = f.min_fee;
+        if (commission < 0) commission = 0;
+        const int64_t stamp_v = f.side == 2 ? notional * f.stamp_ppm / kClrPpm : 0;
+        out.commission = commission;
+        out.stamp = stamp_v;
+        out.fee = commission + stamp_v;
+        ++trade_count;
+        day_trades += 1;
+        day_turnover += notional;
+        Agg& a = agg(f.name, f.ccy);
+        a.realized += out.realized;
+        a.realized_settle += out.realized_settle;
+        a.fees += out.fee;
+        a.commission += commission;
+        a.stamp += stamp_v;
+        a.trades += 1;
+        a.turnover += notional;
+        day_realized += out.realized;
+        day_fees += out.fee;
+        ClrTrade t{};
+        t.seq = ++trade_seq;
+        t.stamp_us = stamp;
+        t.name = f.name;
+        t.side = f.side;
+        t.qty = f.qty;
+        t.px = f.px;
+        t.fee = out.fee;
+        t.realized = out.realized;
+        t.realized_settle = out.realized_settle;
+        t.closed_today = out.closed_today;
+        t.closed_yday = out.closed_yday;
+        trades.push_back(t);
+        return out;
+    }
+    static int64_t mark_of(uint32_t name, const ClrMark* marks, int n, int64_t fallback, bool settle) {
+        if (marks) {
+            for (int i = 0; i < n; ++i) {
+                if (marks[i].name != name) continue;
+                const int64_t v = settle ? (marks[i].settle > 0 ? marks[i].settle : marks[i].last) : marks[i].last;
+                return v > 0 ? v : fallback;
+            }
+        }
+        return fallback;
+    }
+    void settle(int64_t now, const ClrMark* marks, int n) {
+        int64_t settled = 0;
+        if (marks && n > 0) {
+            for (auto& l : lots) {
+                if (l.qty <= 0) continue;
+                const int64_t s = mark_of(l.name, marks, n, l.settle_px, true);
+                if (s <= 0) continue;
+                const int64_t delta =
+                    (l.side > 0 ? (s - l.settle_px) : (l.settle_px - s)) * l.qty * l.mult / kClrPxScale;
+                if (delta != 0) {
+                    agg(l.name, l.ccy).realized_settle += delta;
+                    settled += delta;
+                }
+                l.settle_px = s;
+            }
+        }
+        day_settled = settled;
+        ClrDayStat d{};
+        d.day_seq = day_seq + 1;
+        d.settle_us = now;
+        const int64_t eq = has_nav ? last_equity : cash_balance();
+        d.equity = eq;
+        d.cash_balance = cash_balance();
+        d.unit_nav = last_nav;
+        d.realized = day_realized;
+        d.settled = settled;
+        d.fees = day_fees;
+        d.trades = day_trades;
+        d.turnover = day_turnover;
+        d.deposits = deposits;
+        d.withdrawals = withdrawals;
+        d.income = income;
+        d.expense = expense;
+        d.cum_nav = d.unit_nav + distributions_ppm;
+        d.pnl = eq - (has_pre ? pre_equity : cash_balance()) - flow_since_settle;
+        days.push_back(d);
+        pre_equity = d.equity;
+        has_pre = true;
+        flow_since_settle = 0;
+        settle_us = now;
+        ++day_seq;
+        day_realized = 0;
+        day_fees = 0;
+        day_trades = 0;
+        day_turnover = 0;
+        for (auto& l : lots) l.today = false;
+    }
+    static int64_t conv(int64_t v, int64_t fx) { return fx > 0 ? v * fx / kClrPpm : 0; }
+    ClearingReport expected_report(const ClrMark* marks, int n, uint8_t env, uint32_t acct) {
+        ClearingReport out{};
+        out.acct = acct;
+        out.env = env;
+        const int rows = static_cast<int>(aggs.size()) < kClrMaxNames ? static_cast<int>(aggs.size()) : kClrMaxNames;
+        for (int i = 0; i < rows; ++i) {
+            ClearingRow& r = out.row[i];
+            const Agg& a = aggs[static_cast<size_t>(i)];
+            const int64_t fx = rate(a.ccy);
+            r.name = a.name;
+            r.ccy = a.ccy;
+            r.fx_ppm = fx;
+            r.realized = a.realized;
+            r.realized_settle = a.realized_settle;
+            r.fees = a.fees;
+            r.commission = a.commission;
+            r.stamp = a.stamp;
+            r.trades = a.trades;
+            r.turnover = a.turnover;
+            int64_t mark = 0, settle_mark = 0;
+            for (const auto& l : lots) {
+                if (l.name != a.name || l.qty <= 0) continue;
+                mark = mark_of(a.name, marks, n, l.px, false);
+                settle_mark = mark_of(a.name, marks, n, l.settle_px, true);
+                if (l.side > 0) {
+                    const int64_t before = r.long_qty;
+                    r.long_qty += l.qty;
+                    r.avg_long = (r.avg_long * before + l.px * l.qty) / (r.long_qty > 0 ? r.long_qty : 1);
+                    if (l.today) r.long_today += l.qty;
+                    else r.long_yday += l.qty;
+                } else {
+                    const int64_t before = r.short_qty;
+                    r.short_qty += l.qty;
+                    r.avg_short = (r.avg_short * before + l.px * l.qty) / (r.short_qty > 0 ? r.short_qty : 1);
+                    if (l.today) r.short_today += l.qty;
+                    else r.short_yday += l.qty;
+                }
+                const int64_t close_delta = (l.side > 0 ? (mark - l.px) : (l.px - mark)) * l.qty * l.mult / kClrPxScale;
+                const int64_t settle_delta =
+                    (l.side > 0 ? (settle_mark - l.settle_px) : (l.settle_px - settle_mark)) * l.qty * l.mult /
+                    kClrPxScale;
+                r.unrealized += close_delta;
+                r.unrealized_settle += settle_delta;
+                r.margin += mark * l.qty * l.mult / kClrPxScale * l.margin_ppm / kClrPpm;
+                r.market_value += mark * l.qty * l.mult / kClrPxScale;
+            }
+            r.mark = mark;
+            r.settle_mark = settle_mark;
+            if (fx <= 0) ++out.fx_missing;
+            out.realized += conv(r.realized, fx);
+            out.realized_settle += conv(r.realized_settle, fx);
+            out.unrealized += conv(r.unrealized, fx);
+            out.unrealized_settle += conv(r.unrealized_settle, fx);
+            out.fees += conv(r.fees, fx);
+            out.margin += conv(r.margin, fx);
+            out.market_value += conv(r.market_value, fx);
+            out.commission += conv(r.commission, fx);
+            out.stamp += conv(r.stamp, fx);
+            out.turnover += conv(r.turnover, fx);
+        }
+        out.rows = rows;
+        out.stamp_us = 0;
+        out.cash_in = cash_in;
+        out.deposits = deposits;
+        out.withdrawals = withdrawals;
+        out.cash_balance = cash_balance();
+        out.cash_flow = out.realized - out.fees;
+        out.equity = out.cash_balance + out.cash_flow + out.unrealized;
+        out.available = out.equity - out.margin;
+        out.equity_settle = out.cash_balance + out.realized_settle - out.fees + out.unrealized_settle;
+        out.trades = trade_count;
+        out.day_realized = day_realized;
+        out.day_fees = day_fees;
+        out.day_trades = day_trades;
+        out.day_turnover = day_turnover;
+        out.day_settled = day_settled;
+        out.settle_us = settle_us;
+        out.day_seq = day_seq;
+        out.pre_equity = has_pre ? pre_equity : out.cash_balance;
+        out.today_pnl = out.equity - out.pre_equity - flow_since_settle;
+        out.net_flow = deposits - withdrawals + subs - redemptions;
+        out.total_pnl = out.equity - cash_in - out.net_flow;
+        out.income = income;
+        out.expense = expense;
+        out.mgmt_fee = mgmt_fee;
+        out.custody_fee = custody_fee;
+        out.sales_fee = sales_fee;
+        out.fin_interest = fin_interest;
+        out.shares = shares;
+        out.shares_in = shares_in;
+        out.shares_out = shares_out;
+        out.unit_nav = shares > 0 ? out.equity * kClrNavScale / shares : 0;
+        if (out.unit_nav > peak_nav) peak_nav = out.unit_nav;
+        out.peak_nav = peak_nav;
+        out.drawdown_ppm = peak_nav > 0 && out.unit_nav < peak_nav ? (peak_nav - out.unit_nav) * kClrPpm / peak_nav
+                                                                      : 0;
+        out.distributions_ppm = distributions_ppm;
+        out.cumulative_nav = out.unit_nav + distributions_ppm;
+        const int days_n = static_cast<int>(days.size()) < kClrMaxDays ? static_cast<int>(days.size()) : kClrMaxDays;
+        out.days = days_n;
+        for (int i = 0; i < days_n; ++i) out.day[i] = days[days.size() - static_cast<size_t>(days_n) + static_cast<size_t>(i)];
+        const int ring_n = static_cast<int>(moves.size()) < 64 ? static_cast<int>(moves.size()) : 64;
+        const int mv = ring_n < 8 ? ring_n : 8;
+        out.moves = mv;
+        for (int i = 0; i < mv; ++i) out.move[i] = moves[moves.size() - static_cast<size_t>(mv) + static_cast<size_t>(i)];
+        last_equity = out.equity;
+        last_nav = out.unit_nav;
+        has_nav = true;
+        return out;
+    }
+};
+
+void expect_clearing_report(const ClearingReport& got, const ClearingReport& exp, const char* phase) {
+    char msg[192];
+    auto chk = [&](bool ok, const char* field) {
+        if (ok) return;
+        std::snprintf(msg, sizeof msg, "clearing %s: %s", phase, field);
+        expect(false, msg);
+    };
+    chk(got.acct == exp.acct, "acct");
+    chk(got.env == exp.env, "env");
+    chk(got.rows == exp.rows, "rows");
+    chk(got.realized == exp.realized, "realized");
+    chk(got.unrealized == exp.unrealized, "unrealized");
+    chk(got.fees == exp.fees, "fees");
+    chk(got.margin == exp.margin, "margin");
+    chk(got.market_value == exp.market_value, "market_value");
+    chk(got.cash_in == exp.cash_in, "cash_in");
+    chk(got.cash_flow == exp.cash_flow, "cash_flow");
+    chk(got.equity == exp.equity, "equity");
+    chk(got.available == exp.available, "available");
+    chk(got.commission == exp.commission, "commission");
+    chk(got.stamp == exp.stamp, "stamp");
+    chk(got.trades == exp.trades, "trades");
+    chk(got.turnover == exp.turnover, "turnover");
+    chk(got.day_realized == exp.day_realized, "day_realized");
+    chk(got.day_fees == exp.day_fees, "day_fees");
+    chk(got.day_trades == exp.day_trades, "day_trades");
+    chk(got.day_turnover == exp.day_turnover, "day_turnover");
+    chk(got.settle_us == exp.settle_us, "settle_us");
+    chk(got.day_seq == exp.day_seq, "day_seq");
+    chk(got.deposits == exp.deposits, "deposits");
+    chk(got.withdrawals == exp.withdrawals, "withdrawals");
+    chk(got.cash_balance == exp.cash_balance, "cash_balance");
+    chk(got.realized_settle == exp.realized_settle, "realized_settle");
+    chk(got.unrealized_settle == exp.unrealized_settle, "unrealized_settle");
+    chk(got.equity_settle == exp.equity_settle, "equity_settle");
+    chk(got.pre_equity == exp.pre_equity, "pre_equity");
+    chk(got.today_pnl == exp.today_pnl, "today_pnl");
+    chk(got.total_pnl == exp.total_pnl, "total_pnl");
+    chk(got.day_settled == exp.day_settled, "day_settled");
+    chk(got.shares == exp.shares, "shares");
+    chk(got.unit_nav == exp.unit_nav, "unit_nav");
+    chk(got.peak_nav == exp.peak_nav, "peak_nav");
+    chk(got.drawdown_ppm == exp.drawdown_ppm, "drawdown_ppm");
+    chk(got.cumulative_nav == exp.cumulative_nav, "cumulative_nav");
+    chk(got.distributions_ppm == exp.distributions_ppm, "distributions_ppm");
+    chk(got.income == exp.income, "income");
+    chk(got.expense == exp.expense, "expense");
+    chk(got.mgmt_fee == exp.mgmt_fee, "mgmt_fee");
+    chk(got.custody_fee == exp.custody_fee, "custody_fee");
+    chk(got.sales_fee == exp.sales_fee, "sales_fee");
+    chk(got.fin_interest == exp.fin_interest, "fin_interest");
+    chk(got.shares_in == exp.shares_in, "shares_in");
+    chk(got.shares_out == exp.shares_out, "shares_out");
+    chk(got.net_flow == exp.net_flow, "net_flow");
+    chk(got.fx_missing == exp.fx_missing, "fx_missing");
+    chk(got.days == exp.days, "days");
+    chk(got.moves == exp.moves, "moves");
+    // Accounting identities hold on every report.
+    chk(got.cash_flow == got.realized - got.fees, "identity cash_flow");
+    chk(got.equity == got.cash_balance + got.cash_flow + got.unrealized, "identity equity");
+    chk(got.available == got.equity - got.margin, "identity available");
+    chk(got.equity_settle == got.cash_balance + got.realized_settle - got.fees + got.unrealized_settle,
+        "identity equity_settle");
+    chk(got.total_pnl == got.equity - got.cash_in - got.net_flow, "identity total_pnl");
+    for (int i = 0; i < exp.rows; ++i) {
+        const ClearingRow& a = got.row[i];
+        const ClearingRow& b = exp.row[i];
+        chk(a.name == b.name, "row.name");
+        chk(a.ccy == b.ccy, "row.ccy");
+        chk(a.fx_ppm == b.fx_ppm, "row.fx_ppm");
+        chk(a.long_qty == b.long_qty, "row.long_qty");
+        chk(a.short_qty == b.short_qty, "row.short_qty");
+        chk(a.long_today == b.long_today, "row.long_today");
+        chk(a.long_yday == b.long_yday, "row.long_yday");
+        chk(a.short_today == b.short_today, "row.short_today");
+        chk(a.short_yday == b.short_yday, "row.short_yday");
+        chk(a.avg_long == b.avg_long, "row.avg_long");
+        chk(a.avg_short == b.avg_short, "row.avg_short");
+        chk(a.realized == b.realized, "row.realized");
+        chk(a.realized_settle == b.realized_settle, "row.realized_settle");
+        chk(a.unrealized == b.unrealized, "row.unrealized");
+        chk(a.unrealized_settle == b.unrealized_settle, "row.unrealized_settle");
+        chk(a.margin == b.margin, "row.margin");
+        chk(a.market_value == b.market_value, "row.market_value");
+        chk(a.fees == b.fees, "row.fees");
+        chk(a.commission == b.commission, "row.commission");
+        chk(a.stamp == b.stamp, "row.stamp");
+        chk(a.trades == b.trades, "row.trades");
+        chk(a.turnover == b.turnover, "row.turnover");
+        chk(a.mark == b.mark, "row.mark");
+        chk(a.settle_mark == b.settle_mark, "row.settle_mark");
+    }
+    for (int i = 0; i < exp.days; ++i) {
+        const ClrDayStat& a = got.day[i];
+        const ClrDayStat& b = exp.day[i];
+        chk(a.day_seq == b.day_seq, "day.day_seq");
+        chk(a.settle_us == b.settle_us, "day.settle_us");
+        chk(a.equity == b.equity, "day.equity");
+        chk(a.cash_balance == b.cash_balance, "day.cash_balance");
+        chk(a.unit_nav == b.unit_nav, "day.unit_nav");
+        chk(a.realized == b.realized, "day.realized");
+        chk(a.settled == b.settled, "day.settled");
+        chk(a.fees == b.fees, "day.fees");
+        chk(a.trades == b.trades, "day.trades");
+        chk(a.turnover == b.turnover, "day.turnover");
+        chk(a.deposits == b.deposits, "day.deposits");
+        chk(a.withdrawals == b.withdrawals, "day.withdrawals");
+        chk(a.pnl == b.pnl, "day.pnl");
+        chk(a.income == b.income, "day.income");
+        chk(a.expense == b.expense, "day.expense");
+        chk(a.cum_nav == b.cum_nav, "day.cum_nav");
+    }
+    for (int i = 0; i < exp.moves; ++i) {
+        const ClrCashMove& a = got.move[i];
+        const ClrCashMove& b = exp.move[i];
+        chk(a.seq == b.seq, "move.seq");
+        chk(a.stamp_us == b.stamp_us, "move.stamp_us");
+        chk(a.kind == b.kind, "move.kind");
+        chk(a.ccy == b.ccy, "move.ccy");
+        chk(a.amount == b.amount, "move.amount");
+        chk(a.base_amount == b.base_amount, "move.base_amount");
+    }
+}
+
+void expect_fill_out(const ClrFillOut& got, const ClrFillOut& exp, const char* phase) {
+    char msg[160];
+    auto chk = [&](bool ok, const char* field) {
+        if (ok) return;
+        std::snprintf(msg, sizeof msg, "clearing %s: %s", phase, field);
+        expect(false, msg);
+    };
+    chk(got.realized == exp.realized, "fill.realized");
+    chk(got.realized_settle == exp.realized_settle, "fill.realized_settle");
+    chk(got.fee == exp.fee, "fill.fee");
+    chk(got.commission == exp.commission, "fill.commission");
+    chk(got.stamp == exp.stamp, "fill.stamp");
+    chk(got.open_fee == exp.open_fee, "fill.open_fee");
+    chk(got.close_fee == exp.close_fee, "fill.close_fee");
+    chk(got.closed_qty == exp.closed_qty, "fill.closed_qty");
+    chk(got.closed_today == exp.closed_today, "fill.closed_today");
+    chk(got.closed_yday == exp.closed_yday, "fill.closed_yday");
+    chk(got.opened_qty == exp.opened_qty, "fill.opened_qty");
+}
+
+void expect_cash_move(const ClrCashMove& got, const ClrCashMove& exp, const char* phase) {
+    char msg[160];
+    auto chk = [&](bool ok, const char* field) {
+        if (ok) return;
+        std::snprintf(msg, sizeof msg, "clearing %s: %s", phase, field);
+        expect(false, msg);
+    };
+    chk(got.seq == exp.seq, "cash.seq");
+    chk(got.stamp_us == exp.stamp_us, "cash.stamp_us");
+    chk(got.kind == exp.kind, "cash.kind");
+    chk(got.ccy == exp.ccy, "cash.ccy");
+    chk(got.amount == exp.amount, "cash.amount");
+    chk(got.base_amount == exp.base_amount, "cash.base_amount");
+}
+
+void expect_corp_out(const ClrCorpOut& got, const ClrCorpOut& exp, const char* phase) {
+    char msg[160];
+    auto chk = [&](bool ok, const char* field) {
+        if (ok) return;
+        std::snprintf(msg, sizeof msg, "clearing %s: %s", phase, field);
+        expect(false, msg);
+    };
+    chk(got.cash == exp.cash, "corp.cash");
+    chk(got.tax == exp.tax, "corp.tax");
+    chk(got.qty_added == exp.qty_added, "corp.qty_added");
+    chk(got.qty_removed == exp.qty_removed, "corp.qty_removed");
+    chk(got.applied == exp.applied, "corp.applied");
+    chk(got.short_blocked == exp.short_blocked, "corp.short_blocked");
+}
+
+// ---------------------------------------------------------------------------
+// 11. Clearing task board: bounded model check of the request state machine
+//     and pipeline synchronization invariants.
+// ---------------------------------------------------------------------------
+void check_clear_task_model() {
+    using namespace pitlane;
+    struct RefSlot {
+        uint32_t id{0};
+        uint8_t state{kTaskPending};
+        uint8_t mode{kTaskModeDaily};
+        uint16_t steps{kClearStepsAll};
+        int32_t date_from{0};
+        int32_t date_to{0};
+        uint32_t acct{0};
+    };
+    ClearTaskBoard<4> board;
+    board.reset();
+    std::vector<RefSlot> ref;
+    uint32_t next_id = 1;
+    uint64_t seed = 0x7a5b0a2d5eedull;
+    int transitions = 0;
+    auto is_terminal = [](uint8_t s) {
+        return s == kTaskDone || s == kTaskFailed || s == kTaskCancelled;
+    };
+    auto ref_find = [&](uint32_t id) -> RefSlot* {
+        for (auto& s : ref)
+            if (s.id == id) return &s;
+        return nullptr;
+    };
+    for (int iter = 0; iter < 800; ++iter) {
+        const int op = static_cast<int>(xorshift(seed) % 9);
+        const int64_t now = 1000 + iter;
+        if (op <= 1) {
+            ClearTaskReq req{};
+            req.action = kTaskActionStart;
+            req.mode = static_cast<uint8_t>(xorshift(seed) % 4);
+            req.steps = static_cast<uint16_t>(xorshift(seed) % 64);
+            req.date_from = static_cast<int32_t>(xorshift(seed) % 4) * 20260101;
+            req.date_to = static_cast<int32_t>(xorshift(seed) % 3) * 20260102;
+            req.acct = static_cast<uint32_t>(xorshift(seed) % 3);
+            bool exp_ok = true;
+            if (req.mode != kTaskModeRealSub && req.mode != kTaskModeDaily) exp_ok = false;
+            if (req.date_from > 0 && req.date_to > 0 && req.date_from > req.date_to) exp_ok = false;
+            const uint16_t steps = req.steps == 0 ? kClearStepsAll : req.steps;
+            if ((steps & ~kClearStepsAll) != 0) exp_ok = false;
+            if (exp_ok && ref.size() >= 4) {
+                size_t victim = ref.size();
+                for (size_t i = 0; i < ref.size(); ++i) {
+                    if (is_terminal(ref[i].state)) {
+                        victim = i;
+                        break;
+                    }
+                }
+                if (victim == ref.size()) exp_ok = false;
+                else ref.erase(ref.begin() + static_cast<std::ptrdiff_t>(victim));
+            }
+            if (exp_ok) {
+                RefSlot ns;
+                ns.id = next_id++;
+                ns.state = kTaskPending;
+                ns.mode = req.mode;
+                ns.steps = steps;
+                ns.date_from = req.date_from;
+                ns.date_to = req.date_to;
+                ns.acct = req.acct;
+                ref.push_back(ns);
+            }
+            uint32_t out_id = 0;
+            const bool got = board.submit(req, now, &out_id);
+            expect(got == exp_ok, "task submit accept");
+            if (got) expect(out_id == ref.back().id, "task submit id");
+        } else if (op == 2) {
+            const uint32_t id = static_cast<uint32_t>(1 + (xorshift(seed) % (next_id + 2)));
+            RefSlot* rs = ref_find(id);
+            const bool exp = rs && !is_terminal(rs->state);
+            const bool got = board.cancel_id(id, now);
+            expect(got == exp, "task cancel transition");
+            if (got) rs->state = kTaskCancelled;
+        } else if (op == 3) {
+            const uint32_t id = static_cast<uint32_t>(1 + (xorshift(seed) % (next_id + 2)));
+            RefSlot* rs = ref_find(id);
+            const bool exp = rs && rs->state == kTaskPending;
+            const bool got = board.start(id, now);
+            expect(got == exp, "task start transition");
+            if (got) rs->state = kTaskRunning;
+        } else if (op == 4 || op == 5) {
+            const uint32_t id = static_cast<uint32_t>(1 + (xorshift(seed) % (next_id + 2)));
+            const int step = static_cast<int>(xorshift(seed) % 7) - 1;
+            const uint16_t code = (xorshift(seed) % 3 == 0) ? 1 : 0;
+            ClearTaskSlot* slot = board.find(id);
+            const bool running = slot && slot->state == kTaskRunning;
+            const bool got = op == 4 ? board.complete_step(id, step, code, now)
+                                     : board.skip_step(id, step, code, now);
+            if (!running) expect(!got, "task step requires running task");
+            if (got && slot) {
+                const ClearPipelineOut sum = slot->pipeline.summary();
+                expect(slot->ok == sum.ok && slot->failed == sum.failed && slot->skipped == sum.skipped &&
+                           slot->blocked == sum.blocked && slot->pending == sum.pending &&
+                           slot->failed_mask == sum.failed_mask,
+                       "task summary synced");
+                if (sum.failed > 0 || slot->pipeline.failed()) {
+                    expect(slot->state == kTaskFailed, "task failed state");
+                    RefSlot* rs = ref_find(id);
+                    if (rs) rs->state = kTaskFailed;
+                } else if (slot->pipeline.done()) {
+                    expect(slot->state == kTaskDone, "task done state");
+                    RefSlot* rs = ref_find(id);
+                    if (rs) rs->state = kTaskDone;
+                } else {
+                    expect(slot->state == kTaskRunning, "task running after partial step");
+                }
+            }
+        } else if (op == 6) {
+            const uint32_t id = static_cast<uint32_t>(1 + (xorshift(seed) % (next_id + 2)));
+            const bool got = board.finalize(id, now, static_cast<uint32_t>(iter), static_cast<uint32_t>(iter / 3),
+                                            "final");
+            expect(got == (ref_find(id) != nullptr), "task finalize existing");
+            if (got) {
+                ClearTaskSlot* slot = board.find(id);
+                RefSlot* rs = ref_find(id);
+                expect(slot && slot->rows == static_cast<uint32_t>(iter) && slot->breaks == static_cast<uint32_t>(iter / 3),
+                       "task finalize counters");
+                if (slot && rs && rs->state == kTaskRunning) {
+                    const ClearPipelineOut sum = slot->pipeline.summary();
+                    if (sum.failed > 0 || slot->pipeline.failed()) rs->state = kTaskFailed;
+                    else if (slot->pipeline.done()) rs->state = kTaskDone;
+                }
+            }
+        } else if (op == 7) {
+            const uint32_t id = static_cast<uint32_t>(1 + (xorshift(seed) % (next_id + 2)));
+            const int step = static_cast<int>(xorshift(seed) % 7) - 1;
+            const bool got = board.begin_step(id, step, now);
+            if (!got) {
+                const RefSlot* rs = ref_find(id);
+                bool should = false;
+                if (rs && rs->state == kTaskRunning && step >= 0 && step < kClearStepCount) {
+                    ClearTaskSlot* sl = board.find(id);
+                    const uint8_t st = sl->pipeline.state(step);
+                    should = sl->pipeline.requested(step) &&
+                             (st == kClearStepPending || st == kClearStepFailed || st == kClearStepBlocked);
+                }
+                expect(!should, "task begin rejected for valid running step");
+            } else {
+                const ClearTaskSlot* slot = board.find(id);
+                expect(slot && slot->state == kTaskRunning && slot->pipeline.state(step) == kClearStepRunning,
+                       "task begin sets step running");
+            }
+        }
+        // Slot list, ordering, state, and pipeline invariants.
+        expect(board.count() == static_cast<int>(ref.size()), "task count matches model");
+        expect(board.next_id() == next_id, "task next_id monotonic");
+        for (size_t i = 0; i < ref.size(); ++i) {
+            const ClearTaskSlot& s = board.at(static_cast<int>(i));
+            expect(s.id == ref[i].id && s.state == ref[i].state, "task slot state matches model");
+            expect(s.state <= kTaskCancelled, "task state in domain");
+            if (is_terminal(s.state)) expect(s.ended_us >= s.created_us, "task terminal timing");
+            if (s.state == kTaskCancelled) expect(s.pipeline.requested() == 0, "task cancelled pipeline cleared");
+            if (s.state == kTaskPending) expect(s.pipeline.requested() != 0, "task pending pipeline requested");
+            expect(s.pipeline.requested() <= kClearStepsAll, "task pipeline step mask");
+        }
+        for (uint32_t id = 1; id < next_id; ++id) {
+            const bool in_ref = ref_find(id) != nullptr;
+            expect((board.find(id) != nullptr) == in_ref, "task find matches model");
+        }
+        ++transitions;
+    }
+    std::printf("[formal] clearing task transitions=%d\n", transitions);
+}
+
+// ---------------------------------------------------------------------------
+// 12. Federated clearing merge: conservation, tagging, error atomicity, and
+//     duplicate account-id retention across systems.
+// ---------------------------------------------------------------------------
+void check_federation_clearing_model() {
+    using namespace trading_ops;
+    uint64_t seed = 0xfedc1ea2c1eaull;
+    std::size_t nkeys = 0;
+    const char* const* keys = fed_clear_total_keys(nkeys);
+    expect(nkeys > 0 && nkeys <= 64, "federation total key capacity");
+    const char* const bad_pages[] = {
+        "",
+        "not json",
+        "[]",
+        "{\"code\":1,\"msg\":\"boom\"}",
+        "{\"code\":0}",
+        "{\"code\":0,\"accounts\":{}}",
+        "{\"code\":0,\"accounts\":[{\"id\":\"x\"}",
+    };
+    int good_pages = 0;
+    int bad_pages_n = 0;
+    for (int round = 0; round < 80; ++round) {
+        std::vector<FedJson> accounts;
+        long long stamp = 0;
+        FedClearTotals all;
+        long long direct_v[64]{};
+        bool direct_set[64]{};
+        long long direct_recon = 0;
+        long long direct_accounts = 0;
+        long long direct_stamp = 0;
+        const int sysn = 1 + static_cast<int>(xorshift(seed) % 4);
+        for (int s = 0; s < sysn; ++s) {
+            const std::string sys = "s" + std::to_string(s);
+            const std::string sname = "Sys" + std::to_string(s + 1);
+            const bool fail = (xorshift(seed) % 5 == 0);
+            if (fail) {
+                const char* body = bad_pages[xorshift(seed) % (sizeof bad_pages / sizeof bad_pages[0])];
+                const size_t old_n = accounts.size();
+                const long long old_stamp = stamp;
+                FedClearPageMerge pm = fed_clear_merge_page(body, sys, sname, accounts, stamp);
+                expect(!pm.ok && !pm.error.empty(), "federation bad page rejected with error");
+                expect(accounts.size() == old_n && stamp == old_stamp, "federation bad page atomic");
+                FedJson visited;
+                std::string err;
+                expect(!fed_json_visit_array(body, "accounts", [&](const FedJson&) {}, &visited, &err) &&
+                           !err.empty(),
+                       "federation visit bad page rejected");
+                ++bad_pages_n;
+                continue;
+            }
+            FedJson root;
+            root.type = FedJson::kObj;
+            fed_json_put(root, "code", fed_json_make_int(0));
+            FedJson arr;
+            arr.type = FedJson::kArr;
+            const int acct_n = 1 + static_cast<int>(xorshift(seed) % 3);
+            long long page_v[64]{};
+            bool page_set[64]{};
+            long long page_recon = 0;
+            long long page_stamp = 0;
+            int page_accounts = 0;
+            for (int a = 0; a < acct_n; ++a) {
+                FedJson obj;
+                obj.type = FedJson::kObj;
+                const std::string id = (round % 2 == 0) ? "default" : ("acct" + std::to_string(a));
+                fed_json_put(obj, "id", fed_json_make_str(id));
+                for (std::size_t k = 0; k < nkeys; ++k) {
+                    if (xorshift(seed) % 6 == 0) continue;
+                    const long long val = static_cast<long long>(xorshift(seed) % 20001) - 10000;
+                    fed_json_put(obj, keys[k], fed_json_make_int(val));
+                    page_set[k] = true;
+                    page_v[k] += val;
+                }
+                const long long rd = static_cast<long long>(xorshift(seed) % 11) - 5;
+                fed_json_put(obj, "recon_diff", fed_json_make_int(rd));
+                page_recon += rd;
+                const long long astamp = static_cast<long long>(xorshift(seed) % 1000000);
+                fed_json_put(obj, "stamp_us", fed_json_make_int(astamp));
+                if (astamp > page_stamp) page_stamp = astamp;
+                FedJson nested;
+                nested.type = FedJson::kArr;
+                nested.arr.push_back(fed_json_make_str("keep"));
+                fed_json_put(obj, "nested", std::move(nested));
+                arr.arr.push_back(std::move(obj));
+                ++page_accounts;
+            }
+            if (round % 7 == 0) {
+                FedJson scalar;
+                scalar.type = FedJson::kStr;
+                scalar.text = "skip";
+                arr.arr.push_back(std::move(scalar));
+            }
+            fed_json_put(root, "accounts", std::move(arr));
+            const std::string body = fed_json_dump(root);
+            const size_t old_n = accounts.size();
+            const long long old_stamp = stamp;
+            FedClearPageMerge pm = fed_clear_merge_page(body, sys, sname, accounts, stamp);
+            expect(pm.ok && pm.error.empty(), "federation good page accepted");
+            expect(pm.accounts == page_accounts && accounts.size() == old_n + static_cast<size_t>(page_accounts),
+                   "federation page account count");
+            expect(stamp == (page_stamp > old_stamp ? page_stamp : old_stamp), "federation page stamp max");
+            expect(pm.totals.accounts == page_accounts && pm.totals.recon_diff == page_recon,
+                   "federation page rollup counts");
+            for (std::size_t k = 0; k < nkeys; ++k) {
+                expect(pm.totals.set[k] == page_set[k] && pm.totals.v[k] == page_v[k],
+                       "federation page rollup field");
+            }
+            for (size_t i = old_n; i < accounts.size(); ++i) {
+                const FedJson& a = accounts[i];
+                const FedJson* orig_id = a.get("id");
+                expect(a.type == FedJson::kObj && orig_id && orig_id->type == FedJson::kStr, "tagged id preserved");
+                expect(fed_json_text(a.get("_sys")) == sys && fed_json_text(a.get("_sysName")) == sname,
+                       "tagged system identity");
+                expect(fed_json_text(a.get("_native_id")) == fed_json_text(orig_id), "tagged native id");
+                const FedJson* nested = a.get("nested");
+                expect(nested && nested->type == FedJson::kArr && nested->arr.size() == 1 &&
+                           fed_json_text(&nested->arr[0]) == "keep",
+                       "tagged nested field preserved");
+                int sys_keys = 0;
+                for (const auto& kv : a.obj)
+                    if (kv.first == "_sys") ++sys_keys;
+                expect(sys_keys == 1, "tagged routing key unique");
+            }
+            all.merge(pm.totals);
+            for (std::size_t k = 0; k < nkeys; ++k) {
+                if (!page_set[k]) continue;
+                direct_set[k] = true;
+                direct_v[k] += page_v[k];
+            }
+            direct_recon += page_recon;
+            direct_accounts += page_accounts;
+            direct_stamp = page_stamp > direct_stamp ? page_stamp : direct_stamp;
+            ++good_pages;
+            // The array visitor visits every object row (including ignored scalars).
+            int visited = 0;
+            std::string err;
+            expect(fed_json_visit_array(body, "accounts",
+                                        [&](const FedJson& v) {
+                                            if (v.type == FedJson::kObj) ++visited;
+                                        },
+                                        nullptr, &err),
+                   "federation visit good page");
+            expect(visited == page_accounts, "federation visit object count");
+        }
+        expect(all.accounts == direct_accounts && direct_accounts == static_cast<long long>(accounts.size()),
+               "federation merge account conservation");
+        expect(all.recon_diff == direct_recon, "federation merge recon conservation");
+        for (std::size_t k = 0; k < nkeys; ++k) {
+            expect(all.set[k] == direct_set[k] && all.v[k] == direct_v[k], "federation merge field conservation");
+        }
+        expect(stamp == direct_stamp, "federation merge stamp max");
+    }
+    // Duplicate native account ids from different systems remain distinguishable.
+    std::vector<FedJson> dup;
+    long long dup_stamp = 0;
+    for (int s = 0; s < 2; ++s) {
+        FedJson root;
+        root.type = FedJson::kObj;
+        fed_json_put(root, "code", fed_json_make_int(0));
+        FedJson arr;
+        arr.type = FedJson::kArr;
+        FedJson obj;
+        obj.type = FedJson::kObj;
+        fed_json_put(obj, "id", fed_json_make_str("default"));
+        fed_json_put(obj, "equity", fed_json_make_int(s == 0 ? 100 : 200));
+        arr.arr.push_back(std::move(obj));
+        fed_json_put(root, "accounts", std::move(arr));
+        FedClearPageMerge pm = fed_clear_merge_page(fed_json_dump(root), "node" + std::to_string(s + 1),
+                                                    "Node" + std::to_string(s + 1), dup, dup_stamp);
+        expect(pm.ok, "federation duplicate-id page");
+    }
+    expect(dup.size() == 2 && fed_json_text(dup[0].get("_sys")) == "node1" &&
+               fed_json_text(dup[1].get("_sys")) == "node2" &&
+               fed_json_text(dup[0].get("_native_id")) == "default" &&
+               fed_json_text(dup[1].get("_native_id")) == "default" &&
+               fed_json_i64(dup[0].get("equity")) == 100 && fed_json_i64(dup[1].get("equity")) == 200,
+           "federation duplicate native ids retained");
+    std::printf("[formal] federation clearing merge good_pages=%d bad_pages=%d\n", good_pages, bad_pages_n);
+}
+
+void check_clearing_model() {
+    using namespace pitlane;
+    // Phase A: exhaustive bounded action sequences (7^4) on one product.
+    const int alphabet = 7;
+    int exhaustive_steps = 0;
+    for (int code = 0; code < 2401; ++code) {
+        ClearingBook book;
+        book.reset(1, 0);
+        RefClearing ref;
+        book.set_cash(1000000);
+        ref.set_cash(1000000);
+        book.set_shares(1000);
+        ref.set_shares(1000);
+        const ClrMark report_marks[1]{{1, 103000, 101000}};
+        int rem = code;
+        for (int step = 0; step < 4; ++step) {
+            const int act = rem % alphabet;
+            rem /= alphabet;
+            const int64_t now = 1000000 + step + 1;
+            if (act == 0 || act == 1 || act == 2 || act == 3) {
+                ClrFillIn f{};
+                f.acct = 1;
+                f.name = 1;
+                f.ccy = 0;
+                if (act == 0) {
+                    f.side = 1;
+                    f.qty = 3;
+                    f.px = 100000;
+                    f.mult = 10;
+                    f.margin_ppm = 100000;
+                    f.fee_ppm = 200;
+                } else if (act == 1) {
+                    f.side = 2;
+                    f.qty = 2;
+                    f.px = 101000;
+                    f.mult = 10;
+                    f.margin_ppm = 100000;
+                    f.fee_ppm = 200;
+                    f.close_fee_ppm = 100;
+                    f.close_today_fee_ppm = 300;
+                    f.stamp_ppm = 1000;
+                    f.allow_short = true;
+                } else if (act == 2) {
+                    f.side = 1;
+                    f.qty = 1;
+                    f.px = 102000;
+                    f.mult = 10;
+                    f.margin_ppm = 100000;
+                    f.fee_ppm = 150;
+                    f.min_fee = 500;
+                    f.allow_short = true;
+                } else {
+                    f.side = 2;
+                    f.qty = 5;
+                    f.px = 99000;
+                    f.mult = 10;
+                    f.margin_ppm = 100000;
+                    f.fee_ppm = 200;
+                    f.close_fee_ppm = 100;
+                    f.close_today_fee_ppm = 300;
+                    f.stamp_ppm = 500;
+                    f.allow_short = true;
+                }
+                const ClrFillOut got = book.apply(f, now);
+                const ClrFillOut exp = ref.apply(f, now);
+                expect_fill_out(got, exp, "exhaustive");
+            } else if (act == 4) {
+                const ClrMark sm[1]{{1, 101500, 101800}};
+                book.settle(now, sm, 1);
+                ref.settle(now, sm, 1);
+            } else if (act == 5) {
+                const ClrCashMove got = book.deposit(5000, 0, now);
+                const ClrCashMove exp = ref.book_cash(kClrDeposit, 5000, 0, now);
+                expect_cash_move(got, exp, "exhaustive");
+            } else {
+                const ClrCashMove got = book.withdraw(2000, 0, now);
+                const ClrCashMove exp = ref.book_cash(kClrWithdraw, 2000, 0, now);
+                expect_cash_move(got, exp, "exhaustive");
+            }
+            ClearingReport got{};
+            book.report(report_marks, 1, 1, got);
+            const ClearingReport exp = ref.expected_report(report_marks, 1, 1, 1);
+            expect_clearing_report(got, exp, "exhaustive");
+            ++exhaustive_steps;
+        }
+    }
+    std::printf("[formal] clearing exhaustive steps=%d\n", exhaustive_steps);
+
+    // Phase B: randomized full-feature trace with multi-product / multi-currency.
+    ClearingBook book;
+    book.reset(7, 0);
+    RefClearing ref;
+    book.set_cash(5000000);
+    ref.set_cash(5000000);
+    book.set_shares(1000);
+    ref.set_shares(1000);
+    const int usd = book.ccy_id("USD");
+    expect(usd > 0, "clearing USD ccy slot");
+    ref.register_ccy(usd);
+    book.set_rate(static_cast<uint8_t>(usd), 7200000);
+    ref.set_rate(usd, 7200000);
+    uint64_t seed = 0xc1ea2f00d5eedull;
+    int events = 0;
+    std::vector<std::pair<uint32_t, int64_t>> corp_hist;
+    for (int iter = 0; iter < 700; ++iter) {
+        const int op = static_cast<int>(xorshift(seed) % 100);
+        const int64_t now = 2000000 + iter * 1000;
+        if (op < 55) {
+            ClrFillIn f{};
+            f.acct = 7;
+            f.name = 1 + static_cast<uint32_t>(xorshift(seed) % 3);
+            f.side = static_cast<uint8_t>(1 + (xorshift(seed) % 2));
+            f.qty = static_cast<int64_t>(1 + (xorshift(seed) % 10));
+            f.px = static_cast<int64_t>(80000 + (xorshift(seed) % 50000));
+            const int mv = static_cast<int>(xorshift(seed) % 3);
+            f.mult = mv == 0 ? 1 : (mv == 1 ? 10 : 100);
+            const int mm = static_cast<int>(xorshift(seed) % 3);
+            f.margin_ppm = mm == 0 ? 0 : (mm == 1 ? 100000 : 200000);
+            const int fp = static_cast<int>(xorshift(seed) % 3);
+            f.fee_ppm = fp == 0 ? 0 : (fp == 1 ? 100 : 300);
+            f.close_fee_ppm = (xorshift(seed) % 2) ? -1 : static_cast<int64_t>(50 + (xorshift(seed) % 200));
+            f.close_today_fee_ppm = (xorshift(seed) % 3) ? -1 : static_cast<int64_t>(300 + (xorshift(seed) % 200));
+            f.stamp_ppm = (xorshift(seed) % 3) ? 0 : 500;
+            f.min_fee = (xorshift(seed) % 4) ? 0 : 300;
+            f.allow_short = (xorshift(seed) % 3) != 0;
+            f.ccy = (xorshift(seed) % 4 == 0) ? static_cast<uint8_t>(usd) : 0;
+            const ClrFillOut got = book.apply(f, now);
+            const ClrFillOut exp = ref.apply(f, now);
+            expect_fill_out(got, exp, "random");
+        } else if (op < 67) {
+            const uint8_t kind = (xorshift(seed) % 2) ? kClrDeposit : kClrWithdraw;
+            const int64_t amt = (xorshift(seed) % 5 == 0) ? static_cast<int64_t>(0 - (xorshift(seed) % 5))
+                                                           : static_cast<int64_t>(100 + (xorshift(seed) % 5000));
+            const uint8_t ccy = (xorshift(seed) % 4 == 0) ? static_cast<uint8_t>(usd) : 0;
+            const ClrCashMove got = ref.book_cash(kind, amt, ccy, now);
+            const ClrCashMove real = kind == kClrDeposit ? book.deposit(amt, ccy, now) : book.withdraw(amt, ccy, now);
+            expect_cash_move(real, got, "random");
+            if (iter == 200) {
+                book.set_rate(static_cast<uint8_t>(usd), 0);
+                ref.set_rate(usd, 0);
+                const ClrCashMove bad = book.deposit(1000, static_cast<uint8_t>(usd), now + 1);
+                const ClrCashMove bad_ref = ref.book_cash(kClrDeposit, 1000, static_cast<uint8_t>(usd), now + 1);
+                expect_cash_move(bad, bad_ref, "missing fx");
+                book.set_rate(static_cast<uint8_t>(usd), 7200000);
+                ref.set_rate(usd, 7200000);
+            }
+        } else if (op < 75) {
+            const int64_t amt = static_cast<int64_t>(xorshift(seed) % 500) - 200;
+            if (xorshift(seed) % 2) {
+                const uint8_t kind = static_cast<uint8_t>(1 + (xorshift(seed) % 4));
+                book.accrue_expense(kind, amt, now);
+                ref.accrue_expense(kind, amt, now);
+            } else {
+                book.accrue_interest(amt, now);
+                ref.accrue_interest(amt, now);
+            }
+        } else if (op < 83) {
+            const int64_t sh = static_cast<int64_t>(1 + (xorshift(seed) % 100));
+            const bool do_sub = (xorshift(seed) % 2) != 0;
+            const bool real = do_sub ? book.subscribe(sh, now) : book.redeem(sh, now);
+            const bool exp = do_sub ? ref.subscribe(sh, now) : ref.redeem(sh, now);
+            expect(real == exp, "clearing subscribe/redeem return");
+        } else if (op < 92) {
+            ClrCorp c{};
+            c.name = 1 + static_cast<uint32_t>(xorshift(seed) % 3);
+            if (!corp_hist.empty() && (xorshift(seed) % 4 == 0)) {
+                size_t back = 1 + static_cast<size_t>(xorshift(seed) % 8);
+                if (back > corp_hist.size()) back = corp_hist.size();
+                const auto& h = corp_hist[corp_hist.size() - back];
+                c.name = h.first;
+                c.event_id = h.second;
+            } else {
+                c.event_id = ++events;
+                corp_hist.push_back({c.name, c.event_id});
+            }
+            c.kind = static_cast<uint8_t>(1 + (xorshift(seed) % 5));
+            c.per10_cash = static_cast<int64_t>(xorshift(seed) % 1000);
+            c.per10_stock = static_cast<int64_t>(xorshift(seed) % 20);
+            static const int64_t ratios[7][2] = {{1, 1}, {2, 1}, {1, 2}, {3, 2}, {0, 1}, {1, 0}, {5, 1}};
+            const int ri = static_cast<int>(xorshift(seed) % 7);
+            c.num = ratios[ri][0];
+            c.den = ratios[ri][1];
+            c.tax_ppm = (xorshift(seed) % 2) ? 100000 : 50000;
+            const ClrCorpOut got = book.apply_corp(c, now);
+            const ClrCorpOut exp = ref.apply_corp(c, now);
+            expect_corp_out(got, exp, "random");
+        } else {
+            ClrMark marks[3]{};
+            int nm = 0;
+            const int mask = static_cast<int>(xorshift(seed) % 8);
+            for (int i = 0; i < 3; ++i) {
+                if (!(mask & (1 << i))) continue;
+                marks[nm].name = static_cast<uint32_t>(i + 1);
+                const int64_t l = (xorshift(seed) % 6 == 0) ? 0 : static_cast<int64_t>(80000 + (xorshift(seed) % 60000));
+                marks[nm].last = l;
+                marks[nm].settle = (xorshift(seed) % 3 == 0)
+                                       ? 0
+                                       : static_cast<int64_t>(80000 + (xorshift(seed) % 60000));
+                ++nm;
+            }
+            book.settle(now, marks, nm);
+            ref.settle(now, marks, nm);
+        }
+        ClrMark rmarks[3]{};
+        const int nmask = static_cast<int>(xorshift(seed) % 8);
+        int rn = 0;
+        for (int i = 0; i < 3; ++i) {
+            if (!(nmask & (1 << i)) && iter != 0) continue;
+            rmarks[rn].name = static_cast<uint32_t>(i + 1);
+            rmarks[rn].last = (xorshift(seed) % 8 == 0) ? 0 : static_cast<int64_t>(80000 + (xorshift(seed) % 60000));
+            rmarks[rn].settle = (xorshift(seed) % 3 == 0) ? 0
+                                                          : static_cast<int64_t>(80000 + (xorshift(seed) % 60000));
+            ++rn;
+        }
+        ClearingReport got{};
+        book.report(rmarks, rn, 1, got);
+        const ClearingReport exp = ref.expected_report(rmarks, rn, 1, 7);
+        expect_clearing_report(got, exp, "random");
+    }
+    // Ring and reconcile behaviour after the random trace.
+    ClrMark final_marks[3]{{1, 100000, 99000}, {2, 105000, 104000}, {3, 95000, 96000}};
+    ClearingReport rep{};
+    book.report(final_marks, 3, 1, rep);
+    const ClearingReport ref_rep = ref.expected_report(final_marks, 3, 1, 7);
+    expect_clearing_report(rep, ref_rep, "post-random");
+    ClrTrade tr[200]{};
+    const int nt = book.trades_since(0, tr, 200);
+    const int exp_ring = static_cast<int>(ref.trades.size()) < 64 ? static_cast<int>(ref.trades.size()) : 64;
+    expect(nt == exp_ring, "clearing trades ring count");
+    if (nt == exp_ring) {
+        const size_t base = ref.trades.size() - static_cast<size_t>(nt);
+        for (int i = 0; i < nt; ++i) {
+            const ClrTrade& a = tr[i];
+            const ClrTrade& b = ref.trades[base + static_cast<size_t>(i)];
+            expect(a.seq == b.seq && a.name == b.name && a.side == b.side && a.qty == b.qty && a.px == b.px &&
+                       a.fee == b.fee && a.realized == b.realized && a.closed_today == b.closed_today &&
+                       a.closed_yday == b.closed_yday,
+                   "clearing trades ring entry");
+        }
+    }
+    const int64_t since = book.trade_seq() - 10;
+    ClrTrade tail[200]{};
+    const int ntail = book.trades_since(since, tail, 200);
+    expect(ntail == 10, "clearing trades_since tail");
+    if (ntail > 0) expect(tail[0].seq == since + 1 && tail[ntail - 1].seq == book.trade_seq(), "clearing trades seq order");
+    ClrCashMove cm[200]{};
+    const int ncm = book.cash_moves_since(0, cm, 200);
+    const int exp_cm = static_cast<int>(ref.moves.size()) < 64 ? static_cast<int>(ref.moves.size()) : 64;
+    expect(ncm == exp_cm, "clearing cash ring count");
+    if (ncm > 0 && exp_cm == ncm) {
+        const size_t base = ref.moves.size() - static_cast<size_t>(ncm);
+        expect(cm[0].seq == ref.moves[base].seq && cm[ncm - 1].seq == ref.moves.back().seq,
+               "clearing cash ring sequence");
+    }
+    // Day ring capacity: 40 settles leave the newest 32 days.
+    for (int i = 0; i < 40; ++i) {
+        ClrMark sm[3]{{1, 100000 + i * 10, 100000 + i * 10},
+                      {2, 105000 + i * 10, 105000 + i * 10},
+                      {3, 95000 + i * 10, 95000 + i * 10}};
+        book.settle(5000000 + i * 1000000, sm, 3);
+        ref.settle(5000000 + i * 1000000, sm, 3);
+    }
+    ClearingReport dreport{};
+    book.report(final_marks, 3, 1, dreport);
+    const ClearingReport dref = ref.expected_report(final_marks, 3, 1, 7);
+    expect_clearing_report(dreport, dref, "day-ring");
+    expect(dreport.days == kClrMaxDays, "clearing day ring capped");
+    // Reconcile: matching, differing, PMS-only, and other-account rows.
+    Pms<32> pms;
+    const int64_t q1 = ref.net_qty(1);
+    if (q1 >= 0) {
+        expect(pms.seed(7, 1, q1, 0, 0, 0, q1 > 0 ? 100000 : 0, 0), "pms seed name1");
+    } else {
+        expect(pms.seed(7, 1, 0, 0, -q1, 0, 0, 100000), "pms seed name1 short");
+    }
+    const int64_t q2 = ref.net_qty(2) + 5;
+    if (q2 >= 0) {
+        expect(pms.seed(7, 2, q2, 0, 0, 0, q2 > 0 ? 100000 : 0, 0), "pms seed name2");
+    } else {
+        expect(pms.seed(7, 2, 0, 0, -q2, 0, 0, 100000), "pms seed name2 short");
+    }
+    expect(pms.seed(7, 99, 7, 0, 0, 0, 90000, 0), "pms seed name99");
+    expect(pms.seed(8, 1, 3, 0, 0, 0, 90000, 0), "pms seed other acct");
+    ClearingReport recon_rep{};
+    book.report(final_marks, 3, 1, recon_rep);
+    book.reconcile(pms, 7, recon_rep);
+    int exp_diff = 0;
+    int exp_rows = 0;
+    for (const auto& a : ref.aggs) {
+        if (exp_rows >= kClrMaxNames) break;
+        const int64_t clr = ref.net_qty(a.name);
+        const PmsPos* p = pms.find(7, a.name);
+        const int64_t pm = p ? p->long_qty - p->short_qty : 0;
+        expect(recon_rep.recon[exp_rows].name == a.name && recon_rep.recon[exp_rows].clr_qty == clr &&
+                   recon_rep.recon[exp_rows].pms_qty == pm && recon_rep.recon[exp_rows].diff == clr - pm,
+               "clearing reconcile agg row");
+        if (clr - pm != 0) ++exp_diff;
+        ++exp_rows;
+    }
+    if (exp_rows < kClrMaxNames && pms.find(7, 99)) {
+        expect(recon_rep.recon[exp_rows].name == 99 && recon_rep.recon[exp_rows].clr_qty == 0 &&
+                   recon_rep.recon[exp_rows].pms_qty == 7 && recon_rep.recon[exp_rows].diff == -7,
+               "clearing reconcile pms-only row");
+        ++exp_diff;
+        ++exp_rows;
+    }
+    expect(recon_rep.recon_rows == exp_rows, "clearing reconcile rows");
+    expect(recon_rep.recon_diff_rows == exp_diff, "clearing reconcile diff rows");
+    // ClearingBoard double buffer round trip.
+    ClearingBoard board;
+    for (int i = 0; i < 20; ++i) {
+        ClearingReport snap = dreport;
+        snap.acct = static_cast<uint32_t>(i);
+        snap.cash_in = dreport.cash_in + i;
+        board.publish(snap);
+    }
+    ClearingReport snap{};
+    expect(board.read(snap), "clearing board read");
+    expect(snap.acct == 19 && snap.cash_in == dreport.cash_in + 19 && snap.equity == dreport.equity,
+           "clearing board latest snapshot");
+    // Seed / rebase / set_shares baseline semantics.
+    ClearingBook seeded;
+    seeded.reset(9, 0);
+    seeded.set_cash(100000);
+    ClearingReport sr{};
+    seeded.report(nullptr, 0, 0, sr);
+    expect(sr.equity == 100000 && sr.pre_equity == 100000 && sr.today_pnl == 0, "clearing opening report");
+    seeded.set_shares(1000);
+    seeded.seed_lot(5, -1, 2, 150000, 10, 100000, 0, false);
+    const ClrMark smarks[1]{{5, 140000, 145000}};
+    seeded.report(smarks, 1, 0, sr);
+    expect(sr.rows == 1 && sr.row[0].name == 5 && sr.row[0].short_qty == 2 && sr.row[0].short_yday == 2 &&
+               sr.row[0].short_today == 0 && sr.row[0].avg_short == 150000 && sr.row[0].unrealized == 20 &&
+               sr.row[0].unrealized_settle == 10 && sr.row[0].margin == 28,
+           "clearing seeded lot report");
+    expect(sr.shares == 1000 && sr.unit_nav == sr.equity * kClrNavScale / 1000, "clearing seeded NAV");
+    seeded.rebase_capital(200000, 200000);
+    seeded.report(smarks, 1, 0, sr);
+    expect(sr.cash_in == 200000 && sr.pre_equity == 200000, "clearing rebase capital");
+    // Boundary rejects leave state untouched.
+    ClearingBook guarded;
+    guarded.reset(3, 0);
+    guarded.set_cash(10000);
+    ClearingReport g0{};
+    guarded.report(nullptr, 0, 0, g0);
+    ClrFillIn badf{};
+    badf.acct = 3;
+    badf.name = 1;
+    badf.side = 1;
+    badf.qty = 0;
+    badf.px = 100000;
+    const ClrFillOut bo = guarded.apply(badf, 1);
+    expect(bo.fee == 0 && bo.opened_qty == 0 && bo.closed_qty == 0, "clearing reject zero qty fill");
+    const ClrCashMove bw = guarded.withdraw(20000, 0, 2);
+    expect(bw.seq == 0 && bw.amount == 0, "clearing reject overdraw");
+    const ClrCashMove bz = guarded.deposit(0, 0, 3);
+    expect(bz.seq == 0, "clearing reject zero deposit");
+    ClrCorp badc{};
+    badc.name = 1;
+    badc.event_id = 1;
+    badc.kind = kClrMerge;
+    badc.num = 2;
+    badc.den = 1;
+    expect(!guarded.apply_corp(badc, 4).applied, "clearing reject expanding merge");
+    ClearingReport g1{};
+    guarded.report(nullptr, 0, 0, g1);
+    expect(g0.equity == g1.equity && g0.cash_balance == g1.cash_balance && g1.rows == 0, "clearing rejects leave state");
+    std::printf("[formal] clearing random trace ops=700\n");
+}
+
 }  // namespace
 
 int main() {
@@ -1196,6 +2664,9 @@ int main() {
     check_backtest_report_model();
     check_config_diff_model();
     check_option_model();
+    check_clear_task_model();
+    check_federation_clearing_model();
+    check_clearing_model();
     if (g_fails != 0) {
         std::fprintf(stderr, "formal verification checks failed: %d\n", g_fails);
         return 1;

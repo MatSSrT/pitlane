@@ -172,6 +172,30 @@ int main() {
     check(trading_ops::fed_json_string("{\"token\":\"tok-local-1\",\"x\":1}", "token") == "tok-local-1",
           "json token extraction");
 
+    // URL parsing covers IPv4, hostnames, base paths, and bracketed IPv6
+    // literals so a clearing node can live on another interface or address.
+    {
+        trading_ops::FedUrl u;
+        check(trading_ops::fed_parse_url("http://127.0.0.1:8080/prefix/", u) && u.host == "127.0.0.1" &&
+                  u.port == 8080 && u.base == "/prefix",
+              "url parses ipv4 host, port, base");
+        check(trading_ops::fed_parse_url("http://node-b.internal", u) && u.host == "node-b.internal" && u.port == 80 &&
+                  u.base.empty(),
+              "url parses hostname with default port");
+        check(trading_ops::fed_parse_url("https://10.0.0.5:18443/api", u) && u.host == "10.0.0.5" &&
+                  u.port == 18443 && u.base == "/api",
+              "url parses tunnel https form");
+        check(trading_ops::fed_parse_url("http://[::1]:8123/api/", u) && u.host == "::1" && u.port == 8123 &&
+                  u.base == "/api",
+              "url parses bracketed ipv6 with port");
+        check(trading_ops::fed_parse_url("http://[fe80::2]/", u) && u.host == "fe80::2" && u.port == 80 &&
+                  u.base.empty(),
+              "url parses bracketed ipv6 default port");
+        check(!trading_ops::fed_parse_url("http://[::1", u) && !trading_ops::fed_parse_url("http://host:99999", u) &&
+                  !trading_ops::fed_parse_url("http://host:abc", u) && !trading_ops::fed_parse_url("http://", u),
+              "url rejects malformed host/port");
+    }
+
     // Forwarded calls carry the local route's own permission requirement, so
     // the remote service account cannot widen what the local role may do.
     check(trading_ops::fed_required_perm("GET", "/api/status") == pitlane::kPermMarket, "perm status is market");

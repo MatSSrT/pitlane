@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <string>
 #include <utility>
 #include <vector>
@@ -382,6 +383,19 @@ struct FedClearTotals {
         }
     }
 
+    void merge(const FedClearTotals& o) {
+        accounts += o.accounts;
+        recon_diff += o.recon_diff;
+        std::size_t n = 0;
+        const char* const* keys = fed_clear_total_keys(n);
+        (void)keys;
+        for (std::size_t i = 0; i < 64 && i < n; ++i) {
+            if (!o.set[i]) continue;
+            set[i] = true;
+            v[i] += o.v[i];
+        }
+    }
+
     void write(std::string& out) const {
         out += "{";
         out += "\"accounts\":" + std::to_string(accounts);
@@ -408,6 +422,59 @@ inline void fed_clear_tag_account(FedJson& row, const std::string& sys, const st
     fed_json_put(row, "_sys", fed_json_make_str(sys));
     fed_json_put(row, "_sysName", fed_json_make_str(sys_name));
     fed_json_put(row, "_native_id", std::move(native));
+}
+
+struct FedClearPageMerge {
+    bool ok{false};
+    int accounts{0};
+    std::string error;
+    FedClearTotals totals;
+};
+
+// Parses one system's clearing page and stages the tagged account rows. The
+// caller's vectors are only mutated when the page is valid, so an offline or
+// malformed remote can never leave a half-merged account list.
+inline FedClearPageMerge fed_clear_merge_page(const std::string& body, const std::string& sys,
+                                              const std::string& sys_name, std::vector<FedJson>& accounts,
+                                              long long& stamp_us) {
+    FedClearPageMerge res;
+    FedJson root;
+    if (!fed_json_parse(body, root) || root.type != FedJson::kObj) {
+        res.error = "invalid JSON response";
+        return res;
+    }
+    const FedJson* code = root.get("code");
+    if (code && code->type == FedJson::kNum && code->i64 != 0) {
+        const FedJson* msg = root.get("msg");
+        res.error = msg && msg->type == FedJson::kStr ? msg->text : ("error code " + code->text);
+        return res;
+    }
+    const FedJson* arr = root.get("accounts");
+    if (!arr || arr->type != FedJson::kArr) {
+        res.error = "missing accounts";
+        return res;
+    }
+    std::vector<FedJson> staged;
+    staged.reserve(arr->arr.size());
+    long long local_stamp = stamp_us;
+    FedClearTotals totals;
+    for (const auto& a0 : arr->arr) {
+        if (a0.type != FedJson::kObj) continue;
+        totals.add_account(a0);
+        if (const auto* st = a0.get("stamp_us")) {
+            if (st->type == FedJson::kNum && st->i64 > local_stamp) local_stamp = st->i64;
+        }
+        FedJson a = a0;
+        fed_clear_tag_account(a, sys, sys_name);
+        staged.push_back(std::move(a));
+    }
+    res.accounts = static_cast<int>(staged.size());
+    accounts.insert(accounts.end(), std::make_move_iterator(staged.begin()),
+                    std::make_move_iterator(staged.end()));
+    stamp_us = local_stamp;
+    res.totals = totals;
+    res.ok = true;
+    return res;
 }
 
 // Extracts the objects of a top-level array field (e.g. "accounts", "tasks").

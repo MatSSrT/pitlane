@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """End-to-end check for multi-system clearing coordination.
 
-Starts two real paper consoles on loopback, points the first at the second via
-systems.conf, and asserts that the federation clearing endpoints merge snapshots,
-run/settle/pipeline/tasks/reports/history/trades across both systems, keep
-per-system success/failure statuses, and route targeted task actions by system.
+Starts two real paper consoles in separate working directories, binds the
+remote node on a non-loopback local interface when available (otherwise
+127.0.0.2), points the first at the second via systems.conf, and asserts that
+the federation clearing endpoints merge snapshots, run/settle/pipeline/tasks/
+reports/history/trades across both systems, keep per-system success/failure
+statuses, and route targeted task actions by system or account prefix.
 """
 
 import json
@@ -29,12 +31,34 @@ def check(cond, what):
     sys.stderr.write("fail: %s\n" % what)
 
 
-def free_port():
+def free_port(host="127.0.0.1"):
     s = socket.socket()
-    s.bind(("127.0.0.1", 0))
+    s.bind((host, 0))
     p = s.getsockname()[1]
     s.close()
     return p
+
+
+def local_addr():
+    """Return a non-loopback IPv4 address of this host when one exists."""
+    for target in (("192.0.2.1", 9), ("8.8.8.8", 80)):
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.connect(target)
+            addr = s.getsockname()[0]
+            if addr and not addr.startswith("127."):
+                return addr
+        except OSError:
+            pass
+        finally:
+            s.close()
+    try:
+        addr = socket.gethostbyname(socket.gethostname())
+        if addr and not addr.startswith("127."):
+            return addr
+    except OSError:
+        pass
+    return "127.0.0.2"
 
 
 def write(path, text):
@@ -44,7 +68,8 @@ def write(path, text):
 
 
 class Client:
-    def __init__(self, port):
+    def __init__(self, host, port):
+        self.host = host
         self.port = port
         self.token = ""
 
@@ -56,7 +81,7 @@ class Client:
             headers["Content-Type"] = "application/json"
         if self.token:
             headers["Authorization"] = "Bearer " + self.token
-        r = urllib.request.Request("http://127.0.0.1:%d%s" % (self.port, path),
+        r = urllib.request.Request("http://%s:%d%s" % (self.host, self.port, path),
                                    data=data, headers=headers, method=method)
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         try:
@@ -128,28 +153,31 @@ def main():
         b = os.path.join(tmp, "nodeB")
         make_node(a, src, "NodeA", "acct-a")
         make_node(b, src, "NodeB", "acct-b")
-        port_b = free_port()
-        port_a = free_port()
+        remote_host = local_addr()
+        port_b = free_port(remote_host)
+        port_a = free_port("127.0.0.1")
         pb = subprocess.Popen(
-            [binary, "--full", "--web", str(port_b), "--web-bind", "127.0.0.1",
+            [binary, "--full", "--web", str(port_b), "--web-bind", remote_host,
              "--ops-conf", os.path.join(b, "run", "ops.conf"), os.path.join(b, "paper.conf")],
             cwd=b, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         procs.append(pb)
-        cb = Client(port_b)
+        cb = Client(remote_host, port_b)
         check(cb.login(), "nodeB console login")
         if not cb.token:
             sys.stderr.write((pb.stdout.read() if pb.stdout else "")[-2000:] + "\n")
             return 1
 
-        # Configure the coordinator (A) with B as a same-mode remote system.
+        # Configure the coordinator (A) with B as a same-mode remote system on
+        # a different interface/address than coordinator loopback.
         write(os.path.join(a, "run", "systems.conf"),
-              "system = nodeB NodeB http://127.0.0.1:%d test user=admin password=pitlane-new\n" % port_b)
+              "system = nodeB NodeB http://%s:%d test user=admin password=pitlane-new\n"
+              % (remote_host, port_b))
         pa = subprocess.Popen(
             [binary, "--full", "--web", str(port_a), "--web-bind", "127.0.0.1",
              "--ops-conf", os.path.join(a, "run", "ops.conf"), os.path.join(a, "paper.conf")],
             cwd=a, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         procs.append(pa)
-        ca = Client(port_a)
+        ca = Client("127.0.0.1", port_a)
         check(ca.login(), "nodeA console login")
         if not ca.token:
             sys.stderr.write((pa.stdout.read() if pa.stdout else "")[-2000:] + "\n")
@@ -181,6 +209,9 @@ def main():
         check(len(paths) == 2 and {x.get("sys") for x in paths} == {"local", "nodeB"},
               "run returned one path per system: %s" % paths)
         for p in paths:
+            # On separate nodes the CSV only exists on the owning node; in this
+            # single-host test both directories are local, so verify ownership
+            # and existence there without assuming a shared filesystem.
             check(bool(p.get("path")) and os.path.exists(p["path"]), "run path exists: %s" % p)
             node = b if p.get("sys") == "nodeB" else a
             check(os.path.abspath(p.get("path", "")).startswith(os.path.abspath(node)),
@@ -243,6 +274,17 @@ def main():
         st, j = ca.req("POST", "/api/federation/clearing/task", {"action": "run", "id": nid})
         check(st == 400 and j.get("code") == 1 and "sys" in j.get("msg", ""),
               "run without sys rejected under multi-system: %s %s" % (st, j))
+        # Account prefix targeting routes a task to its owning system too.
+        st, j = ca.req("POST", "/api/federation/clearing/task",
+                       {"action": "start", "acct": "nodeB:acct-b", "mode": "daily", "run": 0})
+        check(st == 200 and j.get("code") == 0 and len(j.get("tasks", [])) == 1 and
+              j.get("tasks", [{}])[0].get("_sys") == "nodeB" and
+              len(j.get("systems", [])) == 1 and j.get("systems", [{}])[0].get("id") == "nodeB",
+              "acct prefix targets nodeB task: %s" % j)
+        nid3 = j.get("tasks", [{}])[0].get("id")
+        st, j = ca.req("POST", "/api/federation/clearing/task",
+                       {"action": "cancel", "id": nid3, "sys": "nodeB"})
+        check(st == 200 and j.get("code") == 0, "cancel acct-targeted task")
 
         # 8. Unified final report lists one report per system.
         st, j = ca.req("GET", "/api/federation/clearing/report?warning=0&stop=0&initial=1000000")
@@ -265,8 +307,8 @@ def main():
         # 10. Offline remote stays visible and fails the action without hiding
         # the healthy systems.
         write(os.path.join(a, "run", "systems.conf"),
-              "system = nodeB NodeB http://127.0.0.1:%d test user=admin password=pitlane-new\n"
-              "system = dead Offline http://127.0.0.1:1 test token=bad\n" % port_b)
+              "system = nodeB NodeB http://%s:%d test user=admin password=pitlane-new\n"
+              "system = dead Offline http://127.0.0.1:1 test token=bad\n" % (remote_host, port_b))
         st, j = ca.req("POST", "/api/federation/reload")
         check(st == 200 and j.get("code") == 0 and j.get("systems") == 2, "reload with dead remote")
         st, j = ca.req("GET", "/api/federation/clearing?run=1")

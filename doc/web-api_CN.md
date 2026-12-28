@@ -255,7 +255,7 @@ RMS 的现金阀在柜台账本回报后以柜台的 `Available` 为准，并使
 system = <id> <name> <http-base-url> <live|test> [user=... password=...] [token=...]
 ```
 
-浏览器只连接当前控制台后端，本机系统以 `local` 标识。后端转发请求时自动使用配置的静态 token，或用 `user`/`password` 调用远端 `/api/login`（`mode` 取该行的 `live|test`）并缓存返回 token；远端返回 401 时清除缓存重登一次。连接超时 400 ms，响应读取使用 2 s 总截止时间，单台远端离线不会长时间阻塞控制台。转发前按本地路由的相同权限位检查本地会话，远端服务账号不会放大本地角色权限。
+浏览器只连接当前控制台后端，本机系统以 `local` 标识。后端转发请求时自动使用配置的静态 token，或用 `user`/`password` 调用远端 `/api/login`（`mode` 取该行的 `live|test`）并缓存返回 token；远端返回 401 时清除缓存重登一次。连接超时 1000 ms，响应读取使用 10 s 总截止时间，单台远端离线不会长时间阻塞控制台。转发前按本地路由的相同权限位检查本地会话，远端服务账号不会放大本地角色权限。
 
 | 接口 | 权限 | 说明 |
 | --- | --- | --- |
@@ -276,7 +276,7 @@ system = <id> <name> <http-base-url> <live|test> [user=... password=...] [token=
 | `GET /api/federation/clearing/period` | 清算 | 按账户/系统合并区间收益 |
 | `GET /api/federation/clearing/trades?since=0` | 清算 | 合并清算成交并标记 `_sys`/`_sysName`，`systems[]` 给出逐系统状态 |
 
-按账户执行的清算写操作（`cash`、`corp`、`expense`、`shares`、`reconcile`、`statement`、`etf`、`fee-split`）由统一前端解析所选账户（或所选系统）的归属后，经 `/api/remote/<id>/api/clearing/...` 发往所属系统并携带其原生账户 id 与路径。统一清算页还为 statement/ETF/fee-split 与任务表单注入系统选择器，终表页提供按系统切换的账户选择器。
+按账户执行的清算写操作（`cash`、`corp`、`expense`、`shares`、`reconcile`、`statement`、`etf`、`fee-split`）由统一前端解析所选账户（或所选系统）的归属后，经 `/api/remote/<id>/api/clearing/...` 发往所属系统并携带其原生账户 id 与路径。统一清算页还为 statement/ETF/fee-split 与任务表单注入系统选择器，终表页提供按系统切换的账户选择器。跨节点部署时 `systems.conf` 的 URL 支持 `http://host[:port][/base]` 与方括号 IPv6（`https://` 由隧道/反向代理终止）；各节点文件系统独立，`run=1`/pipeline/report 返回的路径属于所属系统本地并带 `sys` 标记，statement/ETF/fee-split 的路径在目标节点解析；不同节点可重复使用相同原生账户 id（如 `default`），前端用 `<sys>:<acct>` 全局标识区分并映射回原生 id。
 
 前端不使用全局下拉选择器而同时展示所有系统：头部系统胶囊显示本机与各远端系统状态并可聚焦对应面板；“系统”页签是统一运维墙，对每套系统显示状态、网关逐行启停/重启、告警确认与控制动作（暂停/恢复/全撤/熔断/解除熔断/重载/停止），按钮携带目标系统并经上述代理转发。其余每个页签只挂载一份统一视图（`/assets/legacy.html?embed=1&unified=1&tab=<tab>`），前端跨系统合并数据、按账户/柜台/产品路由操作，并统一同步参考表/监控/风控限额配置。跨不可信网络时应在 SSH 隧道、VPN 或 HTTPS 反向代理后使用。
 

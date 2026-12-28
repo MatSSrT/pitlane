@@ -175,6 +175,7 @@ struct FedUrl {
 };
 
 inline bool fed_parse_url(const std::string& url, FedUrl& out) {
+    out = FedUrl{};
     std::string u = url;
     if (u.rfind("http://", 0) == 0) u.erase(0, 7);
     else if (u.rfind("https://", 0) == 0) {
@@ -182,15 +183,36 @@ inline bool fed_parse_url(const std::string& url, FedUrl& out) {
         u.erase(0, 8);
     }
     const std::size_t slash = u.find('/');
-    std::string hostport = slash == std::string::npos ? u : u.substr(0, slash);
+    const std::string hostport = slash == std::string::npos ? u : u.substr(0, slash);
     out.base = slash == std::string::npos ? "" : u.substr(slash);
     while (!out.base.empty() && out.base.back() == '/') out.base.pop_back();
     if (hostport.empty()) return false;
+    auto parse_port = [&](const std::string& s) -> bool {
+        if (s.empty()) return false;
+        char* end = nullptr;
+        errno = 0;
+        const unsigned long pv = std::strtoul(s.c_str(), &end, 10);
+        if (errno != 0 || !end || *end != '\0' || pv == 0 || pv > 65535) return false;
+        out.port = static_cast<uint16_t>(pv);
+        return true;
+    };
+    if (hostport[0] == '[') {
+        // Bracketed IPv6 literal: [::1]:port or [::1].
+        const std::size_t close = hostport.find(']');
+        if (close == std::string::npos || close <= 1) return false;
+        out.host = hostport.substr(1, close - 1);
+        if (close + 1 == hostport.size()) {
+            out.port = 80;
+        } else {
+            if (hostport[close + 1] != ':') return false;
+            if (!parse_port(hostport.substr(close + 2))) return false;
+        }
+        return true;
+    }
     const std::size_t colon = hostport.rfind(':');
     if (colon != std::string::npos) {
         out.host = hostport.substr(0, colon);
-        out.port = static_cast<uint16_t>(std::strtoul(hostport.c_str() + colon + 1, nullptr, 10));
-        if (out.port == 0) out.port = 80;
+        if (!parse_port(hostport.substr(colon + 1))) return false;
     } else {
         out.host = hostport;
         out.port = 80;
@@ -303,7 +325,10 @@ inline FedHttpResult fed_http_request(const FedSystem& sys, const std::string& m
     if (!query.empty()) target += "?" + query;
     std::ostringstream req;
     req << method << " " << target << " HTTP/1.1\r\n";
-    req << "Host: " << u.host << ":" << u.port << "\r\n";
+    req << "Host: ";
+    if (u.host.find(':') != std::string::npos) req << '[' << u.host << ']';
+    else req << u.host;
+    req << ":" << u.port << "\r\n";
     req << "Connection: close\r\n";
     req << "Accept: application/json,text/plain,*/*\r\n";
     if (!auth_token.empty()) req << "Authorization: Bearer " << auth_token << "\r\n";
