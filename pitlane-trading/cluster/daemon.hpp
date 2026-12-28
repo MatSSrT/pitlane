@@ -141,8 +141,9 @@ public:
         // cluster_roles.conf. A host with no manifest spawns nothing.
         (void)roles_.init(cfg_, cfg_.cluster_conf_path, cfg_.sys_conf, cfg_.ops_conf, cfg_.trading_bin,
                           cfg_.roles_conf, work_dir_.c_str());
-        std::printf("[cluster] node %d/%d listen=%u restored=%d desk=%s\n", cfg_.node, cfg_.nodes,
-                    static_cast<unsigned>(cfg_.listen.port), restored, acct.desk_path.c_str());
+        std::printf("[cluster] node %d/%d listen=%u restored=%d commit=%lld desk=%s\n", cfg_.node, cfg_.nodes,
+                    static_cast<unsigned>(cfg_.listen.port), restored,
+                    static_cast<long long>(raft_->commit_index()), acct.desk_path.c_str());
         std::fflush(stdout);
         return true;
     }

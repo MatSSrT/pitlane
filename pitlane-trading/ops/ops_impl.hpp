@@ -3061,6 +3061,11 @@ private:
             if (!books_[i].load_state(path, a.num, a.env)) continue;
             book_restored_[i] = true;
             clr_dirty_[i] = false;
+            char restored[220];
+            std::snprintf(restored, sizeof restored, "clearing state restored acct=%u trades=%lld days=%lld path=%s",
+                          static_cast<unsigned>(a.num), static_cast<long long>(books_[i].trade_seq()),
+                          static_cast<long long>(books_[i].day_count()), path);
+            logs_.add(now_us(), pitlane::kLogInfo, pitlane::kLogOps, restored);
             bool has_td = false;
             bool all_virtual = true;
             for (int g = 0; g < gw_.count(); ++g) {
@@ -3082,7 +3087,14 @@ private:
             if (!clr_dirty_[i]) continue;
             char path[600];
             clr_state_path(accs_.spec(i).num, path, sizeof path);
-            if (books_[i].save_state(path)) clr_dirty_[i] = false;
+            if (books_[i].save_state(path)) {
+                clr_dirty_[i] = false;
+            } else {
+                char failed[220];
+                std::snprintf(failed, sizeof failed, "clearing state save failed acct=%u path=%s",
+                              static_cast<unsigned>(accs_.spec(i).num), path);
+                logs_.add(now_us(), pitlane::kLogError, pitlane::kLogOps, failed);
+            }
         }
         last_clr_save_us_ = now_us();
     }

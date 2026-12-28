@@ -531,6 +531,9 @@ void CtpTdClient::OnRtnOrder(CThostFtdcOrderField* pOrder) {
         }
     }
     if (is_accepted(pOrder->OrderStatus)) {
+        if (log_)
+            log_->log(3, lit("[td] ack ref="), ref, lit(" front="), pOrder->FrontID,
+                      lit(" session="), pOrder->SessionID);
         const int i = find_live(ref);
         if (i >= 0 && live_slot_[i].t0_cycles != 0) {
             LiveOrder lo = live_slot_[i];
@@ -563,6 +566,11 @@ void CtpTdClient::OnRtnOrder(CThostFtdcOrderField* pOrder) {
             if (accept_fn_) accept_fn_(accept_user_, lo, now_us, rt);
         }
     }
+    if (log_ && !is_terminal(pOrder->OrderStatus) && !is_accepted(pOrder->OrderStatus) &&
+        is_working(pOrder->OrderStatus))
+        log_->log(3, lit("[td] order working ref="), ref, lit(" status="),
+                  static_cast<int>(pOrder->OrderStatus), lit(" traded="), pOrder->VolumeTraded,
+                  lit("/"), pOrder->VolumeTotalOriginal);
     if (is_terminal(pOrder->OrderStatus)) {
         if (log_) {
             // The counter's reject reason lives in StatusMsg (GBK). Without it
@@ -791,6 +799,10 @@ int CtpTdClient::insert(const Intent& in) {
     if (live_slot_[slot].t0_cycles > 1 && live_slot_[slot].gate_ns != 0)
         hops_.note(kHopWireOut, live_slot_[slot].gate_ns);
 #endif
+    if (log_)
+        log_->log(2, lit("[td] order insert ref="), ref, lit(" "), inst, lit(" side="), static_cast<int>(in.side),
+                  lit(" qty="), static_cast<long long>(in.qty), lit(" px="), in.px, lit(" type="),
+                  static_cast<int>(req.OrderPriceType), lit(" front="), front_id_, lit(" session="), session_id_);
     return 0;
 }
 
@@ -985,6 +997,8 @@ int CtpTdClient::cancel(uint64_t tag, uint32_t) {
         if (log_) log_->log(1, lit("[td] cancel refused: no counter handle"));
         return -2;
     }
+    if (log_)
+        log_->log(2, lit("[td] cancel ref="), ref, lit(" tag="), static_cast<long long>(tag));
 
     CThostFtdcInputOrderActionField req{};
     put_text(req.BrokerID, sizeof req.BrokerID, cfg_.broker_id.c_str());

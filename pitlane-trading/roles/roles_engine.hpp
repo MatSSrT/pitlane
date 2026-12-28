@@ -375,6 +375,10 @@ inline int run_engine_role(const pitlane::Account& acct, const pitlane::StratCfg
         flow.on_tick(q.name, q, 0, 0);
     };
     auto dispatch_report = [&](const pitlane::Report& r, int64_t now, bool paper_venue = false) {
+        log.log(2, pitlane::lit("[flow] report tag="), static_cast<long long>(r.tag), pitlane::lit(" phase="),
+                static_cast<int>(r.phase), pitlane::lit(" name="), static_cast<unsigned>(r.name), pitlane::lit(" qty="),
+                static_cast<long long>(r.qty), pitlane::lit(" px="), static_cast<long long>(r.px), pitlane::lit(" why="),
+                static_cast<unsigned>(r.why));
         // A paper venue carries fill price and quantity in one terminal report
         // instead of the adapter's separate trade + done pair, so it uses the
         // direct report path that books the fill before finishing the child.

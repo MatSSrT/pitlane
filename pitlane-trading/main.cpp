@@ -495,6 +495,7 @@ int main(int argc, char** argv) {
         bool engine_leader_gate = false;
         bool engine_distributed = false;
         uint32_t cluster_account = 0;
+        char cluster_gateways_buf[512]{};
         const char* cluster_gateways = nullptr;
         int cluster_node = 0;
         int cluster_nodes = 0;
@@ -527,7 +528,8 @@ int main(int argc, char** argv) {
             engine_leader_gate = cluster.local_engine && cluster.engine_hosts > 1;
             engine_distributed = cluster.local_engine && !cluster.local_td;
             cluster_account = cluster.account;
-            cluster_gateways = cluster.gateways;
+            std::snprintf(cluster_gateways_buf, sizeof cluster_gateways_buf, "%s", cluster.gateways);
+            cluster_gateways = cluster_gateways_buf;
             cluster_node = cluster.node;
             cluster_nodes = cluster.nodes;
             co_located_roles = cluster.local_engine && cluster.local_td;

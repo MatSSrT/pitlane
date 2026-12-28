@@ -1330,6 +1330,9 @@ public:
             if (e.type == 1) {
                 const int ci = child_index(e.tag);
                 if (ci < 0) continue;
+                if (log_)
+                    log_->log(2, lit("[flow] report tag="), static_cast<long long>(e.tag), lit(" phase=2 name="),
+                              static_cast<unsigned>(child_[ci].name), lit(" qty=0 px=0 why=0"));
                 if (oms_.ack(child_[ci].local, e.tag, child_[ci].venue, now_us)) {
                     ++acked_;
 #ifdef PITLANE_LATENCY_PROBES
@@ -1345,11 +1348,25 @@ public:
                 }
             } else if (e.type == 2) {
                 const int ci = child_index(e.tag);
+                if (log_)
+                    log_->log(2, lit("[flow] report tag="), static_cast<long long>(e.tag), lit(" phase=3 name="),
+                              static_cast<unsigned>(ci >= 0 ? child_[ci].name : 0), lit(" qty="), e.qty,
+                              lit(" px="), e.px, lit(" why=0"));
                 if (ci >= 0) apply_fill(ci, e.px, e.qty, now_us);
                 else apply_closed_fill(e.tag, e.px, e.qty, now_us);
             } else if (e.type == 3) {
+                const int ci = child_index(e.tag);
+                if (log_)
+                    log_->log(2, lit("[flow] report tag="), static_cast<long long>(e.tag), lit(" phase=5 name="),
+                              static_cast<unsigned>(ci >= 0 ? child_[ci].name : 0),
+                              lit(" qty="), e.filled, lit(" px=0 why="), e.code);
                 done_child(e.tag, e.filled, now_us);
             } else if (e.type == 4) {
+                const int ci = child_index(e.tag);
+                if (log_)
+                    log_->log(2, lit("[flow] report tag="), static_cast<long long>(e.tag), lit(" phase=7 name="),
+                              static_cast<unsigned>(ci >= 0 ? child_[ci].name : 0),
+                              lit(" qty=0 px=0 why="), e.code);
                 reject_child(e.tag, now_us, e.code);
             }
         }
