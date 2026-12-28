@@ -1,6 +1,7 @@
 #pragma once
 
 #include "pitlane/order/pms.hpp"
+#include "pitlane/util/numeric.hpp"
 
 #include <cstdint>
 
@@ -110,19 +111,19 @@ public:
         // limits or require a price.
         if (!biz_directional(biz)) return RmsCode::Ok;
         if (!known_side(r.side) || r.px <= 0) return RmsCode::Qty;
-        if (lim_.tick_size > 0 && r.px % lim_.tick_size != 0) return RmsCode::Tick;
-        if (lim_.lot_size > 0 && r.qty % lim_.lot_size != 0) return RmsCode::Lot;
+        if (lim_.tick_size > 1 && r.px % lim_.tick_size != 0) return RmsCode::Tick;
+        if (lim_.lot_size > 1 && r.qty % lim_.lot_size != 0) return RmsCode::Lot;
         // Per-instrument board lot: an A-share or HK order is a whole number of
         // board lots and at least the listed minimum. Futures and US names carry
         // no lot and skip both halves.
         if (r.lot > 0) {
-            if (r.qty % r.lot != 0) return RmsCode::Lot;
+            if (r.lot > 1 && r.qty % r.lot != 0) return RmsCode::Lot;
             const int64_t lo = r.lot_min > 0 ? r.lot_min : r.lot;
             if (r.qty < lo) return RmsCode::Qty;
             if (r.lot_max > 0 && r.qty > r.lot_max) return RmsCode::Qty;
         }
         if (lim_.max_order_qty > 0 && r.qty > lim_.max_order_qty) return RmsCode::Qty;
-        if (r.px > INT64_MAX / r.qty) return RmsCode::Notional;
+        if (r.qty > 1 && r.px > INT64_MAX / r.qty) return RmsCode::Notional;
         const int64_t notional = r.px * r.qty;
         if (lim_.max_order_notional > 0 && notional > lim_.max_order_notional) return RmsCode::Notional;
         if (lim_.max_daily_notional > 0 &&
@@ -131,11 +132,9 @@ public:
         }
         if (r.last_px > 0 && lim_.price_band_ppm > 0) {
             const int64_t diff = r.px >= r.last_px ? r.px - r.last_px : r.last_px - r.px;
-            if (diff > INT64_MAX / 1000000) return RmsCode::PriceBand;
-            const int64_t lhs = diff * 1000000;
-            if (lim_.price_band_ppm > INT64_MAX / r.last_px) return RmsCode::PriceBand;
-            const int64_t rhs = r.last_px * lim_.price_band_ppm;
-            if (lhs > rhs) return RmsCode::PriceBand;
+            // Exact wide compare; avoids the runtime 64-bit division that the
+            // overflow guards used on every order.
+            if (cmp_prod(diff, 1000000, r.last_px, lim_.price_band_ppm) > 0) return RmsCode::PriceBand;
         }
         if (r.pos != nullptr) {
             // Gross long/short caps apply to opening orders. A close must stay

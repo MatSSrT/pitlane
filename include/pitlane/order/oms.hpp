@@ -107,7 +107,6 @@ public:
         o->phase = static_cast<uint8_t>(Phase::Staged);
         o->type = type;
         o->tif = tif;
-        for (int i = 0; i < 8; ++i) o->seen[i] = 0;
         o->seen_n = 0;
         o->seen_head = 0;
         o->review = 0;

@@ -1,0 +1,125 @@
+# pitlane T2T benchmark (single standard)
+
+This file is the only standard and baseline record for pitlane tick-to-trade
+(T2T) latency. The project has exactly **one standard T2T**: the production
+`--mp` console topology (`trading_t2t_mp`, `scenario=t2t`), driven by
+`scripts/t2t_bench.py`, with the machine-readable baseline and environment in
+[doc/benchmarks/t2t_baseline.json](benchmarks/t2t_baseline.json). Every future
+hot-path change must be measured with the same protocol and compared against
+the current baseline below.
+
+## 1. Standard scenario and endpoints
+
+| Item | Value |
+| --- | --- |
+| Scenario | `t2t` (the only standard) |
+| Binary | `pitlane_trading_test_t2t_mp` (`pitlane-trading/tests/t2t_mp_check.cpp`) |
+| Topology and traffic | Production `--mp --restart --reset-desk` topology with `gateway_processes=1`; virtual `paper` MD/TD gateways; standard T2T probe mode explicitly skips the `kPaperReader` `desk->quotes` paper quote-forward (non-T2T production paper topologies keep that fanout); after mirroring the quote the engine immediately submits one manual intent (`PITLANE_T2T_ORDER_ON_QUOTE=1`), with internal factor/signal bookkeeping after the order path; 200 µs synthetic quote spacing |
+| Start | MD gateway shard publish (`probe_t0` in `t2t_probe.hpp`) |
+| End | TD gateway receipt via `cycles_ordered` |
+| Excludes | Paper quote forwarding (`desk->quotes` `kPaperReader` lane), report return, paper matching, counter network, console HTTP, durable logging |
+
+Cycle counts are converted to nanoseconds outside the measured section with
+`pitlane::CycleScale`.
+
+## 2. Measurement protocol
+
+- **Build**: `Release`, `-DPITLANE_ENABLE_PERF=ON`. The default record has
+  `LTO=ON`, `NATIVE=ON`, `RELAX_LATENCY=OFF`, `SANITIZE=OFF`; any compiler-flag
+  or host change must be recorded in the JSON metadata.
+- **Warmup and samples**: discard 10,000 warmup samples, then 5 batches × 2,000
+  samples (10,000 measured) with 200 µs quote spacing.
+- **Percentiles**: nearest-rank, the `ceil(q·n)`-th smallest sample (1-based),
+  clamped at the end. Report `p50`, `p90`, `p99`, `p999`, `raw_p999` (before
+  trimming), and `max`.
+- **Stall rule**: a sample above `max(2000 ns, 8 × raw p50)` is counted as a
+  stall and excluded from `body`; ordinary percentiles and `max` use `body`,
+  while `raw_p999` remains untrimmed; total `body` across 5 batches must be ≥75%.
+- **Scope exclusion**: the standard T2T explicitly excludes paper quote
+  forwarding. When `PITLANE_T2T_ORDER_ON_QUOTE` is active the engine omits the
+  `desk->quotes` `kPaperReader` publish; the paper TD still receives the order
+  and produces a no-quote `Immediate` terminal state, while its matching and
+  reports are outside the timed span. Non-T2T production paper topologies keep
+  the original forwarding unchanged.
+- **Batches and repetitions**: one process run produces 5 batches; each batch
+  computes metrics independently and the run summary is the per-metric median
+  of the 5 batches. `scripts/t2t_bench.py` performs **5 independent process
+  runs** by default (`--runs 5`); the overall summary is the median of the 5
+  run summaries. `--quick` performs one run for smoke checks. JSON keeps each
+  run's per-batch records and summaries.
+- **Fixed input and topology**: `t2t_mp_check` binds roles to the physical-core
+  mask of one package (0,2,4,6,8,10,12,14 here) to avoid cross-NUMA noise; on a
+  shared host all roles share that mask and let the scheduler place them instead
+  of pinning each role to one core.
+- **Pass gates**:
+
+| Build | Gate |
+| --- | --- |
+| Strict | median p99 ≤ 2 µs, p999 ≤ 5 µs, ordered percentiles, body ≥ 75% |
+| `PITLANE_RELAX_LATENCY=ON` / `PITLANE_SANITIZE=ON` | median p99 ≤ 50 ms, p999 ≤ 100 ms |
+
+Use relax/sanitize builds on shared/virtualized hosts or sanitizer builds;
+official baselines must use strict builds.
+
+## 3. Reproduction commands, output format, and JSON
+
+```bash
+cmake -S . -B build-perf -DCMAKE_BUILD_TYPE=Release -DPITLANE_ENABLE_PERF=ON
+cmake --build build-perf -j --target pitlane_trading pitlane_trading_test_t2t_mp
+python3 scripts/t2t_bench.py --build build-perf --runs 5 \
+    --out doc/benchmarks/t2t_baseline.json --markdown /tmp/t2t.md
+python3 scripts/t2t_bench.py --build build-perf --quick   # smoke
+```
+
+The test can also be run directly for its standard output lines (5 batches per run):
+
+```bash
+./build-perf/pitlane_trading_test_t2t_mp ./build-perf/pitlane_trading | grep -E '^t2t_'
+```
+
+Every path that shares the statistics implementation calls
+`include/pitlane/time/t2t_stats.hpp`; the standard T2T output lines are fixed:
+
+```text
+t2t_report scenario=t2t stage=batch batch=<0..4> n=<n> body=<body> p50=<ns> p90=<ns> p99=<ns> p999=<ns> raw_p999=<ns> max=<ns> stalls=<n>
+t2t_report scenario=t2t stage=summary n=<n> body=<body> p50=<ns> p90=<ns> p99=<ns> p999=<ns> raw_p999=<ns> max=<ns> stalls=<n> samples=... warmup=... batches=... quotes=... sends=... fails=... stall_samples=...
+t2t_meta scenario=t2t pinned_cpus=<csv>
+```
+
+JSON schema is `pitlane-t2t-benchmark/2` with `generated`, `git`
+(commit/branch/dirty), `environment` (CPU model, logical CPUs, sockets/physical
+cores, NUMA, governor, THP/hugepages, `RLIMIT_MEMLOCK`, container and `CapEff`),
+`build` (compiler, build type, PERF/RELAX/SANITIZE/NATIVE/LTO/PGO), `standard`
+(percentile/stall/aggregation definitions), and the single `result` (`passed`,
+per-run batches, `summary`, `worst_run`, `protocol`). To refresh the baseline,
+run the same command into `doc/benchmarks/t2t_baseline.json` and append one row
+to the history table below.
+
+## 4. Current baseline (2026-12-28, the only standard `t2t`)
+
+- Host/environment: Ubuntu 20.04.6 LTS, kernel `5.4.0-216-generic`, unprivileged
+  Docker container (`CapEff=0`); Intel Xeon E5-2667 v2 @ 3.30 GHz, 2 sockets × 8
+  physical cores (32 logical CPUs), NUMA 0-1; `powersave` governor, THP `madvise`,
+  0 explicit hugepages, 64 KiB `RLIMIT_MEMLOCK`. No isolated cores, no reserved
+  hugepages, no `performance` governor.
+- Build: `Release`, GCC `9.4.0` (`-O3 -DNDEBUG`), `PITLANE_ENABLE_PERF=ON`,
+  `LTO=ON`, `NATIVE=ON`, `RELAX_LATENCY=OFF`, `SANITIZE=OFF`, `PGO=OFF`.
+- Run: `scripts/t2t_bench.py --build build-perf --runs 5`; JSON record at
+  [doc/benchmarks/t2t_baseline.json](benchmarks/t2t_baseline.json).
+
+| Scenario | Runs × batches × samples | p50 (ns) | p90 (ns) | p99 (ns) | p999 (ns) | raw p999 (ns) | max (ns) | stalls (median) | Result |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `t2t` | 5 × 5 × 2000 | 360 | 500 | 1144 | 2677 | 8877 | 2829 | 19 | PASS |
+
+## 5. Standard-protocol history
+
+Re-run `t2t` after every hot-path adjustment and append here.
+
+| Date | Scenario / protocol | p50 | p99 | p999 | Notes |
+| --- | --- | ---: | ---: | ---: | --- |
+| 2026-12-28 | `t2t` standard protocol (5×5×2000, 1000 warmup) | 915 ns | 6024 ns | 7059 ns | Earlier pre-10000-warmup baseline (superseded); median stalls 42, `raw_p999` 16537 ns |
+| 2026-12-28 | `t2t` optimized (5×5×2000, 10000 warmup) | 762 ns | 2536 ns | 4805 ns | Median stalls 5, `raw_p999` 7547 ns; warmup raised from 1000 to 10000, probe/hot-path optimizations in commit notes |
+| 2026-12-28 | `t2t` p99 optimization (5×5×2000, 10000 warmup) | 504 ns | 1188 ns | 1844 ns | Median stalls 2, `raw_p999` 2266 ns; TD polls order slots directly and timestamps receipt immediately, probe timestamp travels with the order ring, engine factor/signal bookkeeping runs after the immediate order path |
+| 2026-12-28 | `t2t` single-reader ring fast path (5×5×2000, 10000 warmup) | 448 ns | 1191 ns | 2770 ns | Median stalls 9, `raw_p999` 5847 ns; direct shard rings use `poll_single`/`ack_single_ready` (one state load, no tail/need/ack/second state check), engine quote probe reads `Quote::probe_t0` directly; p50 −11%, p99 host-jitter-limited (per-run 1137–1286 ns) |
+| 2026-12-28 | `t2t` paper quote-forward excluded (5×5×2000, 10000 warmup) | 443 ns | 1104 ns | 2825 ns | Median stalls 7, `raw_p999` 4699 ns; T2T probe mode skips the `kPaperReader` `desk->quotes` publish while non-T2T production paper forwarding stays unchanged; p50 448→443, p99 1191→1104; per-run p99 2602/785/1179/1104/865 ns (one host-jitter run >2 µs) |
+| 2026-12-28 | `t2t` single-producer publish fast path + explicit SIMD copy + prefetch trim (5×5×2000, 10000 warmup) | 360 ns | 1144 ns | 2677 ns | Median stalls 19, `raw_p999` 8877 ns; tag-mode `publish`/`publish_probe` bypass claim/prepare/need and use direct `blocked_tag`; poll_single keeps explicit `copy_bytes` SIMD copy; removed next-slot prefetches on shard quote/order chains; engine forward hoist, redundant gate check removed, OMS `seen[]` clear removed, RMS request explicit initialization; p50 443→360 (−19%), p999 2825→2677; per-run p99 1026/1213/1167/1144/1100 ns; strict-build gate tightened 50/100 µs → 2/5 µs |

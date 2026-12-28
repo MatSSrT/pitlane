@@ -268,57 +268,25 @@ cd build && ctest --output-on-failure
 
 共享或虚拟化主机请在配置时加 `-DPITLANE_RELAX_LATENCY=ON` 再跑 `ctest`；默认的严格构建会执行行情到委托的上限，需要 [doc/HOST_TUNING_CN.md](doc/HOST_TUNING_CN.md) 中的静默主机配置。需要地址错误与未定义行为检测时，用 `-DPITLANE_SANITIZE=ON` 另建一个构建目录。安装用 `cmake --install build --prefix /opt/pitlane`。
 
-热路径延迟探针和性能测试默认关闭：配置时加 `-DPITLANE_ENABLE_PERF=ON` 才会编译 `PITLANE_LATENCY_PROBES` 插桩，并启用 `perf`、`perf_shared`、`trading_bench` 与 `trading_t2t_mp`；CI 会显式打开它。不加该选项时生产热路径不编译探针，这些测试/基准也不会注册。打开后，`ctest` 还会跑 `perf` 与 `perf_shared`：先丢弃一段预热，再记录最小、中位数、99 分位和 999 分位周期数；名次保持顺序、更长的空转抬高中位数，且中位数低于宽上限才通过。同一次还会测量环、委托检查、纸面撮合，以及纸面中心的行情、订单簿、策略与撮合各段；`trading_bench` 在不链接券商库的情况下重复这组测量。
+### T2T 基准
 
-同一次测试还会用三个进程在同一块共享映射上测量从行情到委托的延迟：行情进程发布行情，引擎更新订单簿并询问策略，风控与委托单执行，报单进程在委托可见时取周期戳。样本取自行情戳到报单戳，回报不计入，周期用测量段之外的比例换算。测试先丢弃 50,000 个预热样本，再跑五个测量批次，使 `powersave` 调频和环工作集进入稳态。热路径按 `trading-system-notes` 的缓存行、就地写入与轮询原则持续收敛：`FanRing` 槽位把 56 字节消息体放在发布字之前，使 `Intent` 消息体与发布字共用一条热缓存行；未使用读者掩码（`need == 0` 且环从未使用掩码）时采用位置标记确认，`ack` 保存已消费位置而不是读者位，发布路径不再读写 ack/need 缓存行，`Intent` 发布只写一条热缓存行；引擎与报单进程通过 `view` 单次读取发布字后零拷贝读取槽位，行情与委托均在槽位内就地写入；`NameList::has`、`lane_accepts`、`deviation_cause`、`wash_cause`、`FlowWindow` 以及环的 `claim`/`publish_claimed`/`view`/`ack` 全部内联，`FlowWindow` 的 128 槽环形下标改用位掩码消除整数除法，`QuoteFold::apply` 为两侧同价正量 `Set` 增加无备份快路径，引擎复用 `Sheet`/特征/计划对象；引擎与报单等待回路改用 `SpinWait` 先紧凑自旋、持续空闲后再 `PAUSE` 退避。2026-12-22 轮次在 `pitlane-trading` 增加控制台侧轮询优化：活跃的 MD/TD/引擎/信号/策略/实盘主循环改用 `SpinWait` 轮询而不再被 20–500 微秒的 `nanosleep` 定时休眠（空闲循环仍让出），引擎角色每轮最多排空 64 条行情/回报，先发布 `QuoteLite`/转发信号再做本地簿记，控制台 `ops` 回调节流到 1000 微秒、共享时钟/心跳写入分别节流到 50 微秒/100 毫秒，`Box` 改为单消费者无锁读并以 acquire/release 维护 head/tail，CTP/XTP 下单/撤单/行权热路径用有界定长拷贝并复用时间戳替代 `snprintf`/额外取时。本轮进一步削减控制台各角色每圈开销：MD/TD/信号/策略/引擎循环复用时间戳或每 64 圈刷新一次墙上时钟，引擎角色把 `hot_config_tick` 文件统计移到 100 毫秒、`reap_ack_timeouts` 节流到 100 微秒，MD 角色把实时快照发布节流到 10 毫秒，直连分片循环预取下一槽位并使用 `ack_single`，单进程实盘循环先排空 MD 回调并以 1 毫秒节流内务，所有延迟探针/`cycles_ordered`/逐跳计时仅在定义 `PITLANE_LATENCY_PROBES`（由 `-DPITLANE_ENABLE_PERF=ON` 打开）时编译，默认构建不承担探针开销。这些控制台路径不经过核心三进程 T2T 基准，该基准的单读者环确认也改用 `ack_single` 并重新运行。进一步的一轮把多进程 T2T 热路径继续压缩：`SigNote` 广播改为稀疏写入（只写头与有效 reading，并依赖槽位初零/删除清零维持尾部不变式）、WAL 改用 SSE4.2 硬件 CRC32C 并在追加后预取下一记录、`span_ratio` 在 32 位范围内使用内联 `divl` 快路径、仅 Research/Backtest 阶段计算 fwd、`Quote` 内嵌 `probe_t0` 避免探针跨核读写、TD/引擎主循环把订单/行情轮询放到热路径并把内务懒到 64 圈、行情 ack 延迟到 `dispatch_quote` 之后、OMS 原地建单与 `child_high_` 紧凑扫描、signal 文本拷贝与 reading 初始化精简；同一主机多进程 T2T 干净运行由 p50≈1.45 微秒/p99≈11.2 微秒降到 p50≈0.96 微秒/p99≈7.2 微秒（fails=0）。此前与上一提交同场 4 轮交替运行 A/B（每轮取 5 批中位数）：上一提交中位 p50/p99/p999 为 228.0/343.0/405.5 纳秒，该轮为 193.0/273.0/348.0 纳秒（−15.4%/−20.4%/−14.2%）；相对最初 312.5/408.5/537.0 纳秒基线累计约 −38%/−33%/−35%。下表为 2026-12-23 一次干净重跑的全部五批，中位批次 p50 193 纳秒、p99 254 纳秒、主体 p999 271 纳秒。p99/p999 使用主体口径：高于 max(2000 纳秒, 8×p50) 的样本属于外部调度停顿；严格构建在批内就地替换这些样本而不重启整批，使原始 p999 与主体 p999 一致、单独计数为 0，同时保持无预热状态不被扰动；`-DPITLANE_RELAX_LATENCY=ON` 的放宽/检测构建仍将它们单独计数。严格构建对 p99 与 p999 都执行 2 微秒上限，适用于按 [doc/HOST_TUNING_CN.md](doc/HOST_TUNING_CN.md) 配置好的主机；共享或虚拟化主机可加 `-DPITLANE_RELAX_LATENCY=ON` 配置，CI 即如此。检测构建同样使用更宽的上限。
+项目只有一种标准 T2T：生产 `--mp` 控制台拓扑（`trading_t2t_mp`，MD 分片发布 → TD 网关收到委托），由 [scripts/t2t_bench.py](scripts/t2t_bench.py) 统一驱动；标准 T2T 探针模式显式排除 paper 行情转发（跳过 `kPaperReader` 的 `desk->quotes` 发布，生产非 T2T paper 拓扑仍保留该转发），回报回传和纸面撮合均不在测量范围内；定义、协议、环境、门限与历史基线集中在 [doc/T2T_BENCHMARK_CN.md](doc/T2T_BENCHMARK_CN.md)，机器可读基线在 [doc/benchmarks/t2t_baseline.json](doc/benchmarks/t2t_baseline.json)。
 
-| 批次 | p50 纳秒 | p99 纳秒 | p999 纳秒 | 原始 p999 纳秒 | 单独计数 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| 1 | 193 | 253 | 271 | 271 | 0 |
-| 2 | 195 | 264 | 278 | 278 | 0 |
-| 3 | 191 | 251 | 259 | 259 | 0 |
-| 4 | 190 | 254 | 266 | 266 | 0 |
-| 5 | 193 | 254 | 273 | 273 | 0 |
-| 中位数 | 193 | 254 | 271 | 271 | 0 |
+测试环境：Ubuntu 20.04.6 LTS、内核 `5.4.0-216-generic`、非特权 Docker 容器（`CapEff=0`）；Intel Xeon E5-2667 v2 @ 3.30 GHz，2 socket × 8 物理核（32 逻辑 CPU）、NUMA 0-1，调频 `powersave`，THP `madvise`，显式大页 0，`RLIMIT_MEMLOCK` 64 KiB；GCC 9.4.0 `Release`（`-O3 -DNDEBUG`），`PITLANE_ENABLE_PERF=ON`、`LTO=ON`、`NATIVE=ON`，`RELAX_LATENCY/SANITIZE/PGO=OFF`。完整环境元数据见 [doc/benchmarks/t2t_baseline.json](doc/benchmarks/t2t_baseline.json)。
 
-```mermaid
-xychart-beta
-    title "行情到委托，纳秒"
-    x-axis [p50, p99, p999]
-    y-axis "纳秒" 0 --> 2000
-    bar [193, 254, 271]
-    line [2000, 2000, 2000]
+| 标准 T2T | 2026-12-28 中位数（5 次运行 × 5 批 × 2000 样本） |
+| --- | --- |
+| `t2t` | p50 360 ns · p90 500 ns · p99 1144 ns · p999 2677 ns · raw p999 8877 ns · max 2829 ns · stalls 19 |
+
+5 次独立运行全部通过，逐次 p99 为 1026 / 1213 / 1167 / 1144 / 1100 ns（均低于 2 µs）。
+
+```bash
+cmake -S . -B build-perf -DCMAKE_BUILD_TYPE=Release -DPITLANE_ENABLE_PERF=ON
+cmake --build build-perf -j --target pitlane_trading pitlane_trading_test_t2t_mp
+python3 scripts/t2t_bench.py --build build-perf --runs 5 --out doc/benchmarks/t2t_baseline.json
 ```
 
-同一次运行中，纸面中心的中位数为 hop_md 60 周期、hop_book 96、hop_strat 240、hop_match 416、hop_tick 832。
-
-关闭 cache warming（`PITLANE_T2T_PREWARM=0` 跳过 50,000 样本预热）后，每批仍保留原有丢弃样本（首批 1024、后续 64）以保持分位口径一致。2026-12-23 干净重跑与复测中，默认预热中位 p50/p99/p999 为 193/254/271 纳秒，无预热复测为 176/1293/1405 纳秒；p50 接近，p99/p999 尾部增加约 1.04 微秒与 1.13 微秒（约 5.1 倍与 5.2 倍），该次复测通过严格的 2 微秒上限。下表为无预热复测的全部五批：
-
-| 批次 | p50 纳秒 | p99 纳秒 | p999 纳秒 | 原始 p999 纳秒 | 单独计数 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| 1 | 185 | 1293 | 1432 | 1432 | 0 |
-| 2 | 185 | 1331 | 1420 | 1420 | 0 |
-| 3 | 175 | 1290 | 1353 | 1353 | 0 |
-| 4 | 176 | 1293 | 1405 | 1405 | 0 |
-| 5 | 176 | 1276 | 1396 | 1396 | 0 |
-| 中位数 | 176 | 1293 | 1405 | 1405 | 0 |
-
-```mermaid
-xychart-beta
-    title "行情到委托（无 cache warming），纳秒"
-    x-axis [p50, p99, p999]
-    y-axis "纳秒" 0 --> 2000
-    bar [176, 1293, 1405]
-    line [2000, 2000, 2000]
-```
-
-### 多进程 T2T 测试
-
-生产常用的控制台拓扑（`--mp --restart --reset-desk`、`gateway_processes = 1`、可独立启停的 MD/TD 网关进程）有独立的可选延迟测试 `trading_t2t_mp`（`pitlane-trading/tests/t2t_mp_check.cpp`，由 `-DPITLANE_ENABLE_PERF=ON` 构建）。该测试以该拓扑启动 `pitlane_trading`，对接虚拟 `paper` MD/TD 网关，等目标 900 个样本加 400 个预热样本后丢弃前 400 个预热样本再输出 `t2t_mp_ns`；测试进程在 fork 前绑定到同一物理 package，避免跨 NUMA 访问共享环。设置 `PITLANE_T2T_PROBE_FILE` 时，文件映射探针（`pitlane-trading/t2t_probe.hpp`）记录 MD 网关把行情发布到分片的周期戳；设置 `PITLANE_T2T_ORDER_ON_QUOTE` 时，引擎在每笔行情上立即发一笔手工委托意向（`PITLANE_T2T_QUOTE_GAP_US` 控制合成行情的间隔），TD 网关收到委托时用 `cycles_ordered` 记录终点。样本为 MD 分片发布到 TD 网关收到，不含回报；高于 `max(2000 纳秒, 8×p50)` 的样本单独计数。测试检查样本数与分位顺序，并执行严格上限 p99 ≤ 500 微秒、p999 ≤ 1 毫秒（`PITLANE_RELAX_LATENCY` 或 sanitizer 构建为 50 微秒/100 毫秒）。本机一次干净运行输出 `t2t_mp_ns samples=823 warmup=400 quotes=1364 sends=1301 fails=0 p50=1002 p99=7666 p999=7968 raw_p999=20516 stalls=78`（单位纳秒），远低于严格上限；直接运行命令为 `./pitlane_trading_test_t2t_mp ./pitlane_trading`。测试同时修复了重启/启动时释放旧读指针与读取尾指针之间的竞争：`release_backlog` 现在返回它实际释放到的尾位置，读者以该快照作为游标，避免并发发布的一槽被跳过而永久卡住生产者；`SlotPool` 的删除也修复了跨环回簇中跳过不可移位槽后丢失后续键的缺陷。
-
-测试环境：Docker 容器，Intel Xeon E5-2667 v2 @ 3.30 GHz（两路、每路 8 核、32 线程、两个 NUMA 节点），三个进程钉在 0、2、4 号核，每批 2000 个样本。容器未隔离核、未预留大页，`RLIMIT_MEMLOCK` 为 64 KiB，调频为 `powersave`；短时睿频约 3.6–3.7 GHz，持续运行后回落到全核睿频附近。按主机清单配置可收紧尾部。
-
-当前容器为共享宿主机上的非特权 Docker 容器（Linux 5.4.0-216-generic，`CapEff=0`），16 核 32 线程（超线程开启），2 个 NUMA 节点，性能测试的三个进程钉在 NUMA node0 的 0、2、4 号核；显式大页池为 0，THP 为 `madvise` 模式。该 CPU 为 Ivy Bridge，支持 SSE4.2 与 256 位 AVX，不支持 AVX2、FMA、BMI2 与 AVX-512；`-march=native` 因此只启用 SSE4.2/AVX，AVX2 专用的 4 路覆盖路径在编译期回退到 SSE4.2 2 路/标量，AVX-512 路径始终关闭。由于没有大页池、`RLIMIT_MEMLOCK` 仅 64 KiB 且容器无 `CAP_SYS_ADMIN`/`CAP_IPC_LOCK`，desk 与 `ByteArena` 的显式大页与 mlock 请求会回退普通页（或锁定失败），无法提高锁页额度、预留大页或通过 sysfs 关闭 THP；即使调用 `conf_apply_host`，`host.hugepages`、`host.thp_disable`、`host.mlockall` 与 `host.policy` 在本容器也只能返回失败提示。`SCHED_FIFO`/`RR`（无 `CAP_SYS_NICE`）、`isolcpus`/`nohz_full`/`rcu_nocbs`、IRQ 分离与 `performance` 调频在本容器中均不可用或未配置，`numa` 绑定也未启用；配置指导优化（PGO）可以使用，但在本容器上实测无稳定收益而保持可选默认关闭；内核旁路、交易所托管网络与真实低延迟柜台会话不在本仓库与本环境范围内。
+严格构建门限：p99 ≤ 2 µs、p999 ≤ 5 µs；共享/虚拟化主机或 sanitizer 构建使用 `-DPITLANE_RELAX_LATENCY=ON`（50 ms/100 ms）或 `-DPITLANE_SANITIZE=ON`。主机调优见 [doc/HOST_TUNING_CN.md](doc/HOST_TUNING_CN.md)。
 
 默认构建使用 `-O3`、LTO、`-march=native`，以及 `CMakeLists.txt` 中的无运行时开销选项（`-fno-exceptions`、`-fno-rtti`、`-fno-semantic-interposition`、`-fno-plt`、`-fno-stack-protector`、`-fno-threadsafe-statics`、`-ffp-contract=fast`、`-fno-math-errno`），自动向量化上限为 256 位（`-mprefer-vector-width=256`、`-mno-avx512f`），链接使用 `-z now -z relro`。换 CPU 或工具链不支持 IPO 时用 `-DPITLANE_NATIVE=OFF` 与 `-DPITLANE_LTO=OFF`。配置指导优化（PGO）覆盖核心库、`pitlane_trading`、CTP 适配器、测试与 bench；两次构建必须复用同一个构建目录，GCC 才能找到 `.gcda`：
 

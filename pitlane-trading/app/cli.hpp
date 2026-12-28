@@ -42,7 +42,6 @@ struct Options {
     // Mode flags.
     bool full = false;
     bool serve = false;
-    bool bench = false;
     bool backtest = false;
     bool research = false;
     bool mp = false;

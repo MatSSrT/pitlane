@@ -62,7 +62,7 @@ public:
             ::close(fd);
             return false;
         }
-        void* mem = ::mmap(nullptr, sizeof(Probe), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        void* mem = ::mmap(nullptr, sizeof(Probe), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, fd, 0);
         ::close(fd);
         if (mem == MAP_FAILED)
             return false;
@@ -79,7 +79,18 @@ public:
         if (!ensure())
             return;
         p_->quote_cycles[name & (kProbeNames - 1u)].store(cyc, std::memory_order_release);
-        p_->quote_count.fetch_add(1u, std::memory_order_relaxed);
+        ++quote_count_;
+        p_->quote_count.store(quote_count_, std::memory_order_relaxed);
+    }
+
+    void begin_order(uint64_t tag, uint64_t t0) noexcept {
+        if (!ensure() || tag == 0 || t0 == 0)
+            return;
+        Probe::OrderSlot& s = p_->orders[tag & (kProbeOrders - 1u)];
+        // Tags are minted uniquely, so an old slot value can never match the
+        // new tag and an extended store is unnecessary. Publish t0 before tag.
+        s.t0.store(t0, std::memory_order_relaxed);
+        s.tag.store(tag, std::memory_order_release);
     }
 
     uint64_t last_quote(uint32_t name) noexcept {
@@ -88,14 +99,26 @@ public:
         return p_->quote_cycles[name & (kProbeNames - 1u)].load(std::memory_order_acquire);
     }
 
-    void begin_order(uint64_t tag, uint64_t t0) noexcept {
-        if (!ensure() || tag == 0 || t0 == 0)
+    void note_sent() noexcept {
+        if (!ensure())
             return;
-        Probe::OrderSlot& s = p_->orders[tag & (kProbeOrders - 1u)];
-        s.tag.store(0, std::memory_order_relaxed);
-        s.t0.store(t0, std::memory_order_relaxed);
-        s.tag.store(tag, std::memory_order_release);
-        p_->send_count.fetch_add(1u, std::memory_order_relaxed);
+        ++send_count_;
+        p_->send_count.store(send_count_, std::memory_order_relaxed);
+    }
+
+    // Direct handoff: the publish timestamp travels in the order ring slot
+    // sidecar, so neither engine nor TD touches the shared order-slot table on
+    // the measured path. The stop timestamp is taken before this call.
+    void end_order_direct(uint64_t t0, uint64_t now) noexcept {
+        if (!ensure() || t0 == 0 || now <= t0)
+            return;
+        const uint32_t idx = sample_count_;
+        ++sample_count_;
+        if (idx < kProbeSamples)
+            p_->samples[idx].store(now - t0, std::memory_order_relaxed);
+        ++order_count_;
+        p_->sample_count.store(sample_count_, std::memory_order_release);
+        p_->order_count.store(order_count_, std::memory_order_relaxed);
     }
 
     void end_order(uint64_t tag, uint64_t now) noexcept {
@@ -107,15 +130,20 @@ public:
         const uint64_t t0 = s.t0.load(std::memory_order_relaxed);
         if (t0 == 0 || now <= t0)
             return;
-        const uint32_t idx = p_->sample_count.fetch_add(1u, std::memory_order_relaxed);
+        const uint32_t idx = sample_count_;
+        ++sample_count_;
         if (idx < kProbeSamples)
             p_->samples[idx].store(now - t0, std::memory_order_relaxed);
-        p_->order_count.fetch_add(1u, std::memory_order_relaxed);
+        ++order_count_;
+        p_->sample_count.store(sample_count_, std::memory_order_release);
+        p_->order_count.store(order_count_, std::memory_order_relaxed);
     }
 
     void note_fail() noexcept {
-        if (ensure())
-            p_->fail_count.fetch_add(1u, std::memory_order_relaxed);
+        if (!ensure())
+            return;
+        ++fail_count_;
+        p_->fail_count.store(fail_count_, std::memory_order_relaxed);
     }
 
     Probe* raw() noexcept { return p_; }
@@ -123,6 +151,11 @@ public:
 private:
     Probe* p_{nullptr};
     bool tried_{false};
+    uint32_t quote_count_{0};
+    uint32_t send_count_{0};
+    uint32_t order_count_{0};
+    uint32_t sample_count_{0};
+    uint32_t fail_count_{0};
 };
 
 inline Handle& probe() {

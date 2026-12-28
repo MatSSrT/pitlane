@@ -40,6 +40,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <new>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -470,6 +471,7 @@ public:
         }
         child_[ci] = Child{};
         child_[ci].tag = tag;
+        if (tag > child_max_tag_) child_max_tag_ = tag;
         child_[ci].parent = 0;
         child_[ci].local = tag;
         child_[ci].qty = qty;
@@ -927,8 +929,8 @@ public:
             return 1;
         }
         if (child_index(in.tag) >= 0) return 2;
-        if (in.px > INT64_MAX / in.qty) return 2;
-        RmsReq req{};
+        if (in.qty > 1 && in.px > INT64_MAX / in.qty) return 2;
+        RmsReq req;
         req.acct = in.acct;
         req.name = in.name;
         req.side = in.side;
@@ -942,6 +944,10 @@ public:
         req.live_orders = oms_.active();
         req.free_cash = cash_budget(in.acct, in.name, now_us);
         req.pos = pms_.find(in.acct, in.name);
+        req.lot = 0;
+        req.lot_min = 0;
+        req.lot_max = 0;
+        req.sellable = -1;
         req.allow_short = short_ok_ ? short_ok_(short_user_, in.name) : true;
         if (rules_) {
             RmsRules rr{};
@@ -985,23 +991,26 @@ public:
                                     "rms reject name=%u code=%d", in.name, static_cast<int>(code));
             return 1;
         }
-        PreReq pre{};
+        alignas(PreReq) unsigned char pre_storage[sizeof(PreReq)];
+        PreReq* pre = nullptr;
         if (pre_ && !exempt) {
-            pre.acct = in.acct;
-            pre.counter = counter_of(in.acct);
-            pre.name = in.name;
-            pre.market = 1;
-            pre.cls = 0;
-            pre.side = in.side;
-            pre.is_open = in.side == static_cast<uint8_t>(Side::Buy) ? 1 : 0;
-            pre.rest = (in.style == static_cast<uint8_t>(Style::Day) || in.style == static_cast<uint8_t>(Style::Gtc))
-                           ? 1
-                           : 0;
-            pre.px = in.px;
-            pre.qty = in.qty;
-            pre.now_us = now_us;
+            pre = new (static_cast<void*>(pre_storage)) PreReq{};
+            pre->acct = in.acct;
+            pre->counter = counter_of(in.acct);
+            pre->name = in.name;
+            pre->market = 1;
+            pre->cls = 0;
+            pre->side = in.side;
+            pre->is_open = in.side == static_cast<uint8_t>(Side::Buy) ? 1 : 0;
+            pre->rest =
+                (in.style == static_cast<uint8_t>(Style::Day) || in.style == static_cast<uint8_t>(Style::Gtc))
+                    ? 1
+                    : 0;
+            pre->px = in.px;
+            pre->qty = in.qty;
+            pre->now_us = now_us;
             uint64_t clash = 0;
-            const PreCode pc = pre_->check(pre, &clash);
+            const PreCode pc = pre_->check(*pre, &clash);
             if (pc != PreCode::Ok) {
                 ++rms_reject_;
                 std::snprintf(reject_text_, sizeof reject_text_, "%s on %u", pre_code_name(pc),
@@ -1030,8 +1039,9 @@ public:
             (void)oms_.drop(in.tag);
             return 2;
         }
-        child_[ci] = Child{};
+        // alloc_child returns an already-cleared slot.
         child_[ci].tag = in.tag;
+        if (in.tag > child_max_tag_) child_max_tag_ = in.tag;
         child_[ci].parent = 0;
         child_[ci].local = in.tag;
         child_[ci].qty = in.qty;
@@ -1047,7 +1057,7 @@ public:
             child_[ci].held = in.px * in.qty;
             cash_held_[acct_slot(child_[ci].acct)] += child_[ci].held;
         }
-        if (pre_) (void)pre_->on_submit(pre, in.tag);
+        if (pre) (void)pre_->on_submit(*pre, in.tag);
 #ifdef PITLANE_LATENCY_PROBES
         uint64_t c = 0;
         if (cycles_ordered(c)) child_[ci].send_cycles = c;
@@ -1056,13 +1066,15 @@ public:
         ++rate_count_;
         push_order(in.tag, in.name, in.side, in.qty, 0, in.px,
                    static_cast<uint8_t>(Phase::Working), now_us, in.src, in.acct);
-        FlowNote note{};
-        note.tag = in.tag;
-        note.px = in.px;
-        note.qty = in.qty;
-        note.name = in.name;
-        note.kind = static_cast<uint8_t>(WalKind::Intent);
-        wal_note(note, now_us);
+        if (wal_open_) {
+            FlowNote note{};
+            note.tag = in.tag;
+            note.px = in.px;
+            note.qty = in.qty;
+            note.name = in.name;
+            note.kind = static_cast<uint8_t>(WalKind::Intent);
+            wal_note(note, now_us);
+        }
         return 0;
     }
 
@@ -1113,6 +1125,16 @@ public:
         ask_qty_.store(q.ask_qty, std::memory_order_relaxed);
         const int64_t px = mark;
         if (px > 0) last_px_.store(px, std::memory_order_relaxed);
+    }
+
+    // Lightweight mark update used before an immediately submitted order so
+    // pre-trade price-band checks see the current quote without waiting for the
+    // full factor/signal bookkeeping pass.
+    void on_quote_mark(uint32_t name, const Quote& q) noexcept {
+        if (!open_ || name == 0 || name >= static_cast<uint32_t>(kPxNameCap)) return;
+        const int64_t mark =
+            q.last_px > 0 ? q.last_px : (q.bid_px > 0 && q.ask_px > 0 ? (q.bid_px + q.ask_px) / 2 : 0);
+        if (mark > 0) last_px_by_name_[name].store(mark, std::memory_order_relaxed);
     }
 
     // MD callback thread.
@@ -1167,7 +1189,7 @@ public:
         (void)t1_cycles;
 #endif
 
-        SigNote sig;
+        SigNote& sig = sig_scratch_;
         if (!pipe_.signal_into(0, signal_ppm_, sig, name,
                                cfg_kind_ == static_cast<uint8_t>(FactorKind::Ofi) ? "ofi" : "sig", now))
             return;
@@ -1653,6 +1675,9 @@ private:
     }
 
     int child_index(uint64_t tag) const noexcept {
+        // Tags are minted monotonically in normal operation. If a tag is above
+        // every tag ever placed in the child table, it cannot already be live.
+        if (tag > child_max_tag_) return -1;
         for (int i = 0; i < child_high_; ++i) {
             if (child_[i].used && child_[i].tag == tag) return i;
         }
@@ -1811,6 +1836,7 @@ private:
 
         child_[ci] = Child{};
         child_[ci].tag = tag;
+        if (tag > child_max_tag_) child_max_tag_ = tag;
         child_[ci].parent = active_parent_;
         child_[ci].local = tag;
         child_[ci].qty = s.qty;
@@ -2082,6 +2108,15 @@ private:
         r.px = px;
         r.updated_us = now_us;
         // One row per order: refresh in place, then move it to the newest slot.
+        // A monotonically newer tag cannot exist in the compact recent mirror.
+        if (tag > recent_max_tag_) {
+            recent_max_tag_ = tag;
+            recent_[recent_head_] = r;
+            recent_tag_[recent_head_] = tag;
+            recent_head_ = (recent_head_ + 1) % kRecentOrders;
+            if (recent_n_ < kRecentOrders) ++recent_n_;
+            return;
+        }
         for (int i = 0; i < recent_n_; ++i) {
             const int idx = (recent_head_ - recent_n_ + i + kRecentOrders) % kRecentOrders;
             if (recent_tag_[idx] != tag) continue;
@@ -2103,6 +2138,7 @@ private:
         recent_tag_[recent_head_] = tag;
         recent_head_ = (recent_head_ + 1) % kRecentOrders;
         if (recent_n_ < kRecentOrders) ++recent_n_;
+        if (tag > recent_max_tag_) recent_max_tag_ = tag;
     }
 
     void rotate_rate_window(int64_t now_us) noexcept {
@@ -2169,6 +2205,7 @@ private:
     EventQueue queue_{};
     Child child_[kChildCap]{};
     int child_high_{0};
+    uint64_t child_max_tag_{0};
     ClosedChild closed_[kClosedCap]{};
     int closed_at_{0};
     FlowOrderRow recent_[kRecentOrders]{};
@@ -2177,6 +2214,10 @@ private:
     uint64_t recent_tag_[kRecentOrders]{};
     int recent_head_{0};
     int recent_n_{0};
+    uint64_t recent_max_tag_{0};
+    // Reused signal scratch: fill_signal writes the header and active readings,
+    // so the remaining 19 readings do not need zeroing on every market tick.
+    SigNote sig_scratch_{};
     SorSlice slices_[8]{};
     IdMint mint_{1, 1};
 

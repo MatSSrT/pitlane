@@ -362,6 +362,7 @@ inline int run_tape_md_role(const pitlane::Account& acct, pitlane::Desk* desk, M
     pitlane::SpinWait pace;
     int64_t now = now_us();
     uint32_t laps = 0;
+    pitlane::MarketSnap snap{};
     while (!stop->load(std::memory_order_acquire)) {
         if (pitlane::unlikely((++laps & 63u) == 0u)) now = now_us();
         uint8_t action = 0;
@@ -395,7 +396,6 @@ inline int run_tape_md_role(const pitlane::Account& acct, pitlane::Desk* desk, M
             }
 #endif
             const bool write_snap = last_snap == 0 || now - last_snap >= 10000;
-            pitlane::MarketSnap snap{};
             for (int i = 0; i < n_names; ++i) {
                 const int64_t px = 35000 + static_cast<int64_t>(i) * 1000 + wave;
                 pitlane::Quote q{};
@@ -413,7 +413,7 @@ inline int run_tape_md_role(const pitlane::Account& acct, pitlane::Desk* desk, M
                 }
 #endif
                 if (shard) {
-                    if (shard->quotes.publish(q, 0)) shard->quotes.prefetch_slot(shard->quotes.tail());
+                    (void)shard->quotes.publish(q, 0);
                 } else {
                     if (desk->quotes.publish(q, quote_mask)) desk->quotes.prefetch_slot(desk->quotes.tail());
                 }

@@ -12,8 +12,6 @@ void parse_args(int argc, char** argv, Options& out) noexcept {
             out.full = true;
         else if (std::strcmp(argv[i], "--serve") == 0)
             out.serve = true;
-        else if (std::strcmp(argv[i], "--bench-hot") == 0)
-            out.bench = true;
         else if (std::strcmp(argv[i], "--backtest") == 0)
             out.backtest = true;
         else if (std::strcmp(argv[i], "--research") == 0)

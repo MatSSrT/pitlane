@@ -1,7 +1,6 @@
 // High-performance live trading console on the pitlane kernel. The venue
 // adapter is selected by name in the system conf.
-// MD callback thread: Quote publish → strategy → Intent → TdClient::insert (IOC).
-// Measures local / gate / roundtrip T2T with TSC conversion.
+// MD callback thread: quote publish → FullFlow → live TD.
 
 #include "adapters/adapter.hpp"
 #include "adapters/registry.hpp"
@@ -58,9 +57,7 @@ using trading_app::kSliceIntervalUs;
 using trading_app::kStudyBarUs;
 using trading_app::load_study;
 using trading_app::run_backtest;
-using trading_app::run_paper;
 using trading_app::run_paper_flow;
-using trading_app::to_ns;
 using trading_app::wall_us;
 using trading_app::warm_scale;
 
@@ -82,16 +79,7 @@ const char* web_root_default() noexcept {
     return "client";
 }
 
-struct T2TSample {
-    uint64_t local_ns;
-    uint64_t gate_ns;
-    uint64_t roundtrip_ns;
-};
-
 struct App {
-    static constexpr int kSamples = 4096;
-
-    pitlane::StratCfg cfg{};
     pitlane::LiveTd* td{nullptr};
     uint32_t td_acct{0};  // funding account of the primary counter
     // Additional counters in the same process. Intents route by `acct`.
@@ -112,16 +100,7 @@ struct App {
     int block_n{0};
     std::atomic<bool> block_commit_req{false};
     pitlane::CycleScale scale{};
-    pitlane::IdMint mint{1, 1};
-    bool full{false};
     bool serve{false};
-    bool bench{false};  // --bench-hot: latency measurement only, never with --web
-
-    T2TSample samples[kSamples]{};
-    std::atomic<int> n_samples{0};
-    std::atomic<int> live{0};
-    std::atomic<int64_t> last_order_us{0};
-    std::atomic<bool> done{false};
     std::atomic<bool> stop{false};
 };
 
@@ -136,23 +115,13 @@ void on_sig(int) {
 
 void on_accept(void* user, const pitlane::LiveOrder& lo, int64_t now_us, uint64_t roundtrip_ns) {
     auto* app = static_cast<App*>(user);
-    if (app->flow) {
-        uint64_t c1 = 0;
+    if (!app->flow) return;
+    (void)roundtrip_ns;
+    uint64_t c1 = 0;
 #ifdef PITLANE_LATENCY_PROBES
-        (void)pitlane::cycles_ordered(c1);
+    (void)pitlane::cycles_ordered(c1);
 #endif
-        app->flow->push_ack(lo.tag, c1, lo.gate_ns, now_us);
-        return;
-    }
-    const int i = app->n_samples.fetch_add(1, std::memory_order_relaxed);
-    if (i < App::kSamples) {
-        app->samples[i] = T2TSample{lo.local_ns, lo.gate_ns, roundtrip_ns};
-    }
-    app->live.fetch_sub(1, std::memory_order_relaxed);
-    if (app->cfg.t2t_samples > 0 && i + 1 >= app->cfg.t2t_samples) {
-        app->done.store(true, std::memory_order_release);
-        app->stop.store(true, std::memory_order_release);
-    }
+    app->flow->push_ack(lo.tag, c1, lo.gate_ns, now_us);
 }
 
 void on_trade_cb(void* user, uint64_t tag, uint32_t, int64_t px, int64_t qty, int64_t now_us) {
@@ -325,98 +294,6 @@ void on_tick_hot(void* user, uint32_t name, const pitlane::Quote& q, uint64_t t0
         app->flow->on_tick(name, q, t0_cycles, t1);
         return;
     }
-    // Collection mode: --record without --full taps quotes but sends no orders.
-    if (app->rec) return;
-    // The direct insert below is the latency-measurement path only. Production
-    // live runs returned through FullFlow above and never reach this point.
-    if (!app->bench) return;
-    if (!app->td || !app->td->ready()) return;
-    if (q.bid_px <= 0 || q.ask_px < q.bid_px || q.ask_qty <= 0) return;
-    const int64_t spread = q.ask_px - q.bid_px;
-    if (spread <= 0 || spread > app->cfg.max_spread_x10000) return;
-    if (q.ask_px > app->cfg.buy_px_x10000) return;
-
-    const int64_t now = wall_us();
-    int64_t last = app->last_order_us.load(std::memory_order_relaxed);
-    if (now - last < app->cfg.min_order_gap_us) return;
-    if (!app->last_order_us.compare_exchange_weak(last, now, std::memory_order_relaxed)) return;
-    if (app->live.load(std::memory_order_relaxed) >= app->cfg.max_live_orders) return;
-
-    time_t sec = static_cast<time_t>(now / 1000000);
-    std::tm tm{};
-    localtime_r(&sec, &tm);
-    const int sod = tm.tm_hour * 3600 + tm.tm_min * 60 + tm.tm_sec;
-    const uint64_t tag = app->mint.next(tm.tm_yday, sod);
-
-    pitlane::Intent in{};
-    in.tag = tag;
-    in.name = name;
-    in.acct = 1;
-    in.px = q.ask_px;
-    in.qty = app->cfg.order_qty;
-    in.stamp_us = now;
-    in.side = static_cast<uint8_t>(pitlane::Side::Buy);
-    in.act = static_cast<uint8_t>(pitlane::Act::Enter);
-    in.style = static_cast<uint8_t>(pitlane::Style::Immediate);
-
-    uint64_t t_intent = 0;
-    (void)pitlane::cycles_ordered(t_intent);
-    const uint64_t local_ns = to_ns(app->scale, t_intent > t0_cycles ? t_intent - t0_cycles : 0);
-    app->td->note_t0(tag, t0_cycles, now, local_ns);
-    app->live.fetch_add(1, std::memory_order_relaxed);
-
-    // Benchmark only: insert immediately on the MD thread for minimum gate
-    // latency. This bypasses OMS/PMS/RMS by design and is never the live path.
-    if (app->td->insert(in) != 0) {
-        app->live.fetch_sub(1, std::memory_order_relaxed);
-    }
-}
-
-
-void summarize(App& app) {
-    const int n = app.n_samples.load(std::memory_order_acquire);
-    const int use = n < app.cfg.t2t_samples || app.cfg.t2t_samples <= 0 ? n : app.cfg.t2t_samples;
-    if (use <= 0) {
-        std::printf("no T2T samples\n");
-        return;
-    }
-    uint64_t local[App::kSamples];
-    uint64_t gate[App::kSamples];
-    uint64_t rt[App::kSamples];
-    int nl = 0, ng = 0, nr = 0;
-    for (int i = 0; i < use && i < App::kSamples; ++i) {
-        if (app.samples[i].local_ns) local[nl++] = app.samples[i].local_ns;
-        if (app.samples[i].gate_ns) gate[ng++] = app.samples[i].gate_ns;
-        if (app.samples[i].roundtrip_ns) rt[nr++] = app.samples[i].roundtrip_ns;
-    }
-    auto sortn = [](uint64_t* a, int n) {
-        for (int i = 1; i < n; ++i) {
-            uint64_t v = a[i];
-            int j = i;
-            while (j > 0 && a[j - 1] > v) {
-                a[j] = a[j - 1];
-                --j;
-            }
-            a[j] = v;
-        }
-    };
-    auto pct = [&](uint64_t* a, int n, int p) -> uint64_t {
-        if (n <= 0) return 0;
-        sortn(a, n);
-        return a[(n - 1) * p / 100];
-    };
-    std::printf("\n=== pitlane %s trading T2T (hot MD→insert) ===\n", pitlane::kVersion);
-    std::printf("samples=%d\n", use);
-    if (nl)
-        std::printf("local_path_ns p50=%llu p99=%llu\n", static_cast<unsigned long long>(pct(local, nl, 50)),
-                    static_cast<unsigned long long>(pct(local, nl, 99)));
-    if (ng)
-        std::printf("gate_path_ns  p50=%llu p99=%llu\n", static_cast<unsigned long long>(pct(gate, ng, 50)),
-                    static_cast<unsigned long long>(pct(gate, ng, 99)));
-    if (nr)
-        std::printf("roundtrip_ns  p50=%llu p99=%llu\n", static_cast<unsigned long long>(pct(rt, nr, 50)),
-                    static_cast<unsigned long long>(pct(rt, nr, 99)));
-    std::printf("============================================\n");
 }
 
 } // namespace
@@ -478,7 +355,6 @@ int main(int argc, char** argv) {
     auto& web_port = opt.web_port;
     auto& full = opt.full;
     auto& serve = opt.serve;
-    auto& bench = opt.bench;
     auto& backtest = opt.backtest;
     auto& research = opt.research;
     auto& mp = opt.mp;
@@ -583,8 +459,8 @@ int main(int argc, char** argv) {
                          "--mp runs the direct multi-gateway host; set gateway_processes = 1 in the conf\n");
             return 2;
         }
-        if (backtest || research || bench) {
-            std::fprintf(stderr, "--mp and --role cannot run backtest/research/bench\n");
+        if (backtest || research) {
+            std::fprintf(stderr, "--mp and --role cannot run backtest/research\n");
             return 2;
         }
         const std::string role_name = role ? role : "";
@@ -910,20 +786,8 @@ int main(int argc, char** argv) {
 
     if (research) return trading_app::run_research(acct, tape_path, out_path, name_filter);
 
-    if (bench && (strat.paper || backtest || research)) {
-        std::fprintf(stderr, "--bench-hot is a live latency harness; it cannot run paper/backtest/research\n");
-        return 2;
-    }
-    if (!strat.paper && !full && !serve && !bench) {
-        std::fprintf(stderr, "live needs --full or --serve; --bench-hot is only for latency measurement\n");
-        return 2;
-    }
-    if (bench && (full || serve)) {
-        std::fprintf(stderr, "--bench-hot cannot be combined with --full or --serve\n");
-        return 2;
-    }
-    if (bench && web_port > 0) {
-        std::fprintf(stderr, "--bench-hot cannot run the risk-controlled web console\n");
+    if (!strat.paper && !full && !serve) {
+        std::fprintf(stderr, "live needs --full or --serve\n");
         return 2;
     }
 
@@ -956,7 +820,7 @@ int main(int argc, char** argv) {
         if (web_port > 0) std::fprintf(stderr, "--web needs --full, --serve, or --backtest\n");
         std::fprintf(stderr,
                      "paper conf needs --backtest, --full, or --research "
-                     "(bare T2T demo is retired; use --backtest for FactorStrategy)\n");
+                     "(use --backtest or --full for FactorStrategy)\n");
         return 2;
     }
     if (backtest) {
@@ -999,7 +863,6 @@ int main(int argc, char** argv) {
     }
 
     App app;
-    app.cfg = strat;
     app.desk = desk;
     // Single-process live keeps the counter catalog in static storage (16 MB is
     // too large for the stack); the multi-process host uses mp_share instead.
@@ -1038,7 +901,6 @@ int main(int argc, char** argv) {
     pitlane::TdEngine td_eng;
     app.td = &td;
     app.td_acct = static_cast<uint32_t>(acfg.acct > 0 ? acfg.acct : 1);
-    app.bench = bench;
 
     md.bind_desk(desk);
     td_eng.bind_desk(desk);
@@ -1221,7 +1083,6 @@ int main(int argc, char** argv) {
             flow.set_free_cash(app.td_more_acct[i], flow_cash(strat));
         }
         app.flow = &flow;
-        app.full = full;
         app.serve = serve;
         td.set_trade(on_trade_cb, &app);
         td.set_done(on_done_cb, &app);
@@ -1348,9 +1209,9 @@ int main(int argc, char** argv) {
     std::signal(SIGTERM, on_sig);
     timespec wait_t0{};
     clock_gettime(CLOCK_MONOTONIC, &wait_t0);
-    std::printf("[trading] pitlane %s adapter=%s investor=%s n_inst=%zu samples=%d work=%s (live IOC%s)\n",
-                pitlane::kVersion, adapter, acfg.account.c_str(), acct.instruments.size(), strat.t2t_samples,
-                acct.work_dir.c_str(), full ? " full-flow" : serve ? " serve" : bench ? " bench-hot" : "");
+    std::printf("[trading] pitlane %s adapter=%s investor=%s n_inst=%zu work=%s (live IOC%s)\n",
+                pitlane::kVersion, adapter, acfg.account.c_str(), acct.instruments.size(),
+                acct.work_dir.c_str(), full ? " full-flow" : serve ? " serve" : "");
 
     // Busy-wait for completion; no sleep on the wait path beyond cpu_relax bursts.
     uint64_t spins = 0;
@@ -1444,7 +1305,6 @@ int main(int argc, char** argv) {
                 if (ready_wall == 0) ready_wall = now;
                 app.flow->on_beat(now);
                 if (app.flow->complete()) {
-                    app.done.store(true, std::memory_order_release);
                     app.stop.store(true, std::memory_order_release);
                 } else if (now - ready_wall >= 240000000ll) {
                     app.flow->fail_timeout();
@@ -1487,25 +1347,20 @@ int main(int argc, char** argv) {
 
     int rc = 0;
     wlog.flush();
-    if (full || serve) {
-        if (full) {
-            flow.summarize(&wlog);
-            rc = flow.pass() ? 0 : 1;
-        } else {
-            // A gateway the operator stopped on purpose is not a failed run.
-            rc = ((front_ready_once || td.ready()) && !td.failed() && !md.failed()) ? 0 : 1;
-        }
-        if (ops) {
-            ops->note_direct_gateway(false);
-            ops->close();
-            delete ops;
-            ops = nullptr;
-        }
-        flow.close();
+    if (full) {
+        flow.summarize(&wlog);
+        rc = flow.pass() ? 0 : 1;
     } else {
-        rc = (td.ready() && !td.failed() && !md.failed()) ? 0 : 1;
-        summarize(app);
+        // A gateway the operator stopped on purpose is not a failed run.
+        rc = ((front_ready_once || td.ready()) && !td.failed() && !md.failed()) ? 0 : 1;
     }
+    if (ops) {
+        ops->note_direct_gateway(false);
+        ops->close();
+        delete ops;
+        ops = nullptr;
+    }
+    flow.close();
     md.request_stop();
     md.post_run();
     td.stop();

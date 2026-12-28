@@ -39,6 +39,11 @@ class FanRing {
         std::atomic<uint64_t> state{0};
         std::atomic<uint64_t> ack{0};
         uint64_t need{kTagNeed};
+#ifdef PITLANE_LATENCY_PROBES
+        // Benchmark-only sidecar: carries the MD publish timestamp along with
+        // the order frame without changing Intent's 56-byte layout.
+        uint64_t probe_t0{0};
+#endif
     };
 
 public:
@@ -87,11 +92,47 @@ public:
     }
 
     PITLANE_HOT PITLANE_INLINE bool publish(const T& item, uint64_t need) noexcept {
+        // Single-producer tag-mode rings (the direct shard chains) never open a
+        // claim and never touch the ack/need lane. Publish them directly instead
+        // of routing through claim()/prepare_slot()/publish_claimed().
+        if (likely(need == 0 && masked_ == 0 && claimed_ < 0)) {
+            const uint64_t pos = tail_.load(std::memory_order_relaxed);
+            if (unlikely(blocked_tag(pos))) return false;
+            Slot& s = slots_[pos & mask_];
+            copy_bytes(&s.body, &item, sizeof(T));
+            s.state.store(pos + 1u, std::memory_order_release);
+            tail_.store(pos + 1u, std::memory_order_release);
+            return true;
+        }
         T* slot = claim(need);
         if (unlikely(!slot)) return false;
         copy_bytes(slot, &item, sizeof(T));
         return publish_claimed();
     }
+
+#ifdef PITLANE_LATENCY_PROBES
+    PITLANE_HOT PITLANE_INLINE bool publish_probe(const T& item, uint64_t need, uint64_t probe_t0) noexcept {
+        if (likely(need == 0 && masked_ == 0 && claimed_ < 0)) {
+            const uint64_t pos = tail_.load(std::memory_order_relaxed);
+            if (unlikely(blocked_tag(pos))) return false;
+            Slot& s = slots_[pos & mask_];
+            copy_bytes(&s.body, &item, sizeof(T));
+            s.probe_t0 = probe_t0;
+            s.state.store(pos + 1u, std::memory_order_release);
+            tail_.store(pos + 1u, std::memory_order_release);
+            return true;
+        }
+        T* slot = claim(need);
+        if (unlikely(!slot)) return false;
+        copy_bytes(slot, &item, sizeof(T));
+        slots_[static_cast<uint64_t>(claimed_) & mask_].probe_t0 = probe_t0;
+        return publish_claimed();
+    }
+
+    PITLANE_HOT PITLANE_INLINE uint64_t probe_t0_at(uint64_t pos) const noexcept {
+        return slots_[pos & mask_].probe_t0;
+    }
+#endif
 
     // Writes n slots, then advances the tail once. Returns 0 when any slot is still busy,
     // and leaves the ring unchanged. n must be from 1 through capacity().
@@ -113,6 +154,25 @@ public:
     }
 
     PITLANE_INLINE uint64_t tail() const noexcept { return tail_.load(std::memory_order_acquire); }
+
+    // True when pos has been published. Lets a single sequential consumer poll
+    // its next slot directly instead of first loading the producer's tail line
+    // and then loading the slot state, shortening the receive path by one
+    // dependent cross-core load.
+    PITLANE_HOT PITLANE_INLINE bool ready(uint64_t pos) const noexcept {
+        return slots_[pos & mask_].state.load(std::memory_order_acquire) == pos + 1u;
+    }
+
+    // Single-reader tag-mode fast path for direct shard rings. The producer
+    // cannot recycle this slot until this reader acks it, so only the publish
+    // word and body are touched: no tail, need, ack, or second state load.
+    // Precondition: exactly one consumer and publish(..., 0) tag mode only.
+    PITLANE_HOT PITLANE_INLINE int poll_single(uint64_t pos, T& out) const noexcept {
+        const Slot& s = slots_[pos & mask_];
+        if (unlikely(s.state.load(std::memory_order_acquire) != pos + 1u)) return -1;
+        copy_bytes(&out, &s.body, sizeof(T));
+        return 1;
+    }
 
     // Returns a pointer to the published body without copying. Valid until the slot is reused.
     PITLANE_HOT PITLANE_INLINE const T* view(uint64_t pos, unsigned reader, bool* fresh) const noexcept {
@@ -191,6 +251,13 @@ public:
         return true;
     }
 
+    // Acknowledgement paired with poll_single() on a single-reader tag-mode
+    // ring: the slot was just observed published and cannot be recycled before
+    // this ack, so the state recheck and need load are omitted.
+    PITLANE_HOT PITLANE_INLINE void ack_single_ready(uint64_t pos) noexcept {
+        slots_[pos & mask_].ack.store(pos + 1u, std::memory_order_release);
+    }
+
     // Warm the next slot's control line while the caller drains a backlog.
     PITLANE_HOT PITLANE_INLINE void prefetch_slot(uint64_t pos) const noexcept {
         prefetch_r(&slots_[pos & mask_]);
@@ -251,6 +318,16 @@ public:
     }
 
 private:
+    PITLANE_INLINE bool blocked_tag(uint64_t pos) const noexcept {
+        if (likely(pos < cap_)) return false;
+        const Slot& s = slots_[pos & mask_];
+        // masked_ == 0 means the ring has only ever used tag mode, so need is
+        // kTagNeed and the ack word is a position. Skip that off-line need load.
+        const uint64_t st = s.state.load(std::memory_order_relaxed);
+        if (unlikely(st == 0)) return false;
+        return s.ack.load(std::memory_order_acquire) != pos - cap_ + 1u;
+    }
+
     PITLANE_INLINE bool blocked(uint64_t pos) const noexcept {
         if (likely(pos < cap_)) return false;
         const Slot& s = slots_[pos & mask_];

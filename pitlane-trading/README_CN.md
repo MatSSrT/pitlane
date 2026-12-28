@@ -1,6 +1,6 @@
 # pitlane-trading
 
-基于 pitlane 内核的自包含模拟/实盘交易控制台：MD → 策略 → 真实 IOC → TD 接受，并具备本地/闸门/往返 T2T。
+基于 pitlane 内核的自包含模拟/实盘交易控制台：MD → 策略 → 真实 IOC → TD 接受。
 
 它是 pitlane 代码树中可运行的程序，同时也是一个独立的 CMake 项目。它既可以作为 pitlane 的子目录构建，也可以独立地针对 pitlane 源码树或上游仓库构建。
 
@@ -101,7 +101,7 @@ Account、各引擎和 `WireLog` 都是 pitlane 框架类型。`Account` 与交�
 ../build/pitlane_trading conf/paper.conf
 ```
 
-`pitlane_trading_bench` 在无经纪商库的情况下对该模拟交易中心计时。它还会检查 scale、lap 和 histogram 辅助函数，并对环形缓冲、订单闸门和模拟交易场所内的一次调用计时。仅在启用测试且 `-DPITLANE_ENABLE_PERF=ON` 时会构建并作为 `trading_bench` 运行；默认构建不编译延迟探针，也不包含性能测试目标。
+`pitlane_trading_bench` 在无经纪商库的情况下对该模拟交易中心计时。它还会检查 scale、lap 和 histogram 辅助函数，并对环形缓冲、订单闸门和模拟交易场所内的一次调用计时。仅在启用测试且 `-DPITLANE_ENABLE_PERF=ON` 时会构建并作为 `trading_bench` 运行；默认构建不编译延迟探针，也不包含性能测试目标。标准 T2T 口径、门限与历史基线见 [../doc/T2T_BENCHMARK_CN.md](../doc/T2T_BENCHMARK_CN.md)。
 
 ```bash
 cmake --build build -j --target pitlane_trading_bench
@@ -125,7 +125,7 @@ cmake -S pitlane-trading -B build-trading
 cmake --build build-trading -j
 ```
 
-独立配置只构建库：其测试、共享库和 C ABI 均关闭。使用 `-DPITLANE_TRADING_BUILD_TESTS=ON` 打开控制台自身的检查，并运行 `ctest --test-dir build-trading`。热路径延迟探针和性能测试默认关闭；加 `-DPITLANE_ENABLE_PERF=ON` 才会编译 `PITLANE_LATENCY_PROBES`，启用 `perf`/`perf_shared`/`trading_bench`，并注册多进程拓扑 T2T 测试 `trading_t2t_mp`（`tests/t2t_mp_check.cpp`）。
+独立配置只构建库：其测试、共享库和 C ABI 均关闭。使用 `-DPITLANE_TRADING_BUILD_TESTS=ON` 打开控制台自身的检查，并运行 `ctest --test-dir build-trading`。热路径延迟探针和性能测试默认关闭；加 `-DPITLANE_ENABLE_PERF=ON` 才会编译 `PITLANE_LATENCY_PROBES`，启用 `perf`/`perf_shared`/`trading_bench`，并注册多进程拓扑 T2T 测试 `trading_t2t_mp`（`tests/t2t_mp_check.cpp`，标准口径见 [../doc/T2T_BENCHMARK_CN.md](../doc/T2T_BENCHMARK_CN.md)）。
 
 ## 运行
 
@@ -287,7 +287,7 @@ Web 控制台保留在引擎进程中，因为它检查的是同一份 OMS/PMS/R
 
 重启后的引擎会释放其积压，等待网关的核对标记和持仓快照，然后把活动记录接管进 OMS/EMS，并登记柜台报告的成交差额。持仓快照是权威来源，被接管的委托携带其柜台成交数量而无需再次应用 PMS，因此完整重启不会重复计算。仅网关重启会推进共享 epoch；仍在运行的引擎会看到它，重新暂停新的父单，并针对持久化记录进行核对，而不是基于过时的订单簿交易。这一轮还会关闭网关离开期间柜台已结束的子单。暂停仅在接管完成后解除；当控制台驱动同一进程时，还要等到账本持仓快照被填充之后。核对失败会让策略保持暂停，并体现在日志和共享恢复计数器中，孤儿活动委托会触发控制台报警。当部署按进程运行一个柜台账户时，`conf/adapters/ctp.conf` 中的 `acct` 指定网关、引擎和控制台所依据的本地账户。
 
-逐委托 T2T 和尾部直方图只在单进程路径（`--full`、`--serve`、`--bench-hot`）中保留：网关回报不携带 TSC 采样。多进程拓扑下，可选的 `PITLANE_ENABLE_PERF=ON` 构建提供 `trading_t2t_mp`，通过文件映射探针记录 MD 分片发布与 TD 网关收到的周期戳（`t2t_probe.hpp`，由 `PITLANE_T2T_PROBE_FILE`、`PITLANE_T2T_ORDER_ON_QUOTE`、`PITLANE_T2T_QUOTE_GAP_US` 控制），默认生产构建不承担探针开销。
+唯一的 T2T 标准测量是多进程拓扑：可选的 `PITLANE_ENABLE_PERF=ON` 构建提供 `trading_t2t_mp`，通过文件映射探针记录 MD 分片发布与 TD 网关收到的周期戳（`t2t_probe.hpp`，由 `PITLANE_T2T_PROBE_FILE`、`PITLANE_T2T_ORDER_ON_QUOTE`、`PITLANE_T2T_QUOTE_GAP_US` 控制），默认生产构建不承担探针开销。标准协议、5 次运行 × 5 批 × 2000 样本、门限与基线见 [../doc/T2T_BENCHMARK_CN.md](../doc/T2T_BENCHMARK_CN.md)，统一入口为 `python3 scripts/t2t_bench.py --build build-perf --runs 5`。
 
 ## 全流程验证
 
@@ -383,7 +383,7 @@ cd pitlane-trading
 ../build/pitlane_trading --serve --web 8080 conf/live.conf
 ```
 
-实盘配置必须配合 `--full` 或 `--serve` 运行；单独使用 `--live` 会被拒绝，以免生产委托落入未过滤的测量路径。`--bench-hot` 是延迟测试工具：它直接在 MD 线程上插入，从不启动 Web 控制台，也不是一种交易模式。
+实盘配置必须配合 `--full` 或 `--serve` 运行。
 
 账户配置中的 `cash` 字段是盘前现金闸门，使用与 RMS 名义金额相同的 `px*qty` 单位。一旦柜台账本回复，闸门会改用柜台的 `Available`，并通过 `instruments.conf` 中的合约乘数和初始保证金率换算；配置值只是首次回复之前的兜底。超过 30 秒的快照会按失败关闭（fail closed）。没有保证金率的合约回退到全额名义金额。平仓委托跳过多头/空头的总限额，因此对冲账户始终可以降低风险；开仓委托仍受这些限额约束。`accounts.conf` 中的现金数字是控制台账本的币种余额，不用于该闸门。实盘时买入委托会预留其名义金额；当委托达到终态回报时释放预留，成交部分从现金中扣除。策略在连续 20 次拒绝后还会触发 30 秒冷却；手工委托继续可用，触发会发出 `reject` / `critical` 报警。每个控制台策略实例都独立携带相同的熔断器。
 
@@ -506,7 +506,7 @@ exch_us,name,bid_px,ask_px,last_px,bid_qty,ask_qty,last_qty,phase
 
 价格采用 `pitlane::Quote` 使用的整数 tick 表示（`px_x10000`）。`exch_us` 和 `local_us` 都设为时间戳列。前七列是 v1 tape；`last_qty` 和 `phase` 是可选的 v2 列。`phase` 为 `0` 连续交易、`1` 集合竞价、`2` 停牌、`3` 收盘；省略它则保持历史上的连续交易行为。当某产品从 `1` 变为 `0` 时，`KernelLane` 会调用 `MatchingKernel::uncross` 并发布竞价成交。无法解析为至少七个整数的行会被跳过；`#` 开始注释。加载 CSV tape 时，`--name N` 只保留产品 `N` 的行。
 
-模拟撮合时序来自配置的 `[venue]` 段（`go_us0`、`pull_us0`、`tape_first`）；`conf_load` 填充 `VenueCfg`，`run_paper` 和 `run_sim_flow` 都使用它。
+模拟撮合时序来自配置的 `[venue]` 段（`go_us0`、`pull_us0`、`tape_first`）；`conf_load` 填充 `VenueCfg`，`run_sim_flow` 使用它。
 
 ### 历史行情格式与 Parquet 适配
 
@@ -644,7 +644,7 @@ curl -s -H "Authorization: Bearer $TOKEN" 'http://127.0.0.1:8080/api/clearing?se
 
 - `flow.wal` — 父单标记、意图、确认和成交的框架式追加日志。
 - `flow.snap` — 流程状态的跨进程只读快照环形缓冲。
-- `wire.log` — 与 T2T 模式相同的进度日志。
+- `wire.log` — 模拟交易中心和实盘模式的进度日志。
 
 实盘故障会在 `run/wire.log` 中连同柜台错误 id 一起报告。CTP 常见情况：密码过期（`141`）、密码错误（`3`）、缺少认证、合约在当前交易时段不交易，或结算未确认（`90`）。XTP Pro 常见情况：交易登录认证服务器失败（`12100010`）、行情登录认证服务器失败（`12110001`）、客户端编号冲突或无效、股东账户与市场不匹配；登录失败时日志会显示 `[td] login fail`/`[md] login fail` 及 SDK 的 `error_id`/`error_msg`。
 

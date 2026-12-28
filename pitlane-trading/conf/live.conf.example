@@ -51,7 +51,7 @@ work_dir = ./run
 # log_path = ./run/wire.log
 # host_cpu = 0
 
-# 价格按 ×10000 定点。buy_px 取高值以便吃掉卖盘做 T2T 验证。
+# 价格按 ×10000 定点。buy_px 取高值以便吃掉卖盘做买入验证。
 buy_px_x10000 = 999999999
 max_spread_x10000 = 500
 # A股现货每手 100 股；用 --full 自动策略时取消下行注释并设为 100。
@@ -59,7 +59,6 @@ max_spread_x10000 = 500
 order_qty = 1
 min_order_gap_us = 3000000
 max_live_orders = 2
-t2t_samples = 30
 connect_timeout_s = 30
 # Pre-trade cash gate fallback, same units as px*qty (1e-4 price x quantity).
 # 0 falls back to capital. Once the counter ledger replies, its Available cash

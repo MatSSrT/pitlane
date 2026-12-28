@@ -343,8 +343,9 @@ inline int run_td_role(const pitlane::Account& acct, const char* adapter, const 
         bool worked = false;
         if (active) {
             const uint64_t end = desk->orders.tail();
+            pitlane::Intent single_buf{};
             while (cur < end && !stop->load(std::memory_order_acquire)) {
-                pitlane::Intent in{};
+                pitlane::Intent& in = single_buf;
                 const int st = desk->orders.poll(cur, pitlane::kGateReader, in, false);
                 if (st < 0) break;
                 worked = true;
@@ -778,7 +779,7 @@ inline int run_td_multi_role(const pitlane::Account& acct, const pitlane::tradin
                      : desk->orders.poll(pos, pitlane::kGateReader, out, false);
     };
     auto order_ack = [&](uint64_t pos) {
-        if (shard) (void)shard->orders.ack_single(pos);
+        if (shard) shard->orders.ack_single_ready(pos);
         else (void)desk->orders.ack(pos, pitlane::kGateReader);
     };
     auto cur_load = [&]() -> uint64_t {
@@ -888,23 +889,36 @@ inline int run_td_multi_role(const pitlane::Account& acct, const pitlane::tradin
                 ++print_cur;
             }
         };
+    pitlane::Intent order_buf{};
     while (!stop->load(std::memory_order_acquire)) {
         worked = false;
         have_now = false;
-        if (cur < order_tail()) {
-            (void)ensure_now();
-            if (have_paper) drain_paper();
-            const uint64_t end = order_tail();
-            while (cur < end && !stop->load(std::memory_order_acquire)) {
-                if (shard) shard->orders.prefetch_slot(cur + 1u);
-                pitlane::Intent in{};
+        while (!stop->load(std::memory_order_acquire)) {
+            pitlane::Intent& in = order_buf;
+            if (shard) {
+                if (shard->orders.poll_single(cur, in) < 0) break;
+            } else {
                 const int st = order_poll(cur, in);
                 if (st < 0) break;
-                worked = true;
                 if (st == 0) {
+                    worked = true;
                     ++cur;
                     continue;
                 }
+            }
+            worked = true;
+    #ifdef PITLANE_LATENCY_PROBES
+                if (static_cast<pitlane::Act>(in.act) == pitlane::Act::Enter &&
+                    trading_t2t::probe().ensure()) {
+                    uint64_t t1 = 0;
+                    if (pitlane::cycles_ordered(t1)) {
+                        const uint64_t t0 = shard ? shard->orders.probe_t0_at(cur) : 0;
+                        if (t0 != 0) trading_t2t::probe().end_order_direct(t0, t1);
+                    }
+                }
+    #endif
+                (void)ensure_now();
+                if (have_paper) drain_paper();
                 int li = -1;
                 const uint32_t want_acct = in.acct ? in.acct : legs[0].acct;
                 for (int i = 0; i < n; ++i) {
@@ -942,13 +956,6 @@ inline int run_td_multi_role(const pitlane::Account& acct, const pitlane::tradin
                     continue;
                 }
                 TdLeg& l = legs[li];
-    #ifdef PITLANE_LATENCY_PROBES
-                if (static_cast<pitlane::Act>(in.act) == pitlane::Act::Enter &&
-                    trading_t2t::probe().ensure()) {
-                    uint64_t t1 = 0;
-                    if (pitlane::cycles_ordered(t1)) trading_t2t::probe().end_order(in.tag, t1);
-                }
-    #endif
                 if (l.venue) {
                     const pitlane::VenueOut out = l.venue->admit(in, now, paper_buf, 32);
                     for (int k = 0; k < out.reports; ++k) emit_report(paper_buf[k]);
@@ -1024,8 +1031,6 @@ inline int run_td_multi_role(const pitlane::Account& acct, const pitlane::tradin
                 }
                 order_ack(cur);
                 ++cur;
-            }
-
         }
         if (worked) idle_laps = 0;
         ++idle_laps;

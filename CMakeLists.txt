@@ -43,8 +43,13 @@ option(PITLANE_BUILD_PYTHON "Register the optional Python ctypes smoke test" OFF
 option(PITLANE_NATIVE "Emit code for the build-host CPU (-march=native)" ON)
 option(PITLANE_LTO "Enable link-time optimization across translation units" ON)
 option(PITLANE_SANITIZE "Build with address and undefined-behavior sanitizers" OFF)
-option(PITLANE_RELAX_LATENCY "Widen tick-to-trade latency bounds in perf (CI / busy hosts)" OFF)
+option(PITLANE_RELAX_LATENCY "Widen standard T2T latency bounds (CI / busy hosts)" OFF)
 option(PITLANE_ENABLE_PERF "Compile hot-path latency probes and enable performance tests (off by default)" OFF)
+if(PITLANE_ENABLE_PERF)
+    # The probe embeds one timestamp in Quote and must match across every
+    # translation unit linked into one process (core, parquet, trading, tests).
+    add_compile_definitions(PITLANE_LATENCY_PROBES=1)
+endif()
 option(PITLANE_PARQUET "Build Apache Parquet historical tape support when Apache Arrow C++ is available" ON)
 set(PITLANE_PGO "OFF" CACHE STRING "Profile-guided optimization: OFF, GENERATE, or USE")
 set_property(CACHE PITLANE_PGO PROPERTY STRINGS OFF GENERATE USE)
@@ -332,14 +337,6 @@ if(PITLANE_SANITIZE)
     endforeach()
 endif()
 
-if(PITLANE_RELAX_LATENCY OR PITLANE_SANITIZE)
-    if(TARGET pitlane_perf)
-        target_compile_definitions(pitlane_perf PRIVATE PITLANE_RELAX_LATENCY=1)
-    endif()
-    if(TARGET pitlane_perf_shared)
-        target_compile_definitions(pitlane_perf_shared PRIVATE PITLANE_RELAX_LATENCY=1)
-    endif()
-endif()
 
 set_target_properties(pitlane PROPERTIES EXPORT_NAME pitlane)
 

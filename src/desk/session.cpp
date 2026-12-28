@@ -118,12 +118,6 @@ bool load_account_conf(const char* path, Account& acct, StratCfg& strat, std::st
                 std::fclose(f);
                 return false;
             }
-        } else if (std::strcmp(key, "t2t_samples") == 0) {
-            if (!parse_i32(val, strat.t2t_samples)) {
-                err = "t2t";
-                std::fclose(f);
-                return false;
-            }
         } else if (std::strcmp(key, "mode") == 0) {
             if (std::strcmp(val, "paper") == 0) strat.paper = 1;
             else if (std::strcmp(val, "live") == 0) strat.paper = 0;

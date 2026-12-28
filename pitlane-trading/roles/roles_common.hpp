@@ -169,6 +169,12 @@ struct ReportMsg {
 // Bridge from the engine's OMS to the trading gateway. The engine publishes an
 // approved order after pre-trade risk and OMS admission; a strategy process
 // writes the separate intent ring instead.
+#ifdef PITLANE_LATENCY_PROBES
+// Set on the engine thread only while the synthetic T2T order is submitted so
+// the direct order ring can carry the quote publish timestamp with the frame.
+inline thread_local uint64_t probe_order_t0 = 0;
+#endif
+
 struct EngineCtx {
     pitlane::Desk* desk{nullptr};
     // Audience of an approved order. Co-located hosts name the gateway reader;
@@ -194,8 +200,11 @@ inline int engine_send_shard(EngineCtx* ctx, const pitlane::Intent& in, uint32_t
         const uint32_t slot = ctx->td_slot[i];
         if (slot >= kLocalGwCap) return 1;
         if (ctx->share->td_slots[slot].active.load(std::memory_order_acquire) == 0) return 1;
+#ifdef PITLANE_LATENCY_PROBES
+        if (!ctx->share->td_slots[slot].orders.publish_probe(in, 0, probe_order_t0)) return 1;
+#else
         if (!ctx->share->td_slots[slot].orders.publish(in, 0)) return 1;
-        ctx->share->td_slots[slot].orders.prefetch_slot(ctx->share->td_slots[slot].orders.tail());
+#endif
         return 0;
     }
     return 1;
@@ -207,7 +216,11 @@ inline int engine_send(void* user, const pitlane::Intent& in) {
     if (ctx->leader_gate && ctx->leader_gate->load(std::memory_order_acquire) == 0) return 1;
     if (ctx->shard_orders) return engine_send_shard(ctx, in, in.acct ? in.acct : 1);
     if (!ctx->desk) return 1;
+#ifdef PITLANE_LATENCY_PROBES
+    return ctx->desk->orders.publish_probe(in, ctx->order_mask, probe_order_t0) ? 0 : 1;
+#else
     return ctx->desk->orders.publish(in, ctx->order_mask) ? 0 : 1;
+#endif
 }
 
 inline int engine_cancel(void* user, uint64_t tag, uint32_t name, uint32_t acct) {

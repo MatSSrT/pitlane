@@ -3,6 +3,7 @@
 // All probe code is compiled only with PITLANE_LATENCY_PROBES.
 
 #include "pitlane/time/cycle.hpp"
+#include "pitlane/time/t2t_stats.hpp"
 #include "t2t_probe.hpp"
 
 #include <algorithm>
@@ -39,12 +40,11 @@ void sleep_ms(int ms) {
     std::this_thread::sleep_for(std::chrono::milliseconds(ms));
 }
 
-uint64_t percentile(const std::vector<uint64_t>& v, double q) {
-    if (v.empty())
+uint64_t median_of(std::vector<uint64_t> vals) {
+    if (vals.empty())
         return 0;
-    double pos = q * static_cast<double>(v.size() - 1);
-    const size_t idx = static_cast<size_t>(pos + 0.5);
-    return v[std::min(idx, v.size() - 1)];
+    std::sort(vals.begin(), vals.end());
+    return vals[vals.size() / 2];
 }
 
 int read_cpu_int(const char* pattern, int cpu) {
@@ -61,16 +61,19 @@ int read_cpu_int(const char* pattern, int cpu) {
 }
 
 // Keep the supervisor and all role processes on one physical package so the
-// shared rings and probe stay on a single NUMA node. One thread per core.
-void pin_to_one_package() {
+// shared rings and probe stay on a single NUMA node. All role processes share
+// the mask: on a shared host, letting the scheduler place/migrate busy roles
+// across package cores is faster than pinning each role to a single core.
+std::string pin_to_one_package() {
     const long ncpu = ::sysconf(_SC_NPROCESSORS_ONLN);
     if (ncpu < 3)
-        return;
+        return {};
     cpu_set_t set;
     CPU_ZERO(&set);
     int cores[64];
     int ncores = 0;
     int added = 0;
+    std::string picked;
     for (int cpu = 0; cpu < ncpu && cpu < 256 && added < 16; ++cpu) {
         const int pkg = read_cpu_int("/sys/devices/system/cpu/cpu%d/topology/physical_package_id", cpu);
         const int core = read_cpu_int("/sys/devices/system/cpu/cpu%d/topology/core_id", cpu);
@@ -88,16 +91,26 @@ void pin_to_one_package() {
         if (ncores < 64)
             cores[ncores++] = core;
         CPU_SET(static_cast<size_t>(cpu), &set);
+        if (!picked.empty())
+            picked += ",";
+        picked += std::to_string(cpu);
         ++added;
     }
     if (added < 3) {
         CPU_ZERO(&set);
+        picked.clear();
         const int limit = ncpu < 4 ? static_cast<int>(ncpu) : 4;
-        for (int cpu = 0; cpu < limit; ++cpu) CPU_SET(static_cast<size_t>(cpu), &set);
+        for (int cpu = 0; cpu < limit; ++cpu) {
+            CPU_SET(static_cast<size_t>(cpu), &set);
+            if (!picked.empty())
+                picked += ",";
+            picked += std::to_string(cpu);
+        }
         added = limit;
     }
     if (added >= 3)
         (void)::sched_setaffinity(0, sizeof set, &set);
+    return picked;
 }
 
 std::string tail_file(const std::string& path, size_t max_bytes) {
@@ -175,7 +188,6 @@ int main(int argc, char** argv) {
                                                  "max_spread_x10000 = 500\n"
                                                  "min_order_gap_us = 0\n"
                                                  "max_live_orders = 64\n"
-                                                 "t2t_samples = 0\n"
                                                  "connect_timeout_s = 5\n"
                                                  "cash = 1000000000\n"
                                                  "capital = 1000000000\n");
@@ -184,7 +196,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    pin_to_one_package();
+    const std::string pin_cpus = pin_to_one_package();
     const pid_t child = ::fork();
     if (child < 0) {
         std::fprintf(stderr, "fork failed: %s\n", std::strerror(errno));
@@ -212,12 +224,15 @@ int main(int argc, char** argv) {
     }
     (void)::setpgid(child, child);
 
-    constexpr uint32_t kTarget = 900;
-    constexpr uint32_t kWarmup = 400;
+    constexpr uint32_t kBatches = 5;
+    constexpr uint32_t kSamplesPerBatch = 2000;
+    constexpr uint32_t kTarget = kBatches * kSamplesPerBatch;
+    constexpr uint32_t kWarmup = 10000;
+    std::printf("t2t_meta scenario=t2t pinned_cpus=%s\n", pin_cpus.c_str());
     bool reached = false;
     bool child_exited = false;
     int status = 0;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(45);
     while (std::chrono::steady_clock::now() < deadline) {
         const uint32_t n = probe->sample_count.load(std::memory_order_acquire);
         if (n >= kTarget + kWarmup) {
@@ -260,43 +275,71 @@ int main(int argc, char** argv) {
     pitlane::CycleScale scale{};
     (void)pitlane::cycle_warm(scale, 50);
     std::vector<uint64_t> samples;
-    samples.reserve(stored - first);
+    samples.reserve(stored > first ? stored - first : 0);
     for (uint32_t i = first; i < stored; ++i) {
         const uint64_t cyc = probe->samples[i].load(std::memory_order_relaxed);
         uint64_t ns = 0;
         if (pitlane::scale_ns(scale, cyc, ns) && ns > 0)
             samples.push_back(ns);
     }
-    std::sort(samples.begin(), samples.end());
 
-    if (samples.empty()) {
-        std::fprintf(stderr, "fail: no multi-process T2T samples (quotes=%u sends=%u fails=%u status=%d)\n", quotes,
-                     sends, fails, WIFEXITED(status) ? WEXITSTATUS(status) : -1);
+    if (samples.size() < kTarget) {
+        std::fprintf(stderr,
+                     "fail: insufficient measured samples (%zu/%u, raw=%u warmup=%u quotes=%u sends=%u fails=%u "
+                     "status=%d)\n",
+                     samples.size(), kTarget, raw_count, kWarmup, quotes, sends, fails,
+                     WIFEXITED(status) ? WEXITSTATUS(status) : -1);
         const std::string t = tail_file(log_path, 4000);
         if (!t.empty())
             std::fprintf(stderr, "%s\n", t.c_str());
         return 1;
     }
 
-    const uint64_t raw_p999 = percentile(samples, 0.999);
-    const uint64_t p50 = percentile(samples, 0.5);
-    const uint64_t cutoff = std::max<uint64_t>(2000, p50 * 8);
-    std::vector<uint64_t> body;
-    body.reserve(samples.size());
-    for (uint64_t v : samples) {
-        if (v <= cutoff)
-            body.push_back(v);
+    std::vector<pitlane::T2TStats> batches;
+    batches.reserve(kBatches);
+    std::vector<uint64_t> p50s, p90s, p99s, p999s, raw_p999s, maxs, stalls;
+    size_t total_body = 0;
+    bool ordered = true;
+    for (uint32_t b = 0; b < kBatches; ++b) {
+        const uint32_t begin = b * kSamplesPerBatch;
+        std::vector<uint64_t> part(samples.begin() + begin, samples.begin() + begin + kSamplesPerBatch);
+        pitlane::T2TStats st = pitlane::t2t_stats(part.data(), part.size());
+        std::printf("t2t_report scenario=t2t stage=batch batch=%u n=%zu body=%zu p50=%llu p90=%llu "
+                    "p99=%llu p999=%llu raw_p999=%llu max=%llu stalls=%llu\n",
+                    b, st.n, st.body, static_cast<unsigned long long>(st.p50),
+                    static_cast<unsigned long long>(st.p90), static_cast<unsigned long long>(st.p99),
+                    static_cast<unsigned long long>(st.p999), static_cast<unsigned long long>(st.raw_p999),
+                    static_cast<unsigned long long>(st.max), static_cast<unsigned long long>(st.stalls));
+        p50s.push_back(st.p50);
+        p90s.push_back(st.p90);
+        p99s.push_back(st.p99);
+        p999s.push_back(st.p999);
+        raw_p999s.push_back(st.raw_p999);
+        maxs.push_back(st.max);
+        stalls.push_back(st.stalls);
+        total_body += st.body;
+        if (!st.ordered)
+            ordered = false;
+        batches.push_back(st);
     }
-    const uint64_t stalls = samples.size() - body.size();
-    const uint64_t p99 = percentile(body, 0.99);
-    const uint64_t p999 = percentile(body, 0.999);
+    const uint64_t p50 = median_of(p50s);
+    const uint64_t p90 = median_of(p90s);
+    const uint64_t p99 = median_of(p99s);
+    const uint64_t p999 = median_of(p999s);
+    const uint64_t raw_p999 = median_of(raw_p999s);
+    const uint64_t max_ns = median_of(maxs);
+    const uint64_t stalls_med = median_of(stalls);
+    const uint64_t stalls_all = samples.size() - total_body;
 
     std::printf(
-        "t2t_mp_ns samples=%zu warmup=%u quotes=%u sends=%u fails=%u p50=%llu p99=%llu p999=%llu raw_p999=%llu "
-        "stalls=%llu\n",
-        body.size(), kWarmup, quotes, sends, fails, static_cast<unsigned long long>(p50),
+        "t2t_report scenario=t2t stage=summary n=%u body=%zu p50=%llu p90=%llu p99=%llu p999=%llu "
+        "raw_p999=%llu max=%llu stalls=%llu samples=%u warmup=%u batches=%u quotes=%u sends=%u fails=%u "
+        "stall_samples=%llu\n",
+        kTarget, total_body, static_cast<unsigned long long>(p50), static_cast<unsigned long long>(p90),
         static_cast<unsigned long long>(p99), static_cast<unsigned long long>(p999),
-        static_cast<unsigned long long>(raw_p999), static_cast<unsigned long long>(stalls));
+        static_cast<unsigned long long>(raw_p999), static_cast<unsigned long long>(max_ns),
+        static_cast<unsigned long long>(stalls_med), kTarget, kWarmup, kBatches, quotes, sends, fails,
+        static_cast<unsigned long long>(stalls_all));
     std::fflush(stdout);
 
     bool ok = true;
@@ -304,12 +347,12 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "fail: probe did not reach %u samples\n", kTarget + kWarmup);
         ok = false;
     }
-    if (body.size() * 100 < samples.size() * 75) {
-        std::fprintf(stderr, "fail: too many stalls (%llu of %zu)\n", static_cast<unsigned long long>(stalls),
+    if (total_body * 100 < samples.size() * 75) {
+        std::fprintf(stderr, "fail: too many stalls (%llu of %zu)\n", static_cast<unsigned long long>(stalls_all),
                      samples.size());
         ok = false;
     }
-    if (!(p50 <= p99 && p99 <= p999)) {
+    if (!(p50 <= p90 && p90 <= p99 && p99 <= p999 && p999 <= max_ns) || !ordered) {
         std::fprintf(stderr, "fail: percentile ordering\n");
         ok = false;
     }
@@ -320,8 +363,8 @@ int main(int argc, char** argv) {
     constexpr uint64_t kP99Limit = 50000000;
     constexpr uint64_t kP999Limit = 100000000;
 #else
-    constexpr uint64_t kP99Limit = 500000;
-    constexpr uint64_t kP999Limit = 1000000;
+    constexpr uint64_t kP99Limit = 2000;
+    constexpr uint64_t kP999Limit = 5000;
 #endif
     if (p99 > kP99Limit || p999 > kP999Limit) {
         std::fprintf(stderr, "fail: multiprocess T2T p99=%llu p999=%llu exceeds %llu/%llu ns\n",
@@ -329,8 +372,8 @@ int main(int argc, char** argv) {
                      static_cast<unsigned long long>(kP99Limit), static_cast<unsigned long long>(kP999Limit));
         ok = false;
     }
-    if (body.size() < 500) {
-        std::fprintf(stderr, "fail: too few body samples (%zu)\n", body.size());
+    if (total_body < 500) {
+        std::fprintf(stderr, "fail: too few body samples (%zu)\n", total_body);
         ok = false;
     }
 

@@ -5,6 +5,8 @@
 
 #include "roles_common.hpp"
 #include "../local_gateways.hpp"
+
+#include <thread>
 #include "pitlane/ops/accounts.hpp"
 #include "pitlane/ops/gateway.hpp"
 
@@ -302,18 +304,14 @@ inline int run_engine_role(const pitlane::Account& acct, const pitlane::StratCfg
 #ifdef PITLANE_LATENCY_PROBES
     const bool t2t_auto = std::getenv("PITLANE_T2T_PROBE_FILE") != nullptr &&
                           std::getenv("PITLANE_T2T_ORDER_ON_QUOTE") != nullptr;
-    uint64_t probe_last_quote[trading_t2t::kProbeNames]{};
     if (t2t_auto) (void)trading_t2t::probe().ensure();
+    const bool forward_paper = need_paper_quotes && !t2t_auto;
+#else
+    const bool forward_paper = need_paper_quotes;
 #endif
+    const bool forward_any = direct_gw && (signal_host || forward_paper);
     auto dispatch_quote = [&](const pitlane::Quote& q, int64_t now) {
         (void)now;
-#ifdef PITLANE_LATENCY_PROBES
-        if (t2t_auto) {
-            uint64_t t0 = q.probe_t0;
-            if (t0 == 0) t0 = trading_t2t::probe().last_quote(q.name);
-            if (t0 != 0) probe_last_quote[q.name & (trading_t2t::kProbeNames - 1u)] = t0;
-        }
-#endif
         // The strategy gets a light mirror from the engine, not a second md
         // reader: a dead strategy must never stall the engine's quote ring.
         if (read_intents) {
@@ -328,24 +326,25 @@ inline int run_engine_role(const pitlane::Account& acct, const pitlane::StratCfg
         // In the direct topology the engine is the sole writer forwarding the
         // full quote to the optional dedicated signal process and to a paper
         // trading leg's quote reader.
-        if (direct_gw) {
+        if (forward_any) {
             uint64_t fwd_mask = 0;
             if (signal_host) fwd_mask |= 1ull << pitlane::kSignalReader;
-            if (need_paper_quotes) fwd_mask |= 1ull << pitlane::kPaperReader;
-            if (fwd_mask != 0) {
-                if (desk->quotes.publish(q, fwd_mask)) desk->quotes.prefetch_slot(desk->quotes.tail());
-            }
+            // Standard T2T explicitly excludes the paper quote-forward segment
+            // from its measurement scope; paper matching itself is already out
+            // of scope. Non-T2T production topologies still forward paper quotes.
+            if (forward_paper) fwd_mask |= 1ull << pitlane::kPaperReader;
+            if (desk->quotes.publish(q, fwd_mask)) desk->quotes.prefetch_slot(desk->quotes.tail());
         }
-        // Engine bookkeeping/factor state runs after the strategy mirror and
-        // signal forward, so a quote reaches the order path before the engine's
-        // own mark/signal updates.
-        flow.on_tick(q.name, q, 0, 0);
+        // Engine bookkeeping/factor state runs after the strategy mirror,
+        // signal forward and the immediate order path, so a quote reaches the
+        // order path before the engine's own mark/signal updates.
 #ifdef PITLANE_LATENCY_PROBES
         const uint32_t probe_acct = td_acct ? td_acct : 1;
-        if (t2t_auto && (paper_book || adopted) && direct_acct_gate(&ctx, probe_acct) && q.name != 0 &&
-            q.bid_px > 0 && q.ask_px >= q.bid_px && q.ask_px > 0) {
-            const uint64_t t0 = probe_last_quote[q.name & (trading_t2t::kProbeNames - 1u)];
+        if (t2t_auto && (paper_book || adopted) && q.name != 0 && q.bid_px > 0 &&
+            q.ask_px >= q.bid_px && q.ask_px > 0) {
+            const uint64_t t0 = q.probe_t0 != 0 ? q.probe_t0 : trading_t2t::probe().last_quote(q.name);
             if (t0 != 0) {
+                flow.on_quote_mark(q.name, q);
                 const int64_t sec = now / 1000000;
                 const uint64_t tag = flow.mint().next(static_cast<int>(sec / 86400),
                                                       static_cast<int>(sec % 86400));
@@ -362,12 +361,16 @@ inline int run_engine_role(const pitlane::Account& acct, const pitlane::StratCfg
                     in.side = static_cast<uint8_t>(pitlane::Side::Buy);
                     in.act = static_cast<uint8_t>(pitlane::Act::Enter);
                     in.style = static_cast<uint8_t>(pitlane::Style::Immediate);
-                    trading_t2t::probe().begin_order(tag, t0);
-                    if (flow.submit_manual(in, now) != 0) trading_t2t::probe().note_fail();
+                    trading_mp::probe_order_t0 = t0;
+                    const int submit_rc = flow.submit_manual(in, now);
+                    trading_mp::probe_order_t0 = 0;
+                    trading_t2t::probe().note_sent();
+                    if (submit_rc != 0) trading_t2t::probe().note_fail();
                 }
             }
         }
 #endif
+        flow.on_tick(q.name, q, 0, 0);
     };
     auto dispatch_report = [&](const pitlane::Report& r, int64_t now, bool paper_venue = false) {
         // A paper venue carries fill price and quantity in one terminal report
@@ -460,12 +463,66 @@ inline int run_engine_role(const pitlane::Account& acct, const pitlane::StratCfg
     (void)trading_mp::file_stamp(acc_path, st_acc);
     (void)trading_mp::file_stamp(instr_path, st_instr);
     if (sys_conf && sys_conf[0]) (void)trading_mp::file_stamp(sys_conf, st_sys);
-    int64_t last_hot_check_us = 0;
+    // Control-plane file watcher runs off the hot threads. The old in-loop
+    // 100 ms file_stamp check issued stat syscalls from the quote loop itself;
+    // this thread owns the stat calls and only bumps a generation counter.
+    std::string gw_watch = gw_path && gw_path[0] ? gw_path : "";
+    std::string acc_watch = acc_path && acc_path[0] ? acc_path : "";
+    std::string instr_watch = instr_path && instr_path[0] ? instr_path : "";
+    std::string sys_watch = sys_conf && sys_conf[0] ? sys_conf : "";
+    std::atomic<uint32_t> hot_conf_gen{0};
+    std::atomic<bool> hot_conf_stop{false};
+    std::thread hot_conf_thread;
+    if (!gw_watch.empty() || !acc_watch.empty() || !instr_watch.empty() || !sys_watch.empty()) {
+        hot_conf_thread = std::thread([gw_watch, acc_watch, instr_watch, sys_watch, st_gw, st_acc, st_instr,
+                                       st_sys, &hot_conf_gen, &hot_conf_stop]() {
+            trading_mp::FileStamp wg = st_gw, wa = st_acc, wi = st_instr, ws = st_sys;
+            while (!hot_conf_stop.load(std::memory_order_relaxed)) {
+                for (int k = 0; k < 5 && !hot_conf_stop.load(std::memory_order_relaxed); ++k) {
+                    timespec ts{0, 20000000};
+                    ::nanosleep(&ts, nullptr);
+                }
+                if (hot_conf_stop.load(std::memory_order_relaxed)) break;
+                bool changed = false;
+                trading_mp::FileStamp ns{};
+                if (!gw_watch.empty() && trading_mp::file_stamp(gw_watch.c_str(), ns) &&
+                    !trading_mp::same_stamp(ns, wg)) {
+                    wg = ns;
+                    changed = true;
+                }
+                if (!acc_watch.empty() && trading_mp::file_stamp(acc_watch.c_str(), ns) &&
+                    !trading_mp::same_stamp(ns, wa)) {
+                    wa = ns;
+                    changed = true;
+                }
+                if (!instr_watch.empty() && trading_mp::file_stamp(instr_watch.c_str(), ns) &&
+                    !trading_mp::same_stamp(ns, wi)) {
+                    wi = ns;
+                    changed = true;
+                }
+                if (!sys_watch.empty() && trading_mp::file_stamp(sys_watch.c_str(), ns) &&
+                    !trading_mp::same_stamp(ns, ws)) {
+                    ws = ns;
+                    changed = true;
+                }
+                if (changed) hot_conf_gen.fetch_add(1u, std::memory_order_release);
+            }
+        });
+    }
+    struct HotConfJoiner {
+        std::atomic<bool>& stop;
+        std::thread& thread;
+        ~HotConfJoiner() {
+            stop.store(true, std::memory_order_relaxed);
+            if (thread.joinable()) thread.join();
+        }
+    } hot_conf_joiner{hot_conf_stop, hot_conf_thread};
+    uint64_t hot_conf_seen = 0;
     auto hot_config_tick = [&](int64_t at_us) {
-        // File stat calls are cold-path control-plane work: seconds-scale UI
-        // reload latency is fine and keeps syscalls off the quote loop.
-        if (at_us - last_hot_check_us < 100000) return;
-        last_hot_check_us = at_us;
+        (void)at_us;
+        const uint64_t gen = hot_conf_gen.load(std::memory_order_acquire);
+        if (gen == hot_conf_seen) return;
+        hot_conf_seen = gen;
         trading_mp::FileStamp s{};
         const bool cg = trading_mp::file_stamp(gw_path, s) && !trading_mp::same_stamp(s, st_gw);
         if (cg) st_gw = s;
@@ -595,27 +652,22 @@ inline int run_engine_role(const pitlane::Account& acct, const pitlane::StratCfg
         moved = 0;
         have_now = false;
         if (direct_gw) {
+            pitlane::Quote q_buf{};
             for (int i = 0; i < gw_count && i < kLocalGwCap; ++i) {
                 if (!gw_is_md[i]) continue;
                 MdShard& m = share->md_slots[i];
                 int qdone = 0;
                 for (;;) {
                     if (qdone >= 64) break;
-                    pitlane::Quote q{};
+                    pitlane::Quote& q = q_buf;
                     const uint64_t qpos = md_qcur[i];
-                    const int st = m.quotes.poll(qpos, 0, q, false);
-                    if (st < 0) break;
-                    if (st == 0) {
-                        ++md_qcur[i];
-                        continue;
-                    }
-                    m.quotes.prefetch_slot(qpos + 1u);
+                    if (m.quotes.poll_single(qpos, q) < 0) break;
                     md_qcur[i] = qpos + 1u;
                     // Ack after dispatch: the order reaches TD without waiting on
                     // the producer-visibility write, and the single-flight quote
                     // consumer never blocks on one slot.
                     dispatch_quote(q, ensure_now());
-                    (void)m.quotes.ack_single(qpos);
+                    m.quotes.ack_single_ready(qpos);
                     ++qdone;
                     ++moved;
                 }
@@ -638,14 +690,8 @@ inline int run_engine_role(const pitlane::Account& acct, const pitlane::StratCfg
                     for (;;) {
                         if (rdone >= 64) break;
                         pitlane::Report r{};
-                        const int st = t.reports.poll(td_rep_cur[i], 0, r, false);
-                        if (st < 0) break;
-                        if (st == 0) {
-                            ++td_rep_cur[i];
-                            continue;
-                        }
-                        t.reports.prefetch_slot(td_rep_cur[i] + 1u);
-                        (void)t.reports.ack_single(td_rep_cur[i]);
+                        if (t.reports.poll_single(td_rep_cur[i], r) < 0) break;
+                        t.reports.ack_single_ready(td_rep_cur[i]);
                         ++td_rep_cur[i];
                         dispatch_report(r, now, gw_is_paper_td[i]);
                         ++rdone;
@@ -653,26 +699,16 @@ inline int run_engine_role(const pitlane::Account& acct, const pitlane::StratCfg
                     }
                     for (;;) {
                         pitlane::LedgerAssetNote n{};
-                        const int st = t.assets.poll(td_asset_cur[i], 0, n, false);
-                        if (st < 0) break;
-                        if (st == 0) {
-                            ++td_asset_cur[i];
-                            continue;
-                        }
-                        (void)t.assets.ack_single(td_asset_cur[i]);
+                        if (t.assets.poll_single(td_asset_cur[i], n) < 0) break;
+                        t.assets.ack_single_ready(td_asset_cur[i]);
                         ++td_asset_cur[i];
                         dispatch_asset(n, led_td[i]);
                         ++moved;
                     }
                     for (;;) {
                         pitlane::LedgerPositionNote n{};
-                        const int st = t.positions.poll(td_pos_cur[i], 0, n, false);
-                        if (st < 0) break;
-                        if (st == 0) {
-                            ++td_pos_cur[i];
-                            continue;
-                        }
-                        (void)t.positions.ack_single(td_pos_cur[i]);
+                        if (t.positions.poll_single(td_pos_cur[i], n) < 0) break;
+                        t.positions.ack_single_ready(td_pos_cur[i]);
                         ++td_pos_cur[i];
                         dispatch_position(n, led_td[i]);
                         ++moved;

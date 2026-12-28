@@ -45,8 +45,6 @@ int run_convert(const char* src, const char* out, const char* format, uint32_t n
 int run_research(const pitlane::Account& acct, const char* tape_path, const char* out_path,
                  uint32_t name_filter);
 
-int run_paper(const pitlane::Account& acct, const pitlane::StratCfg& cfg, const pitlane::VenueCfg& vc,
-              const char* record_path, const pitlane::PitConf* desk_conf = nullptr);
 int run_paper_flow(const pitlane::Account& acct, const pitlane::StratCfg& cfg, const pitlane::VenueCfg& vc,
                    const pitlane::FlowCfg& fcfg, const char* record_path, bool web, uint16_t web_port,
                    const char* web_root, const char* ops_conf, const char* web_bind, const char* tape_file,

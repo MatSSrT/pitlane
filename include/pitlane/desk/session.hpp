@@ -34,7 +34,6 @@ struct StratCfg {
     int64_t order_qty{1};
     int64_t min_order_gap_us{3000000};
     int max_live_orders{2};
-    int t2t_samples{50};
     int connect_timeout_s{30};
     int paper{0}; // 0 live counter, 1 paper center
     // Opening equity for the flow's performance curve, in the same units as

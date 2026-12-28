@@ -1,6 +1,6 @@
 # pitlane-trading
 
-Self-contained paper/live trading console on the pitlane kernel: MD → strategy → real IOC → TD accept, with local/gate/roundtrip T2T.
+Self-contained paper/live trading console on the pitlane kernel: MD → strategy → real IOC → TD accept.
 
 It is the runnable program of the pitlane tree and also an independent CMake project. It builds as a subdirectory of pitlane, or on its own against a pitlane source tree or the upstream repository.
 
@@ -138,7 +138,7 @@ Progress is written to `run/wire.log`.
 ../build/pitlane_trading conf/paper.conf
 ```
 
-`pitlane_trading_bench` times that paper center without a broker library. It also checks the scale, lap, and histogram helpers, and times one call inside the ring, the order gate, and the paper venue. It is built and run as `trading_bench` only when tests and `-DPITLANE_ENABLE_PERF=ON` are enabled; default builds compile no latency probes and omit the performance targets.
+`pitlane_trading_bench` times that paper center without a broker library. It also checks the scale, lap, and histogram helpers, and times one call inside the ring, the order gate, and the paper venue. It is built and run as `trading_bench` only when tests and `-DPITLANE_ENABLE_PERF=ON` are enabled; default builds compile no latency probes and omit the performance targets. The standard T2T protocol, gates, and baseline history are in [../doc/T2T_BENCHMARK.md](../doc/T2T_BENCHMARK.md).
 
 ```bash
 cmake --build build -j --target pitlane_trading_bench
@@ -503,14 +503,15 @@ console alarm. `acct` in `conf/adapters/ctp.conf` names the local account the
 gateway, the engine, and the console book against when a deployment runs one
 counter account per process.
 
-Per-order T2T and the tail histogram stay on the single-process paths
-(`--full`, `--serve`, `--bench-hot`): the roles do not put TSC samples in
-gateway reports. For the multi-process topology, the opt-in
-`PITLANE_ENABLE_PERF=ON` build provides `trading_t2t_mp`, which records MD
-shard-publish and TD gateway-receipt cycles through a file-backed probe
-(`t2t_probe.hpp`, selected by `PITLANE_T2T_PROBE_FILE`,
+The only standard tick-to-trade measurement is the multi-process topology.
+The opt-in `PITLANE_ENABLE_PERF=ON` build provides `trading_t2t_mp`, which
+records MD shard-publish and TD gateway-receipt cycles through a file-backed
+probe (`t2t_probe.hpp`, selected by `PITLANE_T2T_PROBE_FILE`,
 `PITLANE_T2T_ORDER_ON_QUOTE`, and `PITLANE_T2T_QUOTE_GAP_US`) without adding
-probe work to default production builds.
+probe work to default production builds. The standard protocol, 5 runs ×
+5 batches × 2000 samples, gates, and baseline are in
+[../doc/T2T_BENCHMARK.md](../doc/T2T_BENCHMARK.md); the canonical runner is
+`python3 scripts/t2t_bench.py --build build-perf --runs 5`.
 
 ## Full-flow validation
 
@@ -683,10 +684,7 @@ same jobs. `--full` paper mode keeps using `PaperVenue`.
 ../build/pitlane_trading --serve --web 8080 conf/live.conf
 ```
 
-A live conf must be run with `--full` or `--serve`; plain `--live` is refused so
-that production orders cannot fall through to the unfiltered measurement path.
-`--bench-hot` is the latency harness: it inserts directly on the MD thread,
-never starts the web console, and is not a trading mode.
+A live conf must be run with `--full` or `--serve`.
 
 The `cash` field in the account conf is the pre-trade cash gate, in the same
 `px*qty` units as the RMS notional. Once the counter ledger has replied, the
@@ -929,8 +927,8 @@ comment. `--name N` keeps only the rows of product `N` while loading a CSV
 tape.
 
 Paper matching timing comes from the `[venue]` section of the conf
-(`go_us0`, `pull_us0`, `tape_first`); `conf_load` fills `VenueCfg` and both
-`run_paper` and `run_sim_flow` use it.
+(`go_us0`, `pull_us0`, `tape_first`); `conf_load` fills `VenueCfg` and
+`run_sim_flow` uses it.
 
 ### Historical data formats and Parquet
 
@@ -1229,7 +1227,7 @@ Files created under `run/`:
 
 - `flow.wal` — framed append log of parent marks, intents, acks, and fills.
 - `flow.snap` — cross-process read-only snapshot ring of flow state.
-- `wire.log` — same progress log as the T2T mode.
+- `wire.log` — progress log for the paper center and live modes.
 
 Live failures are reported with the counter error id in `run/wire.log`. For
 CTP the common cases are expired password (`141`), wrong password (`3`),

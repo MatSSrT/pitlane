@@ -158,7 +158,7 @@ def main():
         write(os.path.join(single_dir, "paper.conf"),
               "mode = paper\ninstruments = au2602,ag2612,cu2612,ru2612\n"
               "work_dir = %s\ncapital = 1000000\ncash = 1000000000\norder_qty = 1\n"
-              "min_order_gap_us = 0\nmax_live_orders = 4\nt2t_samples = 8\n"
+              "min_order_gap_us = 0\nmax_live_orders = 4\n"
               % os.path.join(single_dir, "run"))
         write(os.path.join(single_dir, "run", "strategies.conf"),
               "strategy = mom_up default 1 2 4 1 10 1 0 test auto\n"
@@ -277,7 +277,7 @@ def main():
         write(os.path.join(mp_dir, "paper_role.conf"),
               "mode = paper\nadapter = paper\ninstruments = au2602,ag2612,cu2612,ru2612\n"
               "work_dir = %s\ncapital = 1000000\ncash = 1000000000\norder_qty = 1\n"
-              "min_order_gap_us = 0\nmax_live_orders = 4\nt2t_samples = 8\n"
+              "min_order_gap_us = 0\nmax_live_orders = 4\n"
               "strategy = remote\nstrategy_seats = 3\nstrategy_spawn = 0\n"
               % os.path.join(mp_dir, "run"))
         write(os.path.join(mp_dir, "run", "research.conf"),
