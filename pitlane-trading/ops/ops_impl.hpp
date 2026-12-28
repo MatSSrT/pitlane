@@ -67,6 +67,7 @@
 #include "ops/config_history.hpp"
 #include "ops/data_catalog.hpp"
 #include "ops/federation.hpp"
+#include "ops/federation_clearing.hpp"
 #include "ops/ops_attention.hpp"
 #include "ops/proc_stats.hpp"
 #include "study/bar_indicators.hpp"
@@ -7265,6 +7266,687 @@ private:
         return true;
     }
 
+    // ---- multi-system clearing coordination ---------------------------------
+    // Every system keeps its clearing book local. The console host fans the
+    // clearing operation out to the local desk and each configured remote,
+    // merges the returned rows with a `_sys` tag, and keeps each system's own
+    // success/failure visible instead of silently dropping unavailable systems.
+
+    struct FedCallResult {
+        bool transport_ok{false};
+        int status{0};
+        std::string body;
+        std::string error;
+    };
+
+    struct FedClearAction {
+        bool ok{false};
+        int status{0};
+        std::string path;
+        long long settle_us{0};
+        std::string msg;
+    };
+
+    static bool fed_system_mode_ok(const pitlane::OpsSession& sess, const trading_ops::FedSystem& s) noexcept {
+        const bool live = sess.mode != 0;
+        return (s.env != "test") == live;
+    }
+
+    template <typename Fn>
+    void fed_each_system(const pitlane::OpsSession& sess, Fn&& fn) {
+        fn(std::string("local"), std::string("本机"), true, static_cast<trading_ops::FedSystem*>(nullptr));
+        for (auto& s : fed_systems_) {
+            if (!fed_system_mode_ok(sess, s)) continue;
+            fn(s.id, s.name, false, &s);
+        }
+    }
+
+    FedCallResult fed_local_clearing_call(const pitlane::OpsSession& sess, const char* method, const char* path,
+                                          const char* query, const std::string& body) noexcept {
+        FedCallResult out;
+        pitlane::HttpReq lr{};
+        std::snprintf(lr.method, sizeof lr.method, "%s", method);
+        std::snprintf(lr.path, sizeof lr.path, "%s", path);
+        if (query && query[0]) std::snprintf(lr.query, sizeof lr.query, "%s", query);
+        lr.body = body.empty() ? nullptr : body.data();
+        lr.body_len = static_cast<uint32_t>(body.size());
+        pitlane::HttpResp scratch{};
+        const bool handled = std::strcmp(method, "POST") == 0 ? handle_clear(sess, lr, scratch)
+                                                               : handle_market(sess, lr, scratch);
+        if (!handled) {
+            out.error = "local clearing route not handled";
+            return out;
+        }
+        out.transport_ok = true;
+        out.status = scratch.status;
+        if (scratch.body && scratch.body_len) out.body.assign(scratch.body, scratch.body_len);
+        return out;
+    }
+
+    FedCallResult fed_remote_clearing_call(trading_ops::FedSystem& sys, const char* method, const char* path,
+                                           const char* query, const std::string& body) noexcept {
+        FedCallResult out;
+        if (!fed_ensure_token(sys)) {
+            out.error = "remote login failed";
+            return out;
+        }
+        auto r = trading_ops::fed_http_request(sys, method, path, query ? query : "", body, sys.token,
+                                               "application/json");
+        if (r.status == 401 && !sys.configured_token && !sys.user.empty()) {
+            sys.token.clear();
+            if (fed_ensure_token(sys)) {
+                r = trading_ops::fed_http_request(sys, method, path, query ? query : "", body, sys.token,
+                                                  "application/json");
+            }
+        }
+        if (!r.error.empty() || r.status <= 0) {
+            out.error = r.error.empty() ? "no response" : r.error;
+            return out;
+        }
+        out.transport_ok = true;
+        out.status = r.status;
+        out.body = std::move(r.body);
+        return out;
+    }
+
+    static FedClearAction fed_clear_parse_action(const FedCallResult& r) noexcept {
+        FedClearAction a;
+        a.status = r.status;
+        if (!r.transport_ok) {
+            a.msg = r.error;
+            return a;
+        }
+        trading_ops::FedJson root;
+        if (!trading_ops::fed_json_parse(r.body, root) || root.type != trading_ops::FedJson::kObj) {
+            a.msg = "invalid JSON response";
+            return a;
+        }
+        const auto* code = root.get("code");
+        const auto* msg = root.get("msg");
+        a.msg = msg && msg->type == trading_ops::FedJson::kStr ? msg->text : "";
+        if (code && code->type == trading_ops::FedJson::kNum && code->i64 != 0) {
+            if (a.msg.empty()) a.msg = "error code " + code->text;
+            return a;
+        }
+        if (r.status != 200) {
+            if (a.msg.empty()) a.msg = "HTTP " + std::to_string(r.status);
+            return a;
+        }
+        a.ok = true;
+        if (const auto* p = root.get("path")) a.path = trading_ops::fed_json_text(p);
+        if (const auto* su = root.get("settle_us")) a.settle_us = trading_ops::fed_json_i64(su);
+        return a;
+    }
+
+    static void fed_clear_tag_task(trading_ops::FedJson& t, const std::string& sys,
+                                   const std::string& sys_name) {
+        if (t.type != trading_ops::FedJson::kObj) return;
+        trading_ops::FedJson native =
+            t.get("id") ? *t.get("id") : trading_ops::fed_json_make_str("");
+        trading_ops::fed_json_put(t, "_sys", trading_ops::fed_json_make_str(sys));
+        trading_ops::fed_json_put(t, "_sysName", trading_ops::fed_json_make_str(sys_name));
+        trading_ops::fed_json_put(t, "_native_id", std::move(native));
+    }
+
+    static bool fed_clear_error_msg(const std::string& body, std::string& out) {
+        trading_ops::FedJson root;
+        if (!trading_ops::fed_json_parse(body, root) || root.type != trading_ops::FedJson::kObj) return false;
+        const auto* msg = root.get("msg");
+        if (msg && msg->type == trading_ops::FedJson::kStr && !msg->text.empty()) {
+            out = msg->text;
+            return true;
+        }
+        return false;
+    }
+
+    static bool fed_clear_parse_task(const FedCallResult& r, trading_ops::FedJson& task, bool& has_task,
+                                     std::string& err) {
+        has_task = false;
+        if (!r.transport_ok) {
+            err = r.error.empty() ? "request failed" : r.error;
+            return false;
+        }
+        trading_ops::FedJson root;
+        if (!trading_ops::fed_json_parse(r.body, root) || root.type != trading_ops::FedJson::kObj) {
+            err = "invalid JSON response";
+            return false;
+        }
+        const auto* code = root.get("code");
+        const auto* msg = root.get("msg");
+        const std::string m =
+            msg && msg->type == trading_ops::FedJson::kStr ? msg->text : std::string();
+        if (r.status != 200 || (code && code->type == trading_ops::FedJson::kNum && code->i64 != 0)) {
+            err = m.empty() ? ("HTTP " + std::to_string(r.status)) : m;
+            return false;
+        }
+        if (const auto* t = root.get("task")) {
+            if (t->type == trading_ops::FedJson::kObj) {
+                task = *t;
+                has_task = true;
+            }
+        }
+        err.clear();
+        return true;
+    }
+
+    void fed_clearing_get(const pitlane::OpsSession& sess, const pitlane::HttpReq& req,
+                          pitlane::HttpResp& resp) noexcept {
+        const bool act_run = req.query && std::strstr(req.query, "run=1");
+        const bool act_settle = req.query && std::strstr(req.query, "settle=1");
+        const char* action = act_run ? "run" : (act_settle ? "settle" : "snapshot");
+        const char* action_q = act_run ? "run=1" : (act_settle ? "settle=1" : "");
+        std::vector<trading_ops::FedJson> accounts;
+        trading_ops::FedClearTotals all_totals;
+        long long stamp_us = 0;
+        int failed = 0;
+        std::string systems_json, paths_json;
+        bool first_sys = true, first_path = true;
+        fed_each_system(sess, [&](const std::string& id, const std::string& name, bool local,
+                                  trading_ops::FedSystem* sys) {
+            FedClearAction ar;
+            ar.ok = true;
+            if (action_q[0]) {
+                const FedCallResult r =
+                    local ? fed_local_clearing_call(sess, "GET", "/api/clearing", action_q, {})
+                          : fed_remote_clearing_call(*sys, "GET", "/api/clearing", action_q, {});
+                ar = fed_clear_parse_action(r);
+                if (ar.ok && !ar.path.empty()) {
+                    if (!first_path) paths_json += ",";
+                    first_path = false;
+                    paths_json += "{\"sys\":\"" + trading_ops::fed_json_escape(id) + "\",\"path\":\"" +
+                                  trading_ops::fed_json_escape(ar.path) + "\"}";
+                }
+            }
+            const FedCallResult snap =
+                local ? fed_local_clearing_call(sess, "GET", "/api/clearing", "", {})
+                      : fed_remote_clearing_call(*sys, "GET", "/api/clearing", "", {});
+            bool snap_ok = false;
+            std::string err;
+            int accts = 0;
+            trading_ops::FedClearTotals sys_totals;
+            if (!snap.transport_ok) {
+                err = snap.error.empty() ? "request failed" : snap.error;
+            } else if (snap.status != 200) {
+                if (!fed_clear_error_msg(snap.body, err)) err = "HTTP " + std::to_string(snap.status);
+            } else {
+                trading_ops::FedJson root;
+                if (!trading_ops::fed_json_parse(snap.body, root) || root.type != trading_ops::FedJson::kObj) {
+                    err = "invalid JSON response";
+                } else {
+                    const trading_ops::FedJson* arr = root.get("accounts");
+                    if (!arr || arr->type != trading_ops::FedJson::kArr) {
+                        err = "missing accounts";
+                    } else {
+                        snap_ok = true;
+                        for (const auto& a0 : arr->arr) {
+                            if (a0.type != trading_ops::FedJson::kObj) continue;
+                            sys_totals.add_account(a0);
+                            all_totals.add_account(a0);
+                            if (const auto* st = a0.get("stamp_us")) {
+                                if (st->type == trading_ops::FedJson::kNum && st->i64 > stamp_us)
+                                    stamp_us = st->i64;
+                            }
+                            trading_ops::FedJson a = a0;
+                            trading_ops::fed_clear_tag_account(a, id, name);
+                            accounts.push_back(std::move(a));
+                            ++accts;
+                        }
+                    }
+                }
+            }
+            const bool sys_ok = snap_ok && ar.ok;
+            if (!sys_ok) ++failed;
+            const std::string sys_err = !snap_ok ? err : (ar.ok ? std::string() : ar.msg);
+            if (!first_sys) systems_json += ",";
+            first_sys = false;
+            systems_json += "{\"id\":\"" + trading_ops::fed_json_escape(id) + "\",\"name\":\"" +
+                            trading_ops::fed_json_escape(name) + "\",\"local\":" + (local ? "1" : "0") +
+                            ",\"ok\":" + (sys_ok ? "1" : "0") + ",\"status\":" +
+                            std::to_string(snap.status) + ",\"action_ok\":" + (ar.ok ? "1" : "0") +
+                            ",\"action_status\":" + std::to_string(ar.status) + ",\"action_msg\":\"" +
+                            trading_ops::fed_json_escape(ar.msg) + "\",\"path\":\"" +
+                            trading_ops::fed_json_escape(ar.path) + "\",\"settle_us\":" +
+                            std::to_string(ar.settle_us) + ",\"accounts\":" + std::to_string(accts) +
+                            ",\"error\":\"" + trading_ops::fed_json_escape(sys_err) + "\",\"totals\":";
+            sys_totals.write(systems_json);
+            systems_json += "}";
+        });
+        const bool action_mode = action_q[0] != 0;
+        const bool ok_all = failed == 0;
+        std::string out = "{";
+        out += "\"code\":" + std::to_string(action_mode && !ok_all ? 1 : 0);
+        out += ",\"msg\":\"";
+        out += ok_all ? (action_mode ? std::string(action) + " done" : "ok")
+                      : std::to_string(failed) + " system(s) failed";
+        out += "\",\"action\":\"" + std::string(action) + "\",\"stamp_us\":" +
+               std::to_string(stamp_us);
+        out += ",\"failed\":" + std::to_string(failed) + ",\"systems\":[" + systems_json +
+               "],\"paths\":[" + paths_json + "],\"totals\":";
+        all_totals.write(out);
+        out += ",\"accounts\":[";
+        for (std::size_t i = 0; i < accounts.size(); ++i) {
+            if (i) out += ",";
+            trading_ops::fed_json_append_dump(out, accounts[i]);
+        }
+        out += "]}";
+        fed_resp_buf_ = std::move(out);
+        resp.json(200, fed_resp_buf_.data(), static_cast<uint32_t>(fed_resp_buf_.size()));
+    }
+
+    void fed_clearing_pipeline_get(const pitlane::OpsSession& sess, const pitlane::HttpReq& req,
+                                   pitlane::HttpResp& resp) noexcept {
+        const bool run_now = req.query && std::strstr(req.query, "run=1");
+        const char* q = run_now ? "run=1" : "";
+        std::vector<trading_ops::FedJson> accounts;
+        std::string systems_json, paths_json, primary_path;
+        bool first_sys = true, first_path = true;
+        int failed = 0, path_count = 0;
+        fed_each_system(sess, [&](const std::string& id, const std::string& name, bool local,
+                                  trading_ops::FedSystem* sys) {
+            const FedCallResult r =
+                local ? fed_local_clearing_call(sess, "GET", "/api/clearing/pipeline", q, {})
+                      : fed_remote_clearing_call(*sys, "GET", "/api/clearing/pipeline", q, {});
+            bool ok = false;
+            std::string err, path;
+            int accts = 0, step_fail = 0, step_block = 0;
+            if (!r.transport_ok) {
+                err = r.error.empty() ? "request failed" : r.error;
+            } else if (r.status != 200) {
+                if (!fed_clear_error_msg(r.body, err)) err = "HTTP " + std::to_string(r.status);
+            } else {
+                trading_ops::FedJson root;
+                if (!trading_ops::fed_json_parse(r.body, root) || root.type != trading_ops::FedJson::kObj) {
+                    err = "invalid JSON response";
+                } else {
+                    const auto* arr = root.get("accounts");
+                    if (!arr || arr->type != trading_ops::FedJson::kArr) {
+                        err = "missing accounts";
+                    } else {
+                        ok = true;
+                        if (const auto* p = root.get("path")) path = trading_ops::fed_json_text(p);
+                        if (!path.empty()) {
+                            if (!first_path) paths_json += ",";
+                            first_path = false;
+                            ++path_count;
+                            if (primary_path.empty()) primary_path = path;
+                            paths_json += "{\"sys\":\"" + trading_ops::fed_json_escape(id) +
+                                          "\",\"path\":\"" + trading_ops::fed_json_escape(path) + "\"}";
+                        }
+                        for (const auto& a0 : arr->arr) {
+                            if (a0.type != trading_ops::FedJson::kObj) continue;
+                            step_fail += static_cast<int>(trading_ops::fed_json_i64(a0.get("failed")));
+                            step_block += static_cast<int>(trading_ops::fed_json_i64(a0.get("blocked")));
+                            trading_ops::FedJson a = a0;
+                            trading_ops::fed_clear_tag_account(a, id, name);
+                            accounts.push_back(std::move(a));
+                            ++accts;
+                        }
+                    }
+                }
+            }
+            if (!ok) ++failed;
+            if (!first_sys) systems_json += ",";
+            first_sys = false;
+            systems_json += "{\"id\":\"" + trading_ops::fed_json_escape(id) + "\",\"name\":\"" +
+                            trading_ops::fed_json_escape(name) + "\",\"local\":" + (local ? "1" : "0") +
+                            ",\"ok\":" + (ok ? "1" : "0") + ",\"status\":" + std::to_string(r.status) +
+                            ",\"path\":\"" + trading_ops::fed_json_escape(path) + "\",\"accounts\":" +
+                            std::to_string(accts) + ",\"failed_steps\":" + std::to_string(step_fail) +
+                            ",\"blocked_steps\":" + std::to_string(step_block) + ",\"error\":\"" +
+                            trading_ops::fed_json_escape(err) + "\"}";
+        });
+        const std::string display_path =
+            path_count > 1 ? std::string("multi") : (path_count == 1 ? primary_path : std::string());
+        std::string out = "{\"code\":" + std::to_string(run_now && failed ? 1 : 0) + ",\"msg\":\"" +
+                          (failed ? std::to_string(failed) + " system(s) failed" : "ok") +
+                          "\",\"run\":" + (run_now ? "1" : "0") + ",\"path\":\"" +
+                          trading_ops::fed_json_escape(display_path) + "\",\"paths\":[" + paths_json +
+                          "],\"failed\":" + std::to_string(failed) + ",\"systems\":[" + systems_json +
+                          "],\"accounts\":[";
+        for (std::size_t i = 0; i < accounts.size(); ++i) {
+            if (i) out += ",";
+            trading_ops::fed_json_append_dump(out, accounts[i]);
+        }
+        out += "]}";
+        fed_resp_buf_ = std::move(out);
+        resp.json(200, fed_resp_buf_.data(), static_cast<uint32_t>(fed_resp_buf_.size()));
+    }
+
+    void fed_clearing_task_get(const pitlane::OpsSession& sess, const pitlane::HttpReq& req,
+                               pitlane::HttpResp& resp) noexcept {
+        (void)req;
+        std::vector<trading_ops::FedJson> tasks;
+        std::string systems_json;
+        bool first_sys = true;
+        int failed = 0;
+        fed_each_system(sess, [&](const std::string& id, const std::string& name, bool local,
+                                  trading_ops::FedSystem* sys) {
+            const FedCallResult r = local ? fed_local_clearing_call(sess, "GET", "/api/clearing/task", "", {})
+                                          : fed_remote_clearing_call(*sys, "GET", "/api/clearing/task", "", {});
+            bool ok = false;
+            std::string err;
+            int count = 0;
+            if (!r.transport_ok) {
+                err = r.error.empty() ? "request failed" : r.error;
+            } else if (r.status != 200) {
+                if (!fed_clear_error_msg(r.body, err)) err = "HTTP " + std::to_string(r.status);
+            } else {
+                trading_ops::FedJson root;
+                if (!trading_ops::fed_json_parse(r.body, root) || root.type != trading_ops::FedJson::kObj) {
+                    err = "invalid JSON response";
+                } else if (const auto* code = root.get("code");
+                           code && code->type == trading_ops::FedJson::kNum && code->i64 != 0) {
+                    if (!fed_clear_error_msg(r.body, err)) err = "error code " + code->text;
+                } else if (const auto* arr = root.get("tasks"); !arr || arr->type != trading_ops::FedJson::kArr) {
+                    err = "missing tasks";
+                } else {
+                    ok = true;
+                    for (const auto& t0 : arr->arr) {
+                        if (t0.type != trading_ops::FedJson::kObj) continue;
+                        trading_ops::FedJson t = t0;
+                        fed_clear_tag_task(t, id, name);
+                        tasks.push_back(std::move(t));
+                        ++count;
+                    }
+                }
+            }
+            if (!ok) ++failed;
+            if (!first_sys) systems_json += ",";
+            first_sys = false;
+            systems_json += "{\"id\":\"" + trading_ops::fed_json_escape(id) + "\",\"name\":\"" +
+                            trading_ops::fed_json_escape(name) + "\",\"local\":" + (local ? "1" : "0") +
+                            ",\"ok\":" + (ok ? "1" : "0") + ",\"status\":" + std::to_string(r.status) +
+                            ",\"tasks\":" + std::to_string(count) + ",\"error\":\"" +
+                            trading_ops::fed_json_escape(err) + "\"}";
+        });
+        std::string out = "{\"code\":0,\"msg\":\"" +
+                          (failed ? std::to_string(failed) + " system(s) failed" : "ok") +
+                          "\",\"failed\":" + std::to_string(failed) + ",\"count\":" +
+                          std::to_string(tasks.size()) + ",\"systems\":[" + systems_json + "],\"tasks\":[";
+        for (std::size_t i = 0; i < tasks.size(); ++i) {
+            if (i) out += ",";
+            trading_ops::fed_json_append_dump(out, tasks[i]);
+        }
+        out += "]}";
+        fed_resp_buf_ = std::move(out);
+        resp.json(200, fed_resp_buf_.data(), static_cast<uint32_t>(fed_resp_buf_.size()));
+    }
+
+    void fed_clearing_task_post(const pitlane::OpsSession& sess, const pitlane::HttpReq& req,
+                                pitlane::HttpResp& resp) noexcept {
+        char action[16]{};
+        (void)trading_ops::key_str(req.body, req.body_len, "action", action, sizeof action);
+        if (!action[0]) std::snprintf(action, sizeof action, "start");
+        const bool is_start = std::strcmp(action, "start") == 0;
+        const bool is_run = std::strcmp(action, "run") == 0;
+        const bool is_cancel = std::strcmp(action, "cancel") == 0;
+        auto fail_msg = [&](const char* msg) {
+            fed_resp_buf_ = std::string("{\"code\":1,\"msg\":\"") + trading_ops::fed_json_escape(msg) + "\"}";
+            resp.json(400, fed_resp_buf_.data(), static_cast<uint32_t>(fed_resp_buf_.size()));
+        };
+        if (!is_start && !is_run && !is_cancel) {
+            fail_msg("action");
+            return;
+        }
+        trading_ops::FedJson body_json;
+        if (req.body && req.body_len) {
+            if (!trading_ops::fed_json_parse(std::string(req.body, req.body_len), body_json) ||
+                body_json.type != trading_ops::FedJson::kObj) {
+                fail_msg("invalid JSON body");
+                return;
+            }
+        } else {
+            body_json.type = trading_ops::FedJson::kObj;
+        }
+        char sys_tok[64]{};
+        (void)trading_ops::key_str(req.body, req.body_len, "sys", sys_tok, sizeof sys_tok);
+        std::string acct_text;
+        for (const auto& kv : body_json.obj) {
+            if (kv.first == "acct" && kv.second.type == trading_ops::FedJson::kStr) acct_text = kv.second.text;
+        }
+        struct Target {
+            std::string id, name;
+            bool local;
+            trading_ops::FedSystem* sys;
+        };
+        auto find_target = [&](const std::string& id, Target& t) -> bool {
+            if (id == "local") {
+                t = {"local", "本机", true, nullptr};
+                return true;
+            }
+            for (auto& s : fed_systems_) {
+                if (s.id == id && fed_system_mode_ok(sess, s)) {
+                    t = {s.id, s.name, false, &s};
+                    return true;
+                }
+            }
+            return false;
+        };
+        bool have_remote = false;
+        for (const auto& s : fed_systems_) {
+            if (fed_system_mode_ok(sess, s)) {
+                have_remote = true;
+                break;
+            }
+        }
+        std::vector<Target> targets;
+        if (is_start) {
+            std::string want = sys_tok;
+            if (want.empty()) {
+                const std::size_t colon = acct_text.find(':');
+                if (colon != std::string::npos) {
+                    const std::string pre = acct_text.substr(0, colon);
+                    Target t;
+                    if (find_target(pre, t)) want = pre;
+                }
+            }
+            if (!want.empty()) {
+                Target t;
+                if (!find_target(want, t)) {
+                    fail_msg("unknown system");
+                    return;
+                }
+                targets.push_back(t);
+            } else {
+                fed_each_system(sess, [&](const std::string& id, const std::string& name, bool local,
+                                          trading_ops::FedSystem* sys) {
+                    targets.push_back(Target{id, name, local, sys});
+                });
+            }
+        } else {
+            std::string want = sys_tok;
+            if (want.empty()) {
+                if (!have_remote) want = "local";
+                else {
+                    fail_msg("sys required");
+                    return;
+                }
+            }
+            Target t;
+            if (!find_target(want, t)) {
+                fail_msg("unknown system");
+                return;
+            }
+            targets.push_back(t);
+        }
+        std::vector<trading_ops::FedJson> tasks;
+        std::string systems_json, fail_detail;
+        bool first_sys = true;
+        int failed = 0;
+        for (const auto& t : targets) {
+            trading_ops::FedJson bj = body_json;
+            for (auto it = bj.obj.begin(); it != bj.obj.end();) {
+                if (it->first == "sys") it = bj.obj.erase(it);
+                else ++it;
+            }
+            for (auto& kv : bj.obj) {
+                if (kv.first != "acct" || kv.second.type != trading_ops::FedJson::kStr) continue;
+                const std::string pre = t.id + ":";
+                if (kv.second.text.rfind(pre, 0) == 0) kv.second.text = kv.second.text.substr(pre.size());
+            }
+            const std::string payload = trading_ops::fed_json_dump(bj);
+            const FedCallResult r =
+                t.local ? fed_local_clearing_call(sess, "POST", "/api/clearing/task", "", payload)
+                        : fed_remote_clearing_call(*t.sys, "POST", "/api/clearing/task", "", payload);
+            trading_ops::FedJson task;
+            bool has_task = false;
+            std::string err;
+            const bool ok = fed_clear_parse_task(r, task, has_task, err);
+            long long native_id = -1;
+            if (ok && has_task) {
+                native_id = trading_ops::fed_json_i64(task.get("id"), 0);
+                fed_clear_tag_task(task, t.id, t.name);
+                tasks.push_back(std::move(task));
+            }
+            if (!ok) {
+                ++failed;
+                if (!fail_detail.empty()) fail_detail += ", ";
+                fail_detail += t.name + ":" + (err.empty() ? "failed" : err);
+            }
+            if (!first_sys) systems_json += ",";
+            first_sys = false;
+            systems_json += "{\"id\":\"" + trading_ops::fed_json_escape(t.id) + "\",\"name\":\"" +
+                            trading_ops::fed_json_escape(t.name) + "\",\"local\":" + (t.local ? "1" : "0") +
+                            ",\"ok\":" + (ok ? "1" : "0") + ",\"status\":" + std::to_string(r.status) +
+                            ",\"task_id\":" + std::to_string(native_id) + ",\"error\":\"" +
+                            trading_ops::fed_json_escape(err) + "\"}";
+        }
+        std::string out = "{\"code\":" + std::to_string(failed ? 1 : 0) + ",\"msg\":\"" +
+                          (failed ? std::to_string(failed) + " system(s) failed: " + fail_detail : "ok") +
+                          "\",\"action\":\"" + trading_ops::fed_json_escape(action) + "\",\"failed\":" +
+                          std::to_string(failed) + ",\"systems\":[" + systems_json + "],\"count\":" +
+                          std::to_string(tasks.size()) + ",\"tasks\":[";
+        for (std::size_t i = 0; i < tasks.size(); ++i) {
+            if (i) out += ",";
+            trading_ops::fed_json_append_dump(out, tasks[i]);
+        }
+        out += "]}";
+        fed_resp_buf_ = std::move(out);
+        resp.json(200, fed_resp_buf_.data(), static_cast<uint32_t>(fed_resp_buf_.size()));
+    }
+
+    void fed_clearing_report_get(const pitlane::OpsSession& sess, const pitlane::HttpReq& req,
+                                 pitlane::HttpResp& resp) noexcept {
+        const char* q = req.query ? req.query : "";
+        std::vector<trading_ops::FedJson> reports;
+        std::string systems_json;
+        bool first_sys = true;
+        int failed = 0;
+        fed_each_system(sess, [&](const std::string& id, const std::string& name, bool local,
+                                  trading_ops::FedSystem* sys) {
+            const FedCallResult r =
+                local ? fed_local_clearing_call(sess, "GET", "/api/clearing/report", q, {})
+                      : fed_remote_clearing_call(*sys, "GET", "/api/clearing/report", q, {});
+            bool ok = false;
+            std::string err, path;
+            long long last_nav = 0, total_fees = 0, total_turnover = 0;
+            if (!r.transport_ok) {
+                err = r.error.empty() ? "request failed" : r.error;
+            } else if (r.status != 200) {
+                if (!fed_clear_error_msg(r.body, err)) err = "HTTP " + std::to_string(r.status);
+            } else {
+                trading_ops::FedJson root;
+                if (!trading_ops::fed_json_parse(r.body, root) || root.type != trading_ops::FedJson::kObj) {
+                    err = "invalid JSON response";
+                } else if (const auto* code = root.get("code");
+                           code && code->type == trading_ops::FedJson::kNum && code->i64 != 0) {
+                    if (!fed_clear_error_msg(r.body, err)) err = "error code " + code->text;
+                } else {
+                    ok = true;
+                    path = trading_ops::fed_json_text(root.get("path"));
+                    last_nav = trading_ops::fed_json_i64(root.get("last_unit_nav_ppm"));
+                    total_fees = trading_ops::fed_json_i64(root.get("total_fees"));
+                    total_turnover = trading_ops::fed_json_i64(root.get("total_turnover"));
+                    trading_ops::fed_clear_tag_account(root, id, name);
+                    reports.push_back(std::move(root));
+                }
+            }
+            if (!ok) ++failed;
+            if (!first_sys) systems_json += ",";
+            first_sys = false;
+            systems_json += "{\"id\":\"" + trading_ops::fed_json_escape(id) + "\",\"name\":\"" +
+                            trading_ops::fed_json_escape(name) + "\",\"local\":" + (local ? "1" : "0") +
+                            ",\"ok\":" + (ok ? "1" : "0") + ",\"status\":" + std::to_string(r.status) +
+                            ",\"path\":\"" + trading_ops::fed_json_escape(path) + "\",\"last_unit_nav_ppm\":" +
+                            std::to_string(last_nav) + ",\"total_fees\":" + std::to_string(total_fees) +
+                            ",\"total_turnover\":" + std::to_string(total_turnover) +
+                            ",\"error\":\"" + trading_ops::fed_json_escape(err) + "\"}";
+        });
+        std::string out = "{\"code\":" + std::to_string(reports.empty() ? 1 : 0) + ",\"msg\":\"" +
+                          (reports.empty() ? "no system report available" : "ok") +
+                          "\",\"failed\":" + std::to_string(failed) + ",\"systems\":[" + systems_json +
+                          "],\"accounts\":[";
+        for (std::size_t i = 0; i < reports.size(); ++i) {
+            if (i) out += ",";
+            trading_ops::fed_json_append_dump(out, reports[i]);
+        }
+        out += "]}";
+        fed_resp_buf_ = std::move(out);
+        resp.json(200, fed_resp_buf_.data(), static_cast<uint32_t>(fed_resp_buf_.size()));
+    }
+
+    void fed_clearing_list_get(const pitlane::OpsSession& sess, const pitlane::HttpReq& req,
+                               pitlane::HttpResp& resp, const char* path, const char* query,
+                               const char* field) noexcept {
+        std::vector<trading_ops::FedJson> rows;
+        std::string systems_json;
+        bool first_sys = true;
+        int failed = 0;
+        fed_each_system(sess, [&](const std::string& id, const std::string& name, bool local,
+                                  trading_ops::FedSystem* sys) {
+            const FedCallResult r =
+                local ? fed_local_clearing_call(sess, "GET", path, query, {})
+                      : fed_remote_clearing_call(*sys, "GET", path, query, {});
+            bool ok = false;
+            std::string err;
+            int count = 0;
+            if (!r.transport_ok) {
+                err = r.error.empty() ? "request failed" : r.error;
+            } else if (r.status != 200) {
+                if (!fed_clear_error_msg(r.body, err)) err = "HTTP " + std::to_string(r.status);
+            } else {
+                trading_ops::FedJson root;
+                if (!trading_ops::fed_json_parse(r.body, root) || root.type != trading_ops::FedJson::kObj) {
+                    err = "invalid JSON response";
+                } else if (const auto* code = root.get("code");
+                           code && code->type == trading_ops::FedJson::kNum && code->i64 != 0) {
+                    if (!fed_clear_error_msg(r.body, err)) err = "error code " + code->text;
+                } else if (const auto* arr = root.get(field); !arr || arr->type != trading_ops::FedJson::kArr) {
+                    err = std::string("missing ") + field;
+                } else {
+                    ok = true;
+                    for (const auto& x0 : arr->arr) {
+                        if (x0.type != trading_ops::FedJson::kObj) continue;
+                        trading_ops::FedJson x = x0;
+                        trading_ops::fed_clear_tag_account(x, id, name);
+                        rows.push_back(std::move(x));
+                        ++count;
+                    }
+                }
+            }
+            if (!ok) ++failed;
+            if (!first_sys) systems_json += ",";
+            first_sys = false;
+            systems_json += "{\"id\":\"" + trading_ops::fed_json_escape(id) + "\",\"name\":\"" +
+                            trading_ops::fed_json_escape(name) + "\",\"local\":" + (local ? "1" : "0") +
+                            ",\"ok\":" + (ok ? "1" : "0") + ",\"status\":" + std::to_string(r.status) +
+                            ",\"rows\":" + std::to_string(count) + ",\"error\":\"" +
+                            trading_ops::fed_json_escape(err) + "\"}";
+        });
+        (void)req;
+        std::string out = "{\"code\":0,\"msg\":\"" +
+                          (failed ? std::to_string(failed) + " system(s) failed" : "ok") +
+                          "\",\"failed\":" + std::to_string(failed) + ",\"systems\":[" + systems_json +
+                          "],\"" + field + "\":[";
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            if (i) out += ",";
+            trading_ops::fed_json_append_dump(out, rows[i]);
+        }
+        out += "]}";
+        fed_resp_buf_ = std::move(out);
+        resp.json(200, fed_resp_buf_.data(), static_cast<uint32_t>(fed_resp_buf_.size()));
+    }
+
     bool handle_federation(const pitlane::OpsSession& sess, const pitlane::HttpReq& req,
                            pitlane::HttpResp& resp) noexcept {
         if (std::strcmp(req.path, "/api/federation/systems") == 0) {
@@ -7294,6 +7976,60 @@ private:
             fed_resp_buf_ = "{\"code\":0,\"msg\":\"ok\",\"systems\":" +
                             std::to_string(static_cast<unsigned long long>(fed_systems_.size())) + "}";
             resp.json(200, fed_resp_buf_.data(), static_cast<uint32_t>(fed_resp_buf_.size()));
+            return true;
+        }
+        if (std::strcmp(req.path, "/api/federation/clearing") == 0) {
+            if (std::strcmp(req.method, "GET") != 0) return method_denied(resp);
+            if (!allow(sess, pitlane::kPermClear, resp)) return true;
+            fed_clearing_get(sess, req, resp);
+            return true;
+        }
+        if (std::strcmp(req.path, "/api/federation/clearing/pipeline") == 0) {
+            if (std::strcmp(req.method, "GET") != 0) return method_denied(resp);
+            if (!allow(sess, pitlane::kPermClear, resp)) return true;
+            fed_clearing_pipeline_get(sess, req, resp);
+            return true;
+        }
+        if (std::strcmp(req.path, "/api/federation/clearing/task") == 0) {
+            if (!allow(sess, pitlane::kPermClear, resp)) return true;
+            if (std::strcmp(req.method, "GET") == 0) {
+                fed_clearing_task_get(sess, req, resp);
+                return true;
+            }
+            if (std::strcmp(req.method, "POST") == 0) {
+                fed_clearing_task_post(sess, req, resp);
+                return true;
+            }
+            return method_denied(resp);
+        }
+        if (std::strcmp(req.path, "/api/federation/clearing/report") == 0) {
+            if (std::strcmp(req.method, "GET") != 0) return method_denied(resp);
+            if (!allow(sess, pitlane::kPermClear, resp)) return true;
+            fed_clearing_report_get(sess, req, resp);
+            return true;
+        }
+        if (std::strcmp(req.path, "/api/federation/clearing/history") == 0) {
+            if (std::strcmp(req.method, "GET") != 0) return method_denied(resp);
+            if (!allow(sess, pitlane::kPermClear, resp)) return true;
+            int64_t days = 8;
+            (void)trading_ops::query_i64(req.query, "days", days);
+            const std::string q = "days=" + std::to_string(static_cast<long long>(days));
+            fed_clearing_list_get(sess, req, resp, "/api/clearing/history", q.c_str(), "accounts");
+            return true;
+        }
+        if (std::strcmp(req.path, "/api/federation/clearing/period") == 0) {
+            if (std::strcmp(req.method, "GET") != 0) return method_denied(resp);
+            if (!allow(sess, pitlane::kPermClear, resp)) return true;
+            fed_clearing_list_get(sess, req, resp, "/api/clearing/period", "", "accounts");
+            return true;
+        }
+        if (std::strcmp(req.path, "/api/federation/clearing/trades") == 0) {
+            if (std::strcmp(req.method, "GET") != 0) return method_denied(resp);
+            if (!allow(sess, pitlane::kPermClear, resp)) return true;
+            int64_t since = 0;
+            (void)trading_ops::query_i64(req.query, "since", since);
+            const std::string q = "since=" + std::to_string(static_cast<long long>(since));
+            fed_clearing_list_get(sess, req, resp, "/api/clearing/trades", q.c_str(), "trades");
             return true;
         }
         if (std::strncmp(req.path, "/api/remote/", 12) != 0) return false;

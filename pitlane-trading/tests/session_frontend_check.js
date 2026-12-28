@@ -125,6 +125,15 @@ const test = `
   if (!Number.isFinite(stratPnl(strategies[0])) || stratReturnPpm(strategies[0]) === undefined)
     throw new Error("strategy pnl formatting helpers");
 
+  // Unified clearing summaries keep healthy systems visible while naming the
+  // failing system(s) and their error.
+  if (typeof uniClearSummary !== "function") throw new Error("uniClearSummary missing");
+  const cs = uniClearSummary({ action: "settle", failed: 1, paths: [{ sys: "local", path: "/tmp/a.csv" }],
+    systems: [{ id: "local", name: "local", ok: 1, action_ok: 1, error: "" },
+              { id: "nodeB", name: "NodeB", ok: 0, action_ok: 0, error: "connect failed" }] });
+  if (!String(cs).includes("NodeB") || !String(cs).includes("connect failed"))
+    throw new Error("unified clearing failure summary: " + cs);
+
   window.__frontend_ok = true;
 })();
 `;
@@ -246,6 +255,8 @@ try {
   for (const key of ['procTitle', 'appNode']) {
     if (!multiSrc.includes(key + ':')) throw new Error('systems page translation missing: ' + key);
   }
+  for (const key of ['/api/federation/clearing', 'uniClearSummary', 'ct_sys', 'ft_pick'])
+    if (!src.includes(key)) throw new Error('unified clearing wiring missing: ' + key);
 } catch (e) {
   console.error('session_frontend_check wording failed:', e && e.stack ? e.stack : e);
   process.exit(1);

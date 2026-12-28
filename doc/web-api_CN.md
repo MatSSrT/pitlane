@@ -263,6 +263,21 @@ system = <id> <name> <http-base-url> <live|test> [user=... password=...] [token=
 | `POST /api/federation/reload` | 网关 | 重新读取 `systems.conf`，返回 `{code:0,msg:"ok",systems:N}`；不重启控制台 |
 | `ANY /api/remote/<id>/api/...` | 按目标本地路由映射 | 把方法、路径、查询串与 JSON 请求体转发到远端系统；未知 id 返回 `404`，远端不可达/超时返回 `502`；远端状态码与响应体原样返回。权限映射与本地接口一致（例如 `GET /api/gateways` 需运维视图、`POST /api/gateway` 需网关、`POST /api/order` 需交易、`POST /api/control` 的 reload/stop 需网关、`action=cancel` 需交易，其余动作需风控控制） |
 
+清算同样提供联邦协调接口 `/api/federation/clearing*`：每套系统保留自己的清算账本，控制台后端把操作分发到本机与当前 live/test 登录模式的全部远端，合并行时追加 `_sys`、`_sysName`、`_native_id` 标记，并在 `systems[]` 与 `failed` 中保留每套系统状态，离线远端不会隐藏健康系统的结果：
+
+| 接口 | 权限 | 说明 |
+| --- | --- | --- |
+| `GET /api/federation/clearing[?run=1\|settle=1]` | 清算 | 合并快照：`{code,msg,action,stamp_us,failed,systems:[{id,name,local,ok,status,action_ok,action_status,action_msg,path,settle_us,accounts,error,totals}],paths:[{sys,path}],totals:{accounts,...},accounts:[report+_sys/_sysName/_native_id]}`；`run=1` / `settle=1` 先在每套系统执行动作（部分失败时返回 HTTP 200、`code:1`、`failed>0`，仍带回健康系统结果） |
+| `GET /api/federation/clearing/pipeline[?run=1]` | 清算 | 合并各系统的日终流水线账户结果及每系统状态/路径/失败/阻塞步骤数；`run=1` 在每套系统执行流水线 |
+| `GET /api/federation/clearing/task` | 清算 | 合并任务列表；每个任务保留本系统 `id` 并追加 `_sys`、`_sysName`、`_native_id` |
+| `POST /api/federation/clearing/task` | 清算 | `action:"start"`：不传 `sys` 时向每套系统广播创建任务；传 `sys:"<id>"`（或带 `<id>:` 前缀的 `acct`）时只指向该目标；`action:"run"` / `action:"cancel"`：传 `{id,sys}`（多系统时 `sys` 必填，只作用于该系统）。返回每系统 `systems[]` 与新建/更新后的 `tasks[]`；部分失败返回 HTTP 200、`code:1`，`msg` 列出失败系统 |
+| `GET /api/federation/clearing/report?warning=&stop=&initial=&export=1` | 清算 | `accounts[]` 中每套系统一份终表（完整报表字段加 `_sys`/`_sysName`），并返回每系统 `systems[]` 与 `failed`；至少一份报表成功时 `code:0` |
+| `GET /api/federation/clearing/history?days=8` | 清算 | 合并账户历史（`accounts[]` 带系统标记）；`failed` 表示不可达系统数 |
+| `GET /api/federation/clearing/period` | 清算 | 按账户/系统合并区间收益 |
+| `GET /api/federation/clearing/trades?since=0` | 清算 | 合并清算成交并标记 `_sys`/`_sysName`，`systems[]` 给出逐系统状态 |
+
+按账户执行的清算写操作（`cash`、`corp`、`expense`、`shares`、`reconcile`、`statement`、`etf`、`fee-split`）由统一前端解析所选账户（或所选系统）的归属后，经 `/api/remote/<id>/api/clearing/...` 发往所属系统并携带其原生账户 id 与路径。统一清算页还为 statement/ETF/fee-split 与任务表单注入系统选择器，终表页提供按系统切换的账户选择器。
+
 前端不使用全局下拉选择器而同时展示所有系统：头部系统胶囊显示本机与各远端系统状态并可聚焦对应面板；“系统”页签是统一运维墙，对每套系统显示状态、网关逐行启停/重启、告警确认与控制动作（暂停/恢复/全撤/熔断/解除熔断/重载/停止），按钮携带目标系统并经上述代理转发。其余每个页签只挂载一份统一视图（`/assets/legacy.html?embed=1&unified=1&tab=<tab>`），前端跨系统合并数据、按账户/柜台/产品路由操作，并统一同步参考表/监控/风控限额配置。跨不可信网络时应在 SSH 隧道、VPN 或 HTTPS 反向代理后使用。
 
 ## 清算

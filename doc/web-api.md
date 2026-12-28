@@ -383,6 +383,21 @@ The browser talks only to the console backend it loaded; the local system is nam
 | `POST /api/federation/reload` | gateway | Reload `systems.conf` and return `{code:0,msg:"ok",systems:N}` without restarting the console |
 | `ANY /api/remote/<id>/api/...` | mirrored local route permission | Forward method, path, query string, and JSON body to the remote system; unknown id returns `404`, unreachable/timeout returns `502`; the remote status code and body are returned as-is. Permissions mirror local routes (for example `GET /api/gateways` needs ops view, `POST /api/gateway` needs gateway, `POST /api/order` needs trade, `POST /api/control` needs gateway for reload/stop, trade for `action=cancel`, and risk control for other actions) |
 
+Clearing is coordinated across systems through `/api/federation/clearing*`. Each system keeps its clearing book authoritative; the host fans operations out to the local desk and every configured remote of the current live/test login mode, tags merged rows with `_sys`, `_sysName`, and `_native_id`, and reports `systems[]` plus a `failed` count so an offline remote never hides healthy results:
+
+| Endpoint | Permission | Description |
+| --- | --- | --- |
+| `GET /api/federation/clearing[?run=1\|settle=1]` | clearing | Merged snapshot: `{code,msg,action,stamp_us,failed,systems:[{id,name,local,ok,status,action_ok,action_status,action_msg,path,settle_us,accounts,error,totals}],paths:[{sys,path}],totals:{accounts,...},accounts:[report+_sys/_sysName/_native_id]}`; `run=1` / `settle=1` executes the action on every system first (HTTP 200 with `code:1` and `failed>0` on partial failure, healthy systems still returned) |
+| `GET /api/federation/clearing/pipeline[?run=1]` | clearing | Merged day-end pipeline accounts across systems with per-system status/path/failed/blocked step counts; `run=1` runs the pipeline on every system |
+| `GET /api/federation/clearing/task` | clearing | Merged task list; each task keeps its native `id` and adds `_sys`, `_sysName`, `_native_id` |
+| `POST /api/federation/clearing/task` | clearing | `action:"start"`: omit `sys` to broadcast one task per system, or pass `sys:"<id>"` (or an `acct` prefixed `<id>:`), which narrows the target; `action:"run"` / `action:"cancel"`: pass `{id,sys}` (with multiple systems `sys` is required; targets only that system). Returns per-system `systems[]` + created/updated `tasks[]`; partial failure returns HTTP 200 with `code:1` and `msg` naming failing systems |
+| `GET /api/federation/clearing/report?warning=&stop=&initial=&export=1` | clearing | One final report per system under `accounts[]` (full report fields plus `_sys`/`_sysName`), per-system `systems[]`, `failed`; `code:0` if at least one report is available |
+| `GET /api/federation/clearing/history?days=8` | clearing | Merged account history (`accounts[]` tagged by system); `failed` lists unreachable systems |
+| `GET /api/federation/clearing/period` | clearing | Merged period returns per account/system |
+| `GET /api/federation/clearing/trades?since=0` | clearing | Merged clearing trades tagged `_sys`/`_sysName`; per-system status in `systems[]` |
+
+Account-scoped clearing writes (`cash`, `corp`, `expense`, `shares`, `reconcile`, `statement`, `etf`, `fee-split`) use `/api/remote/<id>/api/clearing/...` after the unified front end resolves the selected account's (or selected system's) owner; the remote system receives its native account id and query/path. The unified Clearing tab also shows system pickers for host-local statement/ETF/fee-split and task operations, and the final report account picker switches between each system's report.
+
 The front end has no global dropdown and shows every system at once: header system pills show status and focus a panel; the Systems tab is a unified operations wall with per-system status, row-level gateway start/stop/restart, alarm confirm, and control actions (pause/resume/cancel-all/halt/resume-risk/reload/stop) whose buttons carry the target system and route through the proxy; every other tab embeds one unified view (`/assets/legacy.html?embed=1&unified=1&tab=<tab>`) that merges cross-system data, routes actions by account/counter/product, and synchronizes reference/monitor/risk-limit configuration. Across untrusted networks use an SSH tunnel, VPN, or HTTPS reverse proxy.
 
 ## Clearing

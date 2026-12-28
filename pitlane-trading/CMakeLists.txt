@@ -701,6 +701,13 @@ if(PITLANE_TRADING_BUILD_TESTS AND BUILD_TESTING AND TARGET pitlane_trading)
             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
             RUN_SERIAL TRUE
             ENVIRONMENT "LD_PRELOAD=")
+        add_test(NAME trading_federation_clearing
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/federation_clearing_check.py
+                    $<TARGET_FILE:pitlane_trading> ${CMAKE_CURRENT_SOURCE_DIR})
+        set_tests_properties(trading_federation_clearing PROPERTIES
+            WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+            RUN_SERIAL TRUE
+            ENVIRONMENT "LD_PRELOAD=")
         add_test(NAME trading_strategy_console
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/strategy_console_check.py
                     $<TARGET_FILE:pitlane_trading> ${CMAKE_CURRENT_SOURCE_DIR})

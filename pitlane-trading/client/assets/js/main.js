@@ -1036,6 +1036,22 @@ function uniAccountIdBody(body) {
   if (!a) return null;
   return a;
 }
+function uniClearFailures(j) {
+  const list = j && Array.isArray(j.systems) ? j.systems : [];
+  return list.filter((s) => !s.ok || (j.action && j.action !== "snapshot" && s.action_ok === 0));
+}
+function uniClearSummary(j) {
+  const list = j && Array.isArray(j.systems) ? j.systems : [];
+  if (!list.length) return (j && (j.path || j.msg)) || "";
+  const fails = uniClearFailures(j);
+  const paths = ((j.paths || []).map((p) => p.path).filter(Boolean));
+  if (fails.length) {
+    return (lang === "zh" ? "失败 " : "failed ") + fails.length + "/" + list.length + " · " +
+      fails.map((s) => (s.name || s.id) + ":" + (s.error || "error")).join(", ");
+  }
+  return (lang === "zh" ? "完成 " : "ok ") + list.length + "/" + list.length +
+    (paths.length ? " · " + paths.join(", ") : "");
+}
 
 /* ---- merged GET handlers ---- */
 async function uniGet(path) {
@@ -1264,53 +1280,57 @@ async function uniGet(path) {
   }
   if (p0 === "/api/clearing") {
     const qs = q >= 0 ? path.slice(q) : "";
-    const res = await all("/api/clearing" + qs);
-    const out = { code: 0, accounts: [], path: "multi", stamp_us: 0 };
-    for (const r of res) {
-      if (!r.ok) continue;
-      out.stamp_us = Math.max(out.stamp_us, Number(r.j.stamp_us) || 0);
-      for (const a of (r.j.accounts || [])) {
-        const row = JSON.parse(JSON.stringify(a));
-        row._sys = r.sys; row._sysName = uniSysName(r.sys);
-        row.rows = (row.rows || []).map((x) => Object.assign(x, { name: codeOf(uniInstUid(r.sys, x.name, "")) }));
-        row.recon = (row.recon || []).map((x) => Object.assign(x, { name: codeOf(uniInstUid(r.sys, x.name, "")) }));
-        // Keep native account id for routing writes; make duplicate ids unique.
-        const arow = uniAcctByToken(row.id);
-        if (arow && arow.sys !== r.sys) {
-          const hit = UNI.acct.find((x) => x._sys === r.sys && x._nativeId === row.id);
-          if (hit) row.id = hit.id;
-        }
-        out.accounts.push(row);
-      }
+    const r = await uniJson("local", "/api/federation/clearing" + qs);
+    const j = r.j || {};
+    if (/[?&](run|settle)=1/.test(qs)) return uniResp(r.status, j);
+    const out = { code: 0, accounts: [], path: "multi", stamp_us: Number(j.stamp_us) || 0,
+      systems: j.systems || [], totals: j.totals || {}, failed: Number(j.failed) || 0 };
+    for (const a of (j.accounts || [])) {
+      const row = JSON.parse(JSON.stringify(a));
+      const sys = row._sys || "local";
+      row._sys = sys;
+      row._sysName = row._sysName || uniSysName(sys);
+      row.rows = (row.rows || []).map((x) => Object.assign(x, { name: codeOf(uniInstUid(sys, x.name, "")) }));
+      row.recon = (row.recon || []).map((x) => Object.assign(x, { name: codeOf(uniInstUid(sys, x.name, "")) }));
+      // Keep native account id for routing writes; make duplicate ids unique.
+      const native = row._native_id !== undefined ? row._native_id : row.id;
+      const hit = UNI.acct.find((x) => x._sys === sys && String(x._nativeId) === String(native));
+      if (hit) row.id = hit.id;
+      out.accounts.push(row);
     }
-    return uniResp(200, out);
+    return uniResp(r.status, out);
   }
   if (p0 === "/api/clearing/trades") {
-    const res = await all("/api/clearing/trades?since=0");
+    const r = await uniJson("local", "/api/federation/clearing/trades?since=0");
     const out = [];
-    for (const r of res) {
-      for (const x of (r.j.trades || [])) {
-        const nm = uniInstUid(r.sys, x.name, "") ;
-        out.push(Object.assign({}, x, { name: codeOf(nm), _sys: r.sys, _sysName: uniSysName(r.sys) }));
-      }
+    for (const x of ((r.j && r.j.trades) || [])) {
+      const sys = x._sys || "local";
+      const nm = uniInstUid(sys, x.name, "");
+      out.push(Object.assign({}, x, { name: codeOf(nm), _sys: sys,
+        _sysName: x._sysName || uniSysName(sys) }));
     }
     out.sort((a, b) => Number(a.ts) - Number(b.ts));
-    return uniResp(200, { trades: out });
+    return uniResp(r.status, { code: 0, trades: out, systems: (r.j && r.j.systems) || [],
+      failed: Number(r.j && r.j.failed) || 0 });
   }
   if (p0 === "/api/clearing/pipeline") {
     const qs = q >= 0 ? path.slice(q) : "";
-    const res = await all("/api/clearing/pipeline" + qs);
-    const out = { code: 0, accounts: [], path: "multi" };
-    for (const r of res) {
-      if (!r.ok) continue;
-      for (const a of (r.j.accounts || [])) {
-        const row = JSON.parse(JSON.stringify(a));
-        row._sys = r.sys; row._sysName = uniSysName(r.sys);
-        row.diffs = (row.diffs || []).map((d) => Object.assign(d, { name: codeOf(uniInstUid(r.sys, d.name, "")) }));
-        out.accounts.push(row);
-      }
+    const r = await uniJson("local", "/api/federation/clearing/pipeline" + qs);
+    const j = r.j || {};
+    const out = { code: j.code || 0, msg: j.msg || "ok", run: j.run || 0, path: j.path || "multi",
+      paths: j.paths || [], systems: j.systems || [], failed: Number(j.failed) || 0, accounts: [] };
+    for (const a of (j.accounts || [])) {
+      const row = JSON.parse(JSON.stringify(a));
+      const sys = row._sys || "local";
+      row._sys = sys;
+      row._sysName = row._sysName || uniSysName(sys);
+      row.diffs = (row.diffs || []).map((d) => Object.assign(d, { name: codeOf(uniInstUid(sys, d.name, "")) }));
+      const native = row._native_id !== undefined ? row._native_id : row.id;
+      const hit = UNI.acct.find((x) => x._sys === sys && String(x._nativeId) === String(native));
+      if (hit) row.id = hit.id;
+      out.accounts.push(row);
     }
-    return uniResp(200, out);
+    return uniResp(r.status, out);
   }
   if (p0 === "/api/ledger") {
     const res = await all("/api/ledger");
@@ -1418,7 +1438,35 @@ async function uniGet(path) {
     const r = await uniJson(sys, path);
     return uniResp(r.status, r.j);
   }
-  if (p0 === "/api/clearing/task" || p0 === "/api/clearing/report") return localOnly();
+  if (p0 === "/api/clearing/task") {
+    const r = await uniJson("local", "/api/federation/clearing/task");
+    const j = r.j || {};
+    const tasks = (j.tasks || []).map((t) => {
+      const row = Object.assign({}, t);
+      const sys = row._sys || "local";
+      row._sys = sys;
+      row._sysName = row._sysName || uniSysName(sys);
+      row._native_id = row._native_id !== undefined ? row._native_id : row.id;
+      return row;
+    });
+    return uniResp(r.status, { code: 0, msg: j.msg || "ok", count: tasks.length, tasks,
+      systems: j.systems || [], failed: Number(j.failed) || 0 });
+  }
+  if (p0 === "/api/clearing/report") {
+    const qs = q >= 0 ? path.slice(q) : "";
+    const r = await uniJson("local", "/api/federation/clearing/report" + qs);
+    const j = r.j || {};
+    const accounts = (j.accounts || []).map((a) => Object.assign({}, a, {
+      _sysName: a._sysName || uniSysName(a._sys || "local") }));
+    return uniResp(r.status, Object.assign({}, j, {
+      code: j.code === undefined ? (accounts.length ? 0 : 1) : j.code,
+      accounts, systems: j.systems || [], failed: Number(j.failed) || 0 }));
+  }
+  if (p0 === "/api/clearing/history" || p0 === "/api/clearing/period") {
+    const qs = q >= 0 ? path.slice(q) : "";
+    const r = await uniJson("local", "/api/federation/clearing" + p0.slice(14) + qs);
+    return uniResp(r.status, r.j || {});
+  }
   if (p0 === "/api/app/config" || p0.startsWith("/api/app/config/")) {
     const sys = query.get("sys") || "local";
     const qs = new URLSearchParams();
@@ -1538,10 +1586,15 @@ function uniMapBody(path, body, sys) {
     const m = UNI.alarmMap[Number(b.seq)];
     if (m) b.seq = m.native;
   }
+  if (b.sys !== undefined) delete b.sys;
   return b;
 }
 async function uniPost(path, body, opt) {
   const p0 = path.split("?")[0];
+  if (p0.startsWith("/api/federation/")) {
+    const r = await uniJson("local", path, { method: "POST", body: JSON.stringify(body || {}), ...(opt || {}) });
+    return { status: r.status, j: r.j };
+  }
   // Global configuration writes fan out to every system so the console owns one
   // unified reference/monitor/risk configuration surface.
   const fanout = (p0 === "/api/table/" || p0.startsWith("/api/table/")) || p0 === "/api/monitor/conf" ||
@@ -1585,9 +1638,9 @@ async function uniPost(path, body, opt) {
     if (body && body.sys) { sys = body.sys; delete payload.sys; }
     else if (UNI.dataSys) sys = UNI.dataSys;
   }
-  if (p0 === "/api/clearing/task" || p0 === "/api/clearing/statement" ||
-      p0 === "/api/clearing/etf" || p0 === "/api/clearing/fee-split") {
-    const r = await uniJson("local", path, { method: "POST", body: JSON.stringify(payload) });
+  if (p0 === "/api/clearing/task") {
+    const r = await uniJson("local", "/api/federation/clearing/task",
+      { method: "POST", body: JSON.stringify(body || {}) });
     return { status: r.status, j: r.j };
   }
   if (p0 === "/api/order") {
@@ -1637,6 +1690,29 @@ function uniBootSourceSelectors() {
     };
     syncSel();
   }
+}
+function uniBootClearPickers() {
+  // Clearing statements and fee splits take paths on one host, so a unified
+  // console lets the operator pick the owning system. The task form can target
+  // one system or broadcast to every system (the backend default).
+  if (!UNIFIED || !uniHasMulti()) return;
+  const add = (anchorId, selId, all) => {
+    const anchor = $(anchorId);
+    if (!anchor) return;
+    const form = anchor.closest("form");
+    const row = form && (form.querySelector(".row") || form);
+    if (!row || $(selId)) return;
+    const label = document.createElement("label");
+    label.innerHTML = '<span>' + (lang === "zh" ? "系统" : "System") + '</span><select id="' + selId + '">' +
+      (all ? '<option value="">' + (lang === "zh" ? "全部系统" : "All systems") + '</option>' : "") +
+      uniSysList().map((s) => '<option value="' + esc(s.id) + '">' + esc(s.name || s.id) + "</option>").join("") +
+      "</select>";
+    row.appendChild(label);
+  };
+  add("ct_mode", "ct_sys", true);
+  add("sd_path", "sd_sys", false);
+  add("etf_path", "etf_sys", false);
+  add("fee_path", "fee_sys", false);
 }
 
 let cursor = 0;
@@ -2096,7 +2172,7 @@ async function boot() {
   if (savedTab) tab = savedTab;
   opsDockReady();
   applyLang();
-  if (UNIFIED) uniBootSourceSelectors();
+  if (UNIFIED) { uniBootSourceSelectors(); uniBootClearPickers(); }
   if (!UNIFIED) await loadClusterInfo();
   syncBtMode();
   showTab(tab);
@@ -5063,6 +5139,18 @@ async function loadClearing() {
     const r = await api("/api/clearing");
     if (!r.ok) return;
     lastClearing = await r.json();
+    const note = $("clr_note");
+    if (note && UNIFIED) {
+      const systems = lastClearing.systems || [];
+      const fails = systems.filter((s) => !s.ok);
+      note.textContent = fails.length
+        ? (lang === "zh" ? "失败系统: " : "failed systems: ") +
+          fails.map((s) => (s.name || s.id) + (s.error ? "(" + s.error + ")" : "")).join(", ")
+        : (systems.length > 1
+            ? (lang === "zh" ? "系统 " + systems.length + "/" + systems.length
+                             : "systems " + systems.length + "/" + systems.length)
+            : "");
+    }
     renderClearing();
     await loadClearTrades();
     await loadClearPipeline();
@@ -5088,11 +5176,15 @@ async function settleClearing() {
     const r = await api("/api/clearing?settle=1");
     let j = {};
     try { j = await r.json(); } catch (e) { j = {}; }
+    const msg = UNIFIED ? uniClearSummary(j) : (j.path || j.msg || "");
     if (r.ok && j.code === 0) {
-      toast(t("settleClearing") + ": " + (j.path || j.msg || ""), true);
-      loadClearing();
+      toast(t("settleClearing") + ": " + (msg || j.msg || ""), true);
+      await loadClearing();
+      const n = $("clr_note");
+      if (n) n.textContent = msg;
     } else {
-      toast(t("settleClearing") + ": " + (j.msg || ("HTTP " + r.status)), false);
+      toast(t("settleClearing") + ": " + (msg || j.msg || ("HTTP " + r.status)), false);
+      if (j && j.systems) { await loadClearing(); const n = $("clr_note"); if (n) n.textContent = msg; }
     }
   } catch (e) { toast(t("settleClearing") + ": " + e, false); }
 }
@@ -5197,7 +5289,20 @@ function renderClearPipeline() {
   if (!box) return;
   const accs = (lastClearPipe && lastClearPipe.accounts) || [];
   const note = $("pipe_note");
-  if (note) note.textContent = lastClearPipe && lastClearPipe.path ? lastClearPipe.path : "";
+  if (note) {
+    const systems = (lastClearPipe && lastClearPipe.systems) || [];
+    if (UNIFIED && systems.length) {
+      const fails = systems.filter((s) => !s.ok);
+      const paths = ((lastClearPipe.paths || []).map((p) => p.path).filter(Boolean));
+      note.textContent = fails.length
+        ? (lang === "zh" ? "失败系统: " : "failed systems: ") +
+          fails.map((s) => (s.name || s.id) + (s.error ? "(" + s.error + ")" : "")).join(", ")
+        : (lang === "zh" ? "系统 " : "systems ") + systems.length + "/" + systems.length +
+          (paths.length ? " · " + paths.join(", ") : "");
+    } else {
+      note.textContent = lastClearPipe && lastClearPipe.path ? lastClearPipe.path : "";
+    }
+  }
   if (!accs.length) {
     box.innerHTML = '<div class="empty">' + t("pipeNoAcct") + "</div>";
     return;
@@ -5240,8 +5345,11 @@ async function runClearPipeline() {
     if (!r.ok) { toast(t("clearPipeRun") + ": HTTP " + r.status, false); return; }
     lastClearPipe = j;
     renderClearPipeline();
-    toast(t("clearPipeRun") + ": " + (j.path || t("pipeRunOk")), true);
-    loadClearing();
+    const okAll = j.code === 0 && !(Number(j.failed) > 0);
+    const msg = UNIFIED ? uniClearSummary(j) : (j.path || t("pipeRunOk"));
+    toast(t("clearPipeRun") + ": " + msg, okAll);
+    await loadClearing();
+    if (UNIFIED) { const n = $("pipe_note"); if (n) n.textContent = msg; }
   } catch (e) { toast(t("clearPipeRun") + ": " + e, false); }
 }
 function fillAccts(accs) {
@@ -5249,7 +5357,10 @@ function fillAccts(accs) {
     const sel = $(id);
     if (!sel) return;
     const want = sel.value;
-    sel.innerHTML = accs.map((a) => '<option value="' + esc(a.id) + '">' + esc(a.id) + '</option>').join("");
+    sel.innerHTML = accs.map((a) => {
+      const label = (uniHasMulti() && a._sys) ? a.id + " [" + (a._sysName || a._sys) + "]" : a.id;
+      return '<option value="' + esc(a.id) + '">' + esc(label) + '</option>';
+    }).join("");
     if (want) sel.value = want;
   });
 }
@@ -5334,13 +5445,15 @@ async function runClearing() {
     const r = await api("/api/clearing?run=1");
     let j = {};
     try { j = await r.json(); } catch (e) { j = {}; }
+    const msg = UNIFIED ? uniClearSummary(j) : (j.path || j.msg || "");
     if (r.ok && j.code === 0) {
-      toast(t("runClearing") + ": " + (j.path || j.msg || ""), true);
+      toast(t("runClearing") + ": " + (msg || j.msg || ""), true);
+      await loadClearing();
       const n = $("clr_note");
-      if (n) n.textContent = j.path || "";
-      loadClearing();
+      if (n) n.textContent = msg;
     } else {
-      toast(t("runClearing") + ": " + (j.msg || ("HTTP " + r.status)), false);
+      toast(t("runClearing") + ": " + (msg || j.msg || ("HTTP " + r.status)), false);
+      if (j && j.systems) { await loadClearing(); const n = $("clr_note"); if (n) n.textContent = msg; }
     }
   } catch (e) { toast(t("runClearing") + ": " + e, false); }
 }
@@ -9096,6 +9209,7 @@ async function dqChecks() {
 // ---- clearing tasks, final table, detail statements ----------------------------
 
 const CT_STEP = { 0: "-", 1: "·", 2: "…", 3: "ok", 4: "fail", 5: "skip", 6: "block" };
+let FT_REPORTS = [];
 
 function ctStepsText(s) {
   return (s.step_states || []).filter((x) => x.requested)
@@ -9103,22 +9217,30 @@ function ctStepsText(s) {
 }
 
 function ctActionCell(s) {
+  const nid = Number(s._native_id !== undefined ? s._native_id : s.id);
+  const sys = String(s._sys || "").replace(/[^A-Za-z0-9_.-]/g, "");
+  const sysArg = sys ? ",'" + sys + "'" : "";
   let h = "";
   if (s.state === "pending")
-    h += '<button class="sm" onclick="ctRun(' + s.id + ')">' + esc(t("ctRun")) + "</button> ";
+    h += '<button class="sm" onclick="ctRun(' + nid + sysArg + ')">' + esc(t("ctRun")) + "</button> ";
   if (s.state === "pending" || s.state === "running")
-    h += '<button class="sm" onclick="ctCancel(' + s.id + ')">' + esc(t("ctCancel")) + "</button>";
+    h += '<button class="sm" onclick="ctCancel(' + nid + sysArg + ')">' + esc(t("ctCancel")) + "</button>";
   return h || "-";
 }
 
 async function ctLoad() {
   const { ok, j } = await dqGetJSON("/api/clearing/task");
   if (!ok) return;
-  $("ct_meta").textContent = (j.tasks || []).length + " tasks";
-  $("ct_rows").innerHTML = (j.tasks || []).slice().reverse().map((s) =>
-    "<tr><td>" + s.id + "</td><td>" + esc(s.state) + "</td><td>" + esc(s.mode) + "</td><td>" +
-    esc(ctStepsText(s)) + "</td><td>" + fmt(s.rows) + "</td><td>" + fmt(s.breaks) +
-    "</td><td>" + esc(s.note || "-") + "</td><td>" + ctActionCell(s) + "</td></tr>").join("");
+  const tasks = j.tasks || [];
+  let meta = tasks.length + " tasks";
+  if (j.failed) meta += " · " + (lang === "zh" ? "失败系统 " : "failed systems ") + j.failed;
+  $("ct_meta").textContent = meta;
+  $("ct_rows").innerHTML = tasks.slice().reverse().map((s) => {
+    const label = (uniHasMulti() && s._sys ? esc(s._sysName || s._sys) + ":" : "") + s.id;
+    return "<tr><td>" + label + "</td><td>" + esc(s.state) + "</td><td>" + esc(s.mode) + "</td><td>" +
+      esc(ctStepsText(s)) + "</td><td>" + fmt(s.rows) + "</td><td>" + fmt(s.breaks) +
+      "</td><td>" + esc(s.note || "-") + "</td><td>" + ctActionCell(s) + "</td></tr>";
+  }).join("");
 }
 
 async function ctStart(ev) {
@@ -9131,38 +9253,36 @@ async function ctStart(ev) {
     statement: $("ct_statement").value.trim(),
     run: 1
   };
+  const sysSel = $("ct_sys");
+  if (sysSel && sysSel.value) body.sys = sysSel.value;
   const f = Number($("ct_from").value || 0);
   const to = Number($("ct_to").value || 0);
   if (f > 0) body.date_from = f;
   if (to > 0) body.date_to = to;
   const res = await call("/api/clearing/task", body, t("ctStart"));
-  if (res.ok) ctLoad();
+  if (res.ok || (res.j && ((res.j.tasks || []).length > 0))) ctLoad();
   return false;
 }
 
-async function ctRun(id) {
+async function ctRun(id, sysId) {
   const body = { action: "run", id: id };
+  if (sysId) body.sys = sysId;
   const sp = $("ct_statement").value.trim();
   if (sp) body.statement = sp;
   const res = await call("/api/clearing/task", body, t("ctRun"));
-  if (res.ok) ctLoad();
+  if (res.ok || (res.j && ((res.j.tasks || []).length > 0))) ctLoad();
 }
 
-async function ctCancel(id) {
-  const res = await call("/api/clearing/task", { action: "cancel", id: id }, t("ctCancel"));
-  if (res.ok) ctLoad();
+async function ctCancel(id, sysId) {
+  const body = { action: "cancel", id: id };
+  if (sysId) body.sys = sysId;
+  const res = await call("/api/clearing/task", body, t("ctCancel"));
+  if (res.ok || (res.j && ((res.j.tasks || []).length > 0))) ctLoad();
 }
 
-async function ftLoad(exportCsv) {
-  const q = new URLSearchParams({
-    warning: $("ft_warning").value || "0",
-    stop: $("ft_stop").value || "0",
-    initial: $("ft_initial").value || "1000000"
-  });
-  if (exportCsv) q.set("export", "1");
-  const { ok, j, status } = await dqGetJSON("/api/clearing/report?" + q.toString());
-  if (!ok) { toast(t("ftLoad") + ": " + (j.msg || ("HTTP " + status)), false); return; }
-  $("ft_meta").textContent = "acct " + j.acct + " " + (j.id || "") + (j.path ? " · " + j.path : "");
+function renderFtReport(j) {
+  $("ft_meta").textContent = "acct " + j.acct + " " + (j.id || "") +
+    (j._sys ? " [" + (j._sysName || j._sys) + "]" : "") + (j.path ? " · " + j.path : "");
   $("ft_kpis").innerHTML =
     kpi(t("ftUnitNav"), r6(j.last_unit_nav_ppm)) + kpi(t("ftCumNav"), r6(j.last_cum_nav_ppm)) +
     kpi(t("ftCumPnl"), yuan(j.last_cum_pnl)) + kpi(t("ftDd"), pctPpm(j.last_drawdown_ppm)) +
@@ -9177,7 +9297,44 @@ async function ftLoad(exportCsv) {
     pctPpm(r.max_drawdown_ppm) + "</td><td>" + pctPpm(r.warning_gap_ppm) + "</td><td>" +
     pctPpm(r.stop_gap_ppm) + "</td><td>" + yuan(r.fees) + "</td><td>" + fmt(r.turnover) +
     "</td></tr>").join("");
-  toast(t("ftLoad") + ": ok", true);
+}
+
+async function ftLoad(exportCsv) {
+  const q = new URLSearchParams({
+    warning: $("ft_warning").value || "0",
+    stop: $("ft_stop").value || "0",
+    initial: $("ft_initial").value || "1000000"
+  });
+  if (exportCsv) q.set("export", "1");
+  const { ok, j, status } = await dqGetJSON("/api/clearing/report?" + q.toString());
+  if (!ok) { toast(t("ftLoad") + ": " + (j.msg || ("HTTP " + status)), false); return; }
+  const list = Array.isArray(j.accounts) && j.accounts.length ? j.accounts : [j];
+  let pick = $("ft_pick");
+  if (list.length > 1) {
+    if (!pick) {
+      pick = document.createElement("select");
+      pick.id = "ft_pick";
+      pick.style.marginLeft = "8px";
+      const h2 = $("ft_meta").parentNode;
+      h2.insertBefore(pick, $("ft_meta"));
+      pick.onchange = () => {
+        const x = FT_REPORTS[Number(pick.value) || 0];
+        if (x) renderFtReport(x);
+      };
+    }
+    pick.innerHTML = list.map((r, i) => '<option value="' + i + '">' +
+      esc((r._sysName || r._sys || "") + " · " + (r.id || r.acct)) + "</option>").join("");
+    pick.value = "0";
+  } else if (pick) {
+    pick.remove();
+  }
+  FT_REPORTS = list;
+  renderFtReport(list[0]);
+  if (j.failed) {
+    toast(t("ftLoad") + " · " + (lang === "zh" ? "部分系统无报表 " : "some systems lack reports ") + j.failed, true);
+  } else {
+    toast(t("ftLoad") + ": ok", true);
+  }
 }
 
 async function sdRun(ev) {
@@ -9190,6 +9347,8 @@ async function sdRun(ev) {
     amount_tol: Number($("sd_atol").value || 0),
     csv: 1
   };
+  const sysSel = $("sd_sys");
+  if (sysSel && sysSel.value) body.sys = sysSel.value;
   if (!body.path) { toast(t("sdPath"), false); return false; }
   const res = await call("/api/clearing/statement", body, t("sdRun"));
   if (!res.ok) return false;
@@ -9248,6 +9407,8 @@ async function etfRun(ev) {
   };
   const acct = $("etf_acct").value.trim();
   if (acct) body.acct = acct;
+  const sysSel = $("etf_sys");
+  if (sysSel && sysSel.value) body.sys = sysSel.value;
   const res = await call("/api/clearing/etf", body, t("etfRun"));
   if (!res.ok) return false;
   const j = res.j;
@@ -9271,10 +9432,10 @@ async function feeSplitRun(ev) {
   if (ev && ev.preventDefault) ev.preventDefault();
   const path = $("fee_path").value.trim();
   if (!path) { toast(t("sdPath"), false); return false; }
-  const res = await call("/api/clearing/fee-split", {
-    path: path,
-    total_fee: Number($("fee_total").value || 0)
-  }, t("feeRun"));
+  const feeBody = { path: path, total_fee: Number($("fee_total").value || 0) };
+  const feeSys = $("fee_sys");
+  if (feeSys && feeSys.value) feeBody.sys = feeSys.value;
+  const res = await call("/api/clearing/fee-split", feeBody, t("feeRun"));
   if (!res.ok) return false;
   const j = res.j;
   $("fee_meta").textContent = j.path + " · total " + j.total_fee;

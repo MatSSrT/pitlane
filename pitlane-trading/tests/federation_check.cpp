@@ -3,6 +3,7 @@
 // a mock remote console. The real multi-process usage is exercised separately.
 
 #include "../ops/federation.hpp"
+#include "../ops/federation_clearing.hpp"
 
 #include <arpa/inet.h>
 #include <atomic>
@@ -214,6 +215,72 @@ int main() {
     check(trading_ops::fed_required_perm("POST", "/api/control", reload_body.data(),
                                          static_cast<uint32_t>(reload_body.size())) == pitlane::kPermGateway,
           "perm control reload is gateway");
+
+    // Multi-system clearing aggregation helpers: JSON parsing/serialization,
+    // account tagging and numeric rollup across accounts.
+    {
+        trading_ops::FedJson root;
+        const std::string page =
+            "{\"code\":0,\"accounts\":[{\"id\":\"a\\u4e2d\",\"equity\":100,\"recon_diff\":-2,"
+            "\"rows\":[{\"name\":3,\"qty\":10}]},{\"id\":\"b\",\"equity\":2500000000,"
+            "\"base_ccy\":\"CNY\"}],\"ok\":true}";
+        check(trading_ops::fed_json_parse(page, root), "clearing json parses");
+        const trading_ops::FedJson* arr = root.get("accounts");
+        check(arr && arr->type == trading_ops::FedJson::kArr && arr->arr.size() == 2,
+              "clearing accounts array parsed");
+        if (arr && arr->arr.size() == 2) {
+            check(trading_ops::fed_json_text(arr->arr[0].get("id")) == "a中", "json unicode escape decodes");
+            check(trading_ops::fed_json_i64(arr->arr[1].get("equity")) == 2500000000LL,
+                  "json int64 keeps precision");
+            trading_ops::FedClearTotals tot;
+            for (const auto& a : arr->arr) tot.add_account(a);
+            std::string ts;
+            tot.write(ts);
+            check(ts.find("\"accounts\":2") != std::string::npos &&
+                      ts.find("\"equity\":2500000100") != std::string::npos &&
+                      ts.find("\"recon_diff\":-2") != std::string::npos,
+                  "clearing totals sum accounts and recon");
+            trading_ops::FedJson tagged = arr->arr[0];
+            trading_ops::fed_clear_tag_account(tagged, "nodeB", "远端");
+            check(trading_ops::fed_json_text(tagged.get("_sys")) == "nodeB" &&
+                      trading_ops::fed_json_text(tagged.get("_sysName")) == "远端" &&
+                      trading_ops::fed_json_text(tagged.get("_native_id")) == "a中" &&
+                      trading_ops::fed_json_i64(tagged.get("equity")) == 100,
+                  "clearing account tagging keeps native fields");
+            const std::string dump = trading_ops::fed_json_dump(tagged);
+            trading_ops::FedJson again;
+            check(trading_ops::fed_json_parse(dump, again) &&
+                      trading_ops::fed_json_text(again.get("_sys")) == "nodeB" &&
+                      trading_ops::fed_json_i64(again.get("equity")) == 100,
+                  "clearing json dump roundtrips");
+        }
+        trading_ops::FedJson bad;
+        check(!trading_ops::fed_json_parse("{\"accounts\":[}", bad), "malformed json rejected");
+        check(!trading_ops::fed_json_parse("{\"a\":1} trailing", bad), "trailing json rejected");
+
+        int visited = 0;
+        std::string err;
+        check(trading_ops::fed_json_visit_array("{\"code\":0,\"tasks\":[{\"id\":1},{\"id\":2}]}",
+                                                "tasks", [&](trading_ops::FedJson& t) {
+                                                    if (trading_ops::fed_json_i64(t.get("id")) > 0) ++visited;
+                                                }, nullptr, &err) && visited == 2,
+              "visit_array visits rows");
+        visited = 0;
+        check(!trading_ops::fed_json_visit_array("{\"code\":1,\"msg\":\"denied\"}", "tasks",
+                                                 [&](trading_ops::FedJson&) { ++visited; }, nullptr, &err) &&
+                  visited == 0 && err == "denied",
+              "visit_array reports error code with server message");
+        trading_ops::FedJson nested;
+        const bool np = trading_ops::fed_json_parse(
+            "{\"a\":{\"b\":[1,2,{\"c\":\"x\"}],\"d\":null},\"e\":-1.5e2}", nested);
+        const trading_ops::FedJson* na = nested.get("a");
+        const trading_ops::FedJson* nb = na ? na->get("b") : nullptr;
+        check(np && nb && nb->type == trading_ops::FedJson::kArr && nb->arr.size() == 3 &&
+                  trading_ops::fed_json_i64(&nb->arr[0]) == 1 &&
+                  nb->arr[1].type == trading_ops::FedJson::kNum &&
+                  nb->arr[2].get("c") && trading_ops::fed_json_text(nb->arr[2].get("c")) == "x",
+              "nested json and number forms parse");
+    }
 
     MockServer srv;
     check(srv.start(), "mock server start");
