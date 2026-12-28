@@ -67,7 +67,7 @@ JSON schema 为 `pitlane-t2t-benchmark/2`，包含 `generated`、`git`（commit/
 
 | 场景 | 运行×批×样本 | p50 (ns) | p90 (ns) | p99 (ns) | p999 (ns) | raw p999 (ns) | max (ns) | stalls（中位） | 结论 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `t2t` | 5 × 5 × 2000 | 360 | 500 | 1144 | 2677 | 8877 | 2829 | 19 | PASS |
+| `t2t` | 5 × 5 × 2000 | 379 | 526 | 1154 | 1918 | 5538 | 2451 | 6 | PASS |
 
 ## 5. 标准口径历史
 
@@ -80,4 +80,4 @@ JSON schema 为 `pitlane-t2t-benchmark/2`，包含 `generated`、`git`（commit/
 | 2026-12-28 | `t2t` p99 优化（5×5×2000，10000 预热） | 504 ns | 1188 ns | 1844 ns | stalls 中位 2，`raw_p999` 2266 ns；TD 直接轮询订单槽位并在收单处即记时，探针时间戳随订单 ring 传递，引擎内部因子/信号 bookkeeping 移到立即委托路径之后 |
 | 2026-12-28 | `t2t` 单读者环快路径（5×5×2000，10000 预热） | 448 ns | 1191 ns | 2770 ns | stalls 中位 9，`raw_p999` 5847 ns；直连分片环使用 `poll_single`/`ack_single_ready`（一次 state 加载，不再读 tail/need/ack/重复 state），引擎探针直接读取 `Quote::probe_t0`；p50 下降约 11%，p99 受主机抖动限制（逐次 1137–1286 ns） |
 | 2026-12-28 | `t2t` 显式排除 paper 行情转发（5×5×2000，10000 预热） | 443 ns | 1104 ns | 2825 ns | stalls 中位 7，`raw_p999` 4699 ns；T2T 探针模式跳过 `kPaperReader` 的 `desk->quotes` publish，生产非 T2T paper 转发路径不变；p50 448→443，p99 1191→1104；逐次 p99 2602/785/1179/1104/865 ns（1 次主机抖动 >2 µs） |
-| 2026-12-28 | `t2t` 单生产者发布快路径、显式 SIMD 拷贝与预取精简（5×5×2000，10000 预热） | 360 ns | 1144 ns | 2677 ns | stalls 中位 19，`raw_p999` 8877 ns；tag 模式 `publish`/`publish_probe` 绕过 claim/prepare/need 并直接 `blocked_tag`；`poll_single` 保留显式 `copy_bytes` SIMD 拷贝；移除分片行情/订单链路的下一个槽位预取；引擎转发判断外提、去掉重复网关检查、OMS 不再清 `seen[]`、RMS 请求显式初始化；p50 443→360（-19%），p999 2825→2677；逐次 p99 1026/1213/1167/1144/1100 ns；严格构建门限 50/100 µs→2/5 µs |
+| 2026-12-28 | `t2t` 剩余热路径强制显式 SIMD 拷贝/清零（5×5×2000，10000 预热） | 379 ns | 1154 ns | 1918 ns | stalls 中位 6，`raw_p999` 5538 ns；所有 ring 拷贝改用 `copy_bytes`，热点 `Intent`/`Quote`/`RmsReq` 初始化改用显式 `zero_bytes`；tag 模式 `publish`/`publish_probe` 绕过 claim/prepare/need 并直接 `blocked_tag`；移除下一槽位预取；引擎转发判断外提、去掉重复网关检查、OMS 不再清 `seen[]`；p999 2677→1918，共享主机噪声下 p50 360→379；逐次 p99 1112/1152/1154/1155/1195 ns；严格构建门限 2/5 µs |

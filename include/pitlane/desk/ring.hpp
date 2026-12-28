@@ -196,7 +196,7 @@ public:
     PITLANE_HOT PITLANE_INLINE bool at(uint64_t pos, unsigned reader, T& out, bool* fresh) const noexcept {
         const T* p = view(pos, reader, fresh);
         if (unlikely(!p)) return false;
-        out = *p;
+        copy_bytes(&out, p, sizeof(T));
         return true;
     }
 
@@ -230,7 +230,7 @@ public:
         // only belong to a later position; the publish word check below catches
         // it, and a skip in that window is safe because the old slot was consumed.
         if (!take) return 0;
-        out = s.body;
+        copy_bytes(&out, &s.body, sizeof(T));
         // need == 0 is shared, so another reader's ack may have freed the slot
         // under the copy above; the publish word tells us whether that happened.
         // With an explicit reader mask this reader has not acked, so the slot

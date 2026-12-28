@@ -4,6 +4,7 @@
 // desk, mirroring the market board into the shared block.
 
 #include "roles_common.hpp"
+#include "pitlane/util/simd.hpp"
 #include "../parquet_recorder.hpp"
 
 namespace trading_mp {
@@ -398,7 +399,8 @@ inline int run_tape_md_role(const pitlane::Account& acct, pitlane::Desk* desk, M
             const bool write_snap = last_snap == 0 || now - last_snap >= 10000;
             for (int i = 0; i < n_names; ++i) {
                 const int64_t px = 35000 + static_cast<int64_t>(i) * 1000 + wave;
-                pitlane::Quote q{};
+                pitlane::Quote q;
+                pitlane::zero_bytes(&q, sizeof q);
                 q.name = static_cast<uint32_t>(i + 1);
                 q.bid_px = px - 2;
                 q.ask_px = px + 2;

@@ -9,6 +9,7 @@
 #pragma once
 
 #include "adapters/seat_board.hpp"
+#include "pitlane/util/simd.hpp"
 #include "venue_hub.hpp"
 #include "pitlane/desk/ids.hpp"
 #include "pitlane/desk/runtime.hpp"
@@ -1734,7 +1735,8 @@ private:
         const uint64_t tag = mint_.next(day_index(now_us), static_cast<int>(sec % 86400));
         if (tag == 0) return 0;
 
-        Intent in{};
+        Intent in;
+        zero_bytes(&in, sizeof in);
         in.tag = tag;
         in.name = parent_name_;
         in.acct = parent_acct_;
@@ -1758,7 +1760,8 @@ private:
             if (in.qty > held) in.qty = held;
         }
 
-        RmsReq req{};
+        RmsReq req;
+        zero_bytes(&req, sizeof req);
         req.acct = parent_acct_;
         req.name = parent_name_;
         req.side = parent_side_;

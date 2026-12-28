@@ -276,9 +276,9 @@ cd build && ctest --output-on-failure
 
 | 标准 T2T | 2026-12-28 中位数（5 次运行 × 5 批 × 2000 样本） |
 | --- | --- |
-| `t2t` | p50 360 ns · p90 500 ns · p99 1144 ns · p999 2677 ns · raw p999 8877 ns · max 2829 ns · stalls 19 |
+| `t2t` | p50 379 ns · p90 526 ns · p99 1154 ns · p999 1918 ns · raw p999 5538 ns · max 2451 ns · stalls 6 |
 
-5 次独立运行全部通过，逐次 p99 为 1026 / 1213 / 1167 / 1144 / 1100 ns（均低于 2 µs）。
+5 次独立运行全部通过，逐次 p99 为 1112 / 1152 / 1154 / 1155 / 1195 ns（均低于 2 µs）。
 
 ```bash
 cmake -S . -B build-perf -DCMAKE_BUILD_TYPE=Release -DPITLANE_ENABLE_PERF=ON

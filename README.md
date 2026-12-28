@@ -237,9 +237,9 @@ Test environment: Ubuntu 20.04.6 LTS, kernel `5.4.0-216-generic`, unprivileged D
 
 | Standard T2T | 2026-12-28 median (5 runs × 5 batches × 2000 samples) |
 | --- | --- |
-| `t2t` | p50 360 ns · p90 500 ns · p99 1144 ns · p999 2677 ns · raw p999 8877 ns · max 2829 ns · stalls 19 |
+| `t2t` | p50 379 ns · p90 526 ns · p99 1154 ns · p999 1918 ns · raw p999 5538 ns · max 2451 ns · stalls 6 |
 
-All five independent runs passed; per-run p99 was 1026 / 1213 / 1167 / 1144 / 1100 ns (all below 2 µs).
+All five independent runs passed; per-run p99 was 1112 / 1152 / 1154 / 1155 / 1195 ns (all below 2 µs).
 
 ```bash
 cmake -S . -B build-perf -DCMAKE_BUILD_TYPE=Release -DPITLANE_ENABLE_PERF=ON

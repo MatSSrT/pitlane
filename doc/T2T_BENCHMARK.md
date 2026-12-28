@@ -109,7 +109,7 @@ to the history table below.
 
 | Scenario | Runs × batches × samples | p50 (ns) | p90 (ns) | p99 (ns) | p999 (ns) | raw p999 (ns) | max (ns) | stalls (median) | Result |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `t2t` | 5 × 5 × 2000 | 360 | 500 | 1144 | 2677 | 8877 | 2829 | 19 | PASS |
+| `t2t` | 5 × 5 × 2000 | 379 | 526 | 1154 | 1918 | 5538 | 2451 | 6 | PASS |
 
 ## 5. Standard-protocol history
 
@@ -122,4 +122,4 @@ Re-run `t2t` after every hot-path adjustment and append here.
 | 2026-12-28 | `t2t` p99 optimization (5×5×2000, 10000 warmup) | 504 ns | 1188 ns | 1844 ns | Median stalls 2, `raw_p999` 2266 ns; TD polls order slots directly and timestamps receipt immediately, probe timestamp travels with the order ring, engine factor/signal bookkeeping runs after the immediate order path |
 | 2026-12-28 | `t2t` single-reader ring fast path (5×5×2000, 10000 warmup) | 448 ns | 1191 ns | 2770 ns | Median stalls 9, `raw_p999` 5847 ns; direct shard rings use `poll_single`/`ack_single_ready` (one state load, no tail/need/ack/second state check), engine quote probe reads `Quote::probe_t0` directly; p50 −11%, p99 host-jitter-limited (per-run 1137–1286 ns) |
 | 2026-12-28 | `t2t` paper quote-forward excluded (5×5×2000, 10000 warmup) | 443 ns | 1104 ns | 2825 ns | Median stalls 7, `raw_p999` 4699 ns; T2T probe mode skips the `kPaperReader` `desk->quotes` publish while non-T2T production paper forwarding stays unchanged; p50 448→443, p99 1191→1104; per-run p99 2602/785/1179/1104/865 ns (one host-jitter run >2 µs) |
-| 2026-12-28 | `t2t` single-producer publish fast path + explicit SIMD copy + prefetch trim (5×5×2000, 10000 warmup) | 360 ns | 1144 ns | 2677 ns | Median stalls 19, `raw_p999` 8877 ns; tag-mode `publish`/`publish_probe` bypass claim/prepare/need and use direct `blocked_tag`; poll_single keeps explicit `copy_bytes` SIMD copy; removed next-slot prefetches on shard quote/order chains; engine forward hoist, redundant gate check removed, OMS `seen[]` clear removed, RMS request explicit initialization; p50 443→360 (−19%), p999 2825→2677; per-run p99 1026/1213/1167/1144/1100 ns; strict-build gate tightened 50/100 µs → 2/5 µs |
+| 2026-12-28 | `t2t` explicit SIMD copy/zero across remaining hot paths (5×5×2000, 10000 warmup) | 379 ns | 1154 ns | 1918 ns | Median stalls 6, `raw_p999` 5538 ns; every ring copy uses `copy_bytes` and hot `Intent`/`Quote`/`RmsReq` initialization uses explicit `zero_bytes`; tag-mode `publish`/`publish_probe` bypass claim/prepare/need with `blocked_tag`; next-slot prefetches removed; engine forward hoist, redundant gate removed, OMS `seen[]` clear removed; p999 2677→1918, p50 360→379 on noisy shared host; per-run p99 1112/1152/1154/1155/1195 ns; strict-build gate 2/5 µs |

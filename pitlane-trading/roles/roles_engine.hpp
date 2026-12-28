@@ -4,6 +4,7 @@
 // and publishes approved orders. The web console runs here.
 
 #include "roles_common.hpp"
+#include "pitlane/util/simd.hpp"
 #include "../local_gateways.hpp"
 
 #include <thread>
@@ -349,7 +350,8 @@ inline int run_engine_role(const pitlane::Account& acct, const pitlane::StratCfg
                 const uint64_t tag = flow.mint().next(static_cast<int>(sec / 86400),
                                                       static_cast<int>(sec % 86400));
                 if (tag != 0) {
-                    pitlane::Intent in{};
+                    pitlane::Intent in;
+                    pitlane::zero_bytes(&in, sizeof in);
                     in.tag = tag;
                     in.name = q.name;
                     in.acct = probe_acct;
@@ -652,7 +654,8 @@ inline int run_engine_role(const pitlane::Account& acct, const pitlane::StratCfg
         moved = 0;
         have_now = false;
         if (direct_gw) {
-            pitlane::Quote q_buf{};
+            pitlane::Quote q_buf;
+            pitlane::zero_bytes(&q_buf, sizeof q_buf);
             for (int i = 0; i < gw_count && i < kLocalGwCap; ++i) {
                 if (!gw_is_md[i]) continue;
                 MdShard& m = share->md_slots[i];
