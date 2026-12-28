@@ -31,14 +31,27 @@ struct WalMeta {
     uint16_t pad;
     int64_t term;
     int64_t voted_for;
+    int64_t commit;
     uint32_t crc;
     uint32_t pad2;
 };
 
-static_assert(sizeof(WalMeta) == 32, "meta record stays 32 bytes");
+static_assert(sizeof(WalMeta) == 40, "meta record stays 40 bytes");
+
+struct WalMetaV1 {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t pad;
+    int64_t term;
+    int64_t voted_for;
+    uint32_t crc;
+    uint32_t pad2;
+};
+
+static_assert(sizeof(WalMetaV1) == 32, "v1 meta record stays 32 bytes");
 
 inline constexpr uint32_t kWalMetaMagic = 0x504C434Du;  // "PLCM"
-inline constexpr uint16_t kWalVersion = 1;
+inline constexpr uint16_t kWalVersion = 2;
 
 struct WalHead {
     uint32_t len;
@@ -128,29 +141,65 @@ public:
         return restored;
     }
 
-    bool save_meta(int64_t term, int64_t voted_for) noexcept {
+    bool save_meta(int64_t term, int64_t voted_for, int64_t commit = 0) noexcept {
+        return save_meta_ex(term, voted_for, commit, true);
+    }
+
+    // Same record without the synchronous flush; commit progress uses this so
+    // a slow fdatasync never stalls heartbeats past the election timeout.
+    // Wal::sync() flushes both the log and the metadata on the next cadence.
+    bool save_meta_async(int64_t term, int64_t voted_for, int64_t commit = 0) noexcept {
+        return save_meta_ex(term, voted_for, commit, false);
+    }
+
+    bool save_meta_ex(int64_t term, int64_t voted_for, int64_t commit, bool sync) noexcept {
         if (meta_fd_ < 0) return false;
         WalMeta m{};
         m.magic = kWalMetaMagic;
         m.version = kWalVersion;
         m.term = term;
         m.voted_for = voted_for;
+        m.commit = commit;
         m.crc = net_crc32c(&m, offsetof(WalMeta, crc));
         const ssize_t n = ::pwrite(meta_fd_, &m, sizeof m, 0);
         if (n != static_cast<ssize_t>(sizeof m)) return false;
-        return ::fdatasync(meta_fd_) == 0;
+        meta_dirty_ = true;
+        if (!sync) return true;
+        if (::fdatasync(meta_fd_) != 0) return false;
+        meta_dirty_ = false;
+        return true;
     }
 
-    bool load_meta(int64_t& term, int64_t& voted_for) noexcept {
+    bool load_meta(int64_t& term, int64_t& voted_for, int64_t* commit = nullptr) noexcept {
         if (meta_fd_ < 0) return false;
-        WalMeta m{};
-        const ssize_t n = ::pread(meta_fd_, &m, sizeof m, 0);
-        if (n != static_cast<ssize_t>(sizeof m)) return false;
-        if (m.magic != kWalMetaMagic || m.version != kWalVersion) return false;
-        if (net_crc32c(&m, offsetof(WalMeta, crc)) != m.crc) return false;
-        term = m.term;
-        voted_for = m.voted_for;
-        return true;
+        uint8_t raw[sizeof(WalMeta)]{};
+        const ssize_t n = ::pread(meta_fd_, raw, sizeof raw, 0);
+        if (n < static_cast<ssize_t>(sizeof(WalMetaV1))) return false;
+        uint32_t magic = 0;
+        uint16_t version = 0;
+        std::memcpy(&magic, raw, sizeof magic);
+        std::memcpy(&version, raw + sizeof magic, sizeof version);
+        if (magic != kWalMetaMagic) return false;
+        if (version == kWalVersion) {
+            if (n != static_cast<ssize_t>(sizeof(WalMeta))) return false;
+            WalMeta m{};
+            std::memcpy(&m, raw, sizeof m);
+            if (net_crc32c(&m, offsetof(WalMeta, crc)) != m.crc) return false;
+            term = m.term;
+            voted_for = m.voted_for;
+            if (commit) *commit = m.commit;
+            return true;
+        }
+        if (version == 1) {
+            WalMetaV1 m{};
+            std::memcpy(&m, raw, sizeof m);
+            if (net_crc32c(&m, offsetof(WalMetaV1, crc)) != m.crc) return false;
+            term = m.term;
+            voted_for = m.voted_for;
+            if (commit) *commit = 0;
+            return true;
+        }
+        return false;
     }
 
     // Appends one entry, rewinding first when this index was already written
@@ -183,6 +232,9 @@ public:
         if (log_fd_ >= 0 && dirty_) {
             if (::fdatasync(log_fd_) == 0) dirty_ = false;
         }
+        if (meta_fd_ >= 0 && meta_dirty_) {
+            if (::fdatasync(meta_fd_) == 0) meta_dirty_ = false;
+        }
     }
 
     int64_t last_index() const noexcept { return last_; }
@@ -202,6 +254,7 @@ private:
 
     int log_fd_{-1};
     int meta_fd_{-1};
+    bool meta_dirty_{false};
     std::size_t off_[MaxEntries]{};
     std::size_t size_{0};
     int64_t last_{0};

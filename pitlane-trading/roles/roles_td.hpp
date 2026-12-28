@@ -890,6 +890,30 @@ inline int run_td_multi_role(const pitlane::Account& acct, const pitlane::tradin
             }
         };
     pitlane::Intent order_buf{};
+    // Trading gateways deduplicate approved orders by (tag, action). A retried
+    // Submit after a leader change can append the same Intent twice; executing
+    // it twice would double the broker fill and the clearing trade.
+    struct SeenOrder {
+        uint64_t tag{0};
+        uint8_t act{0};
+    };
+    constexpr int kSeenOrders = 512;
+    SeenOrder seen_orders[kSeenOrders]{};
+    int seen_order_head = 0;
+    auto order_seen = [&](const pitlane::Intent& in) {
+        for (int i = 0; i < kSeenOrders; ++i) {
+            if (seen_orders[i].tag == in.tag && seen_orders[i].tag != 0 &&
+                seen_orders[i].act == in.act)
+                return true;
+        }
+        return false;
+    };
+    auto order_remember = [&](const pitlane::Intent& in) {
+        if (in.tag == 0) return;
+        seen_orders[seen_order_head].tag = in.tag;
+        seen_orders[seen_order_head].act = in.act;
+        seen_order_head = (seen_order_head + 1) % kSeenOrders;
+    };
     while (!stop->load(std::memory_order_acquire)) {
         worked = false;
         have_now = false;
@@ -955,6 +979,13 @@ inline int run_td_multi_role(const pitlane::Account& acct, const pitlane::tradin
                     cur_store(cur);
                     continue;
                 }
+                if (order_seen(in)) {
+                    order_ack(cur);
+                    ++cur;
+                    cur_store(cur);
+                    continue;
+                }
+                order_remember(in);
                 TdLeg& l = legs[li];
                 if (l.venue) {
                     const pitlane::VenueOut out = l.venue->admit(in, now, paper_buf, 32);

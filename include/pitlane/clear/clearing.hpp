@@ -27,12 +27,17 @@
 // The book is owned by the trading thread; the web console only reads
 // ClearingBoard snapshots.
 
+#include "pitlane/net/frame.hpp"
 #include "pitlane/order/pms.hpp"
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <fcntl.h>
+#include <type_traits>
+#include <unistd.h>
 
 namespace pitlane {
 
@@ -314,6 +319,27 @@ struct ClearingReport {
 };
 
 class ClearingBook {
+    struct NameAgg {
+        uint32_t name{0};
+        uint8_t ccy{0};
+        int64_t realized{0};
+        int64_t realized_settle{0};
+        int64_t fees{0};
+        int64_t commission{0};
+        int64_t stamp{0};
+        int64_t trades{0};
+        int64_t turnover{0};
+    };
+
+    struct CorpSeen {
+        uint32_t name{0};
+        int64_t event_id{0};
+    };
+
+    static constexpr int kMaxTrades = 64;
+    static constexpr int kMaxCash = 64;
+    static constexpr int kCorpSeen = 64;
+
 public:
     static constexpr int kMaxLots = kClrMaxLots;
     static constexpr int kMaxNames = kClrMaxNames;
@@ -1053,21 +1079,267 @@ public:
         add_lot(name, side < 0 ? -1 : 1, qty, px, mult > 0 ? mult : 1, margin_ppm, ccy, today);
     }
 
-private:
-    struct NameAgg {
-        uint32_t name{0};
-        uint8_t ccy{0};
-        int64_t realized{0};
-        int64_t realized_settle{0};
-        int64_t fees{0};
+    // Copies the open lots so a restarted host can rebuild the PMS side from
+    // the same snapshot instead of dropping the positions it already cleared.
+    int lots(ClrLot* out, int cap) const noexcept {
+        if (!out || cap <= 0) return 0;
+        const int n = n_lots_ < cap ? n_lots_ : cap;
+        for (int i = 0; i < n; ++i) out[i] = lots_[i];
+        return n;
+    }
+
+    static constexpr uint32_t kStateMagic = 0x504C4342u;  // "PLCB"
+    static constexpr uint16_t kStateVersion = 1;
+
+    struct State {
+        uint32_t magic{0};
+        uint16_t version{0};
+        uint16_t reserved{0};
+        uint32_t acct{0};
+        uint8_t env{0};
+        uint8_t pad[3]{};
+        int32_t n_lots{0};
+        int32_t n_names{0};
+        int32_t next_open_id{1};
+        ClrLot lots[kMaxLots]{};
+        NameAgg names[kMaxNames]{};
+        ClrCcy ccy[kClrMaxCcy]{};
+        int64_t last_mark[kMaxNames]{};
+        int64_t last_settle_mark[kMaxNames]{};
+        ClrTrade trades[kMaxTrades]{};
+        int32_t n_trades{0};
+        int32_t trade_head{0};
+        int64_t trade_seq{0};
+        ClrCashMove cash[kMaxCash]{};
+        int32_t n_cash{0};
+        int32_t cash_head{0};
+        int64_t cash_seq{0};
+        int64_t deposits{0};
+        int64_t withdrawals{0};
+        int64_t flow_since_settle{0};
+        ClrDayStat days[kClrMaxDays]{};
+        int32_t day_head{0};
+        int32_t day_count{0};
+        int64_t cash_in{0};
         int64_t commission{0};
         int64_t stamp{0};
-        int64_t trades{0};
+        int64_t trade_count{0};
         int64_t turnover{0};
+        int64_t day_realized{0};
+        int64_t day_fees{0};
+        int64_t day_trades{0};
+        int64_t day_turnover{0};
+        int64_t day_settled{0};
+        int64_t settle_us{0};
+        uint32_t day_seq{0};
+        int64_t pre_equity{0};
+        uint8_t has_pre{0};
+        int64_t shares{0};
+        int64_t peak_nav{0};
+        int64_t last_equity{0};
+        int64_t last_nav{0};
+        uint8_t has_nav{0};
+        int64_t income{0};
+        int64_t expense{0};
+        int64_t mgmt_fee{0};
+        int64_t custody_fee{0};
+        int64_t sales_fee{0};
+        int64_t fin_interest{0};
+        int64_t shares_in{0};
+        int64_t shares_out{0};
+        int64_t subs{0};
+        int64_t redemptions{0};
+        int64_t distributions_ppm{0};
+        CorpSeen corp[kCorpSeen]{};
+        int32_t n_corp{0};
+        int32_t corp_head{0};
+        uint32_t crc{0};
     };
 
-    static constexpr int kMaxTrades = 64;
-    static constexpr int kMaxCash = 64;
+    // Durable clearing state: carries trades, fees, cash moves, settled days,
+    // and lots across a process restart. The file is written through a temp
+    // path and renamed so a crash never leaves a partial snapshot behind.
+    bool save_state(const char* path) const noexcept {
+        if (!path || !path[0]) return false;
+        State s{};
+        s.magic = kStateMagic;
+        s.version = kStateVersion;
+        s.acct = acct_;
+        s.env = env_;
+        s.n_lots = n_lots_;
+        s.n_names = n_names_;
+        s.next_open_id = next_open_id_;
+        std::memcpy(s.lots, lots_, sizeof lots_);
+        std::memcpy(s.names, names_, sizeof names_);
+        std::memcpy(s.ccy, ccy_, sizeof ccy_);
+        std::memcpy(s.last_mark, last_mark_, sizeof last_mark_);
+        std::memcpy(s.last_settle_mark, last_settle_mark_, sizeof last_settle_mark_);
+        std::memcpy(s.trades, trades_, sizeof trades_);
+        s.n_trades = n_trades_;
+        s.trade_head = trade_head_;
+        s.trade_seq = trade_seq_;
+        std::memcpy(s.cash, cash_, sizeof cash_);
+        s.n_cash = n_cash_;
+        s.cash_head = cash_head_;
+        s.cash_seq = cash_seq_;
+        s.deposits = deposits_;
+        s.withdrawals = withdrawals_;
+        s.flow_since_settle = flow_since_settle_;
+        std::memcpy(s.days, days_, sizeof days_);
+        s.day_head = day_head_;
+        s.day_count = day_count_;
+        s.cash_in = cash_in_;
+        s.commission = commission_;
+        s.stamp = stamp_;
+        s.trade_count = trade_count_;
+        s.turnover = turnover_;
+        s.day_realized = day_realized_;
+        s.day_fees = day_fees_;
+        s.day_trades = day_trades_;
+        s.day_turnover = day_turnover_;
+        s.day_settled = day_settled_;
+        s.settle_us = settle_us_;
+        s.day_seq = day_seq_;
+        s.pre_equity = pre_equity_;
+        s.has_pre = has_pre_ ? 1 : 0;
+        s.shares = shares_;
+        s.peak_nav = peak_nav_;
+        s.last_equity = last_equity_;
+        s.last_nav = last_nav_;
+        s.has_nav = has_nav_ ? 1 : 0;
+        s.income = income_;
+        s.expense = expense_;
+        s.mgmt_fee = mgmt_fee_;
+        s.custody_fee = custody_fee_;
+        s.sales_fee = sales_fee_;
+        s.fin_interest = fin_interest_;
+        s.shares_in = shares_in_;
+        s.shares_out = shares_out_;
+        s.subs = subs_;
+        s.redemptions = redemptions_;
+        s.distributions_ppm = distributions_ppm_;
+        std::memcpy(s.corp, corp_, sizeof corp_);
+        s.n_corp = n_corp_;
+        s.corp_head = corp_head_;
+        s.crc = net_crc32c(&s, offsetof(State, crc));
+        char tmp[1200];
+        std::snprintf(tmp, sizeof tmp, "%s.tmp", path);
+        const int fd = ::open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+        if (fd < 0) return false;
+        const uint8_t* p = reinterpret_cast<const uint8_t*>(&s);
+        std::size_t left = sizeof s;
+        bool ok = true;
+        while (left > 0) {
+            const ssize_t n = ::write(fd, p, left);
+            if (n <= 0) {
+                ok = false;
+                break;
+            }
+            p += n;
+            left -= static_cast<std::size_t>(n);
+        }
+        if (ok && ::fdatasync(fd) != 0) ok = false;
+        if (::close(fd) != 0) ok = false;
+        if (!ok) {
+            ::unlink(tmp);
+            return false;
+        }
+        if (::rename(tmp, path) != 0) {
+            ::unlink(tmp);
+            return false;
+        }
+        return true;
+    }
+
+    bool load_state(const char* path, uint32_t acct, uint8_t env) noexcept {
+        if (!path || !path[0]) return false;
+        const int fd = ::open(path, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) return false;
+        State s{};
+        uint8_t* p = reinterpret_cast<uint8_t*>(&s);
+        std::size_t left = sizeof s;
+        bool ok = true;
+        while (left > 0) {
+            const ssize_t n = ::read(fd, p, left);
+            if (n <= 0) {
+                ok = false;
+                break;
+            }
+            p += n;
+            left -= static_cast<std::size_t>(n);
+        }
+        ::close(fd);
+        if (!ok || s.magic != kStateMagic || s.version != kStateVersion) return false;
+        if (net_crc32c(&s, offsetof(State, crc)) != s.crc) return false;
+        if (s.acct != acct || s.env != env) return false;
+        if (s.n_lots < 0 || s.n_lots > kMaxLots || s.n_names < 0 || s.n_names > kMaxNames) return false;
+        if (s.n_trades < 0 || s.n_trades > kMaxTrades || s.trade_head < 0 || s.trade_head >= kMaxTrades) return false;
+        if (s.n_cash < 0 || s.n_cash > kMaxCash || s.cash_head < 0 || s.cash_head >= kMaxCash) return false;
+        if (s.day_head < 0 || s.day_head >= kClrMaxDays || s.day_count < 0 || s.day_count > kClrMaxDays) return false;
+        if (s.n_corp < 0 || s.n_corp > kCorpSeen || s.corp_head < 0 || s.corp_head >= kCorpSeen) return false;
+        acct_ = s.acct;
+        env_ = s.env;
+        n_lots_ = s.n_lots;
+        n_names_ = s.n_names;
+        next_open_id_ = s.next_open_id > 0 ? s.next_open_id : 1;
+        std::memcpy(lots_, s.lots, sizeof lots_);
+        std::memcpy(names_, s.names, sizeof names_);
+        std::memcpy(ccy_, s.ccy, sizeof ccy_);
+        for (int i = 0; i < kClrMaxCcy; ++i) ccy_[i].code[sizeof ccy_[i].code - 1] = 0;
+        std::memcpy(last_mark_, s.last_mark, sizeof last_mark_);
+        std::memcpy(last_settle_mark_, s.last_settle_mark, sizeof last_settle_mark_);
+        std::memcpy(trades_, s.trades, sizeof trades_);
+        n_trades_ = s.n_trades;
+        trade_head_ = s.trade_head;
+        trade_seq_ = s.trade_seq;
+        trade_ver_.store(0, std::memory_order_release);
+        std::memcpy(cash_, s.cash, sizeof cash_);
+        n_cash_ = s.n_cash;
+        cash_head_ = s.cash_head;
+        cash_seq_ = s.cash_seq;
+        deposits_ = s.deposits;
+        withdrawals_ = s.withdrawals;
+        flow_since_settle_ = s.flow_since_settle;
+        std::memcpy(days_, s.days, sizeof days_);
+        day_head_ = s.day_head;
+        day_count_ = s.day_count;
+        cash_in_ = s.cash_in;
+        commission_ = s.commission;
+        stamp_ = s.stamp;
+        trade_count_ = s.trade_count;
+        turnover_ = s.turnover;
+        day_realized_ = s.day_realized;
+        day_fees_ = s.day_fees;
+        day_trades_ = s.day_trades;
+        day_turnover_ = s.day_turnover;
+        day_settled_ = s.day_settled;
+        settle_us_ = s.settle_us;
+        day_seq_ = s.day_seq;
+        pre_equity_ = s.pre_equity;
+        has_pre_ = s.has_pre != 0;
+        shares_ = s.shares;
+        peak_nav_ = s.peak_nav;
+        last_equity_ = s.last_equity;
+        last_nav_ = s.last_nav;
+        has_nav_ = s.has_nav != 0;
+        income_ = s.income;
+        expense_ = s.expense;
+        mgmt_fee_ = s.mgmt_fee;
+        custody_fee_ = s.custody_fee;
+        sales_fee_ = s.sales_fee;
+        fin_interest_ = s.fin_interest;
+        shares_in_ = s.shares_in;
+        shares_out_ = s.shares_out;
+        subs_ = s.subs;
+        redemptions_ = s.redemptions;
+        distributions_ppm_ = s.distributions_ppm;
+        std::memcpy(corp_, s.corp, sizeof corp_);
+        n_corp_ = s.n_corp;
+        corp_head_ = s.corp_head;
+        return true;
+    }
+
+private:
 
     NameAgg& agg(uint32_t name, uint8_t ccy) noexcept {
         int i = find_agg(name);
@@ -1370,12 +1642,6 @@ private:
         r.diff = clr - pms_qty;
         if (r.diff != 0) ++io.recon_diff_rows;
     }
-
-    struct CorpSeen {
-        uint32_t name{0};
-        int64_t event_id{0};
-    };
-    static constexpr int kCorpSeen = 64;
 
     ClrLot lots_[kMaxLots]{};
     NameAgg names_[kMaxNames]{};

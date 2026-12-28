@@ -260,6 +260,7 @@ public:
             }
         }
         load_gateways();
+        restore_clearing_state();
         trading_ops::conf_sibling(conf_path_, "strategies.conf", strat_path_, sizeof strat_path_);
         load_strategies();
         trading_ops::conf_sibling(conf_path_, "ah.conf", ah_path_, sizeof ah_path_);
@@ -375,6 +376,7 @@ public:
         stop_sampler();
         jobs_.stop();
         http_.stop();
+        flush_clearing_state();
         if (json_) {
             std::free(json_);
             json_ = nullptr;
@@ -538,6 +540,8 @@ public:
                 books_[i].set_cash(a.cash / 1000000);
                 books_[i].set_base_ccy(a.ccy);
                 books_[i].set_shares(a.cash / 1000000);
+                book_restored_[i] = false;
+                clr_dirty_[i] = true;
             }
         }
         accs_ = accs;
@@ -2062,6 +2066,7 @@ private:
         drain_cash(now_us);
         align_live_clearing(now_us);
         refresh_clearing(now_us);
+        maybe_save_clearing(wall);
         if (ledger_poll_ && now_us - last_ledger_us_ >= 5000000) {
             last_ledger_us_ = now_us;
             ledger_poll_(ledger_user_);
@@ -2691,6 +2696,7 @@ private:
             if (ci >= 0) f.ccy = static_cast<uint8_t>(ci);
         }
         (void)books_[bi].apply(f, now_us());
+        clr_dirty_[bi] = true;
     }
 
     int build_marks(pitlane::ClrMark* marks, int cap) const noexcept {
@@ -2750,7 +2756,7 @@ private:
         bool have[8]{};
         int nrep = 0;
         for (int i = 0; i < accs_.count() && i < 8; ++i) {
-            if (accs_.spec(i).env != env) continue;
+            if (accs_.spec(i).env != env || book_restored_[i]) continue;
             pitlane::ClearingReport rep{};
             books_[i].report(marks, mn, env, rep);
             bool mark_ok = true;
@@ -2766,7 +2772,10 @@ private:
             have[i] = true;
             ++nrep;
         }
-        if (nrep == 0) return;
+        if (nrep == 0) {
+            live_cash_aligned_ = true;
+            return;
+        }
         for (int k = 0; k < live_asset_n_; ++k) {
             const int bi = accs_.index_of_num(live_asset_acct_[k]);
             if (bi < 0 || bi >= 8 || !have[bi]) continue;
@@ -2777,6 +2786,7 @@ private:
             if (desired <= 0) continue;
             books_[bi].rebase_capital(desired, live_asset_eq_[k]);
             books_[bi].set_shares(desired);
+            clr_dirty_[bi] = true;
         }
         live_cash_aligned_ = true;
         (void)now;
@@ -2840,8 +2850,11 @@ private:
                     const int64_t today = today_qty <= 0 ? 0 : (today_qty >= p.total ? p.total : today_qty);
                     const int64_t yday = p.total - today;
                     const int8_t side = short_side ? -1 : 1;
-                    if (yday > 0) books_[bi].seed_lot(p.name, side, yday, px, mult, margin, static_cast<uint8_t>(ccy), false);
-                    if (today > 0) books_[bi].seed_lot(p.name, side, today, px, mult, margin, static_cast<uint8_t>(ccy), true);
+                    if (!book_restored_[bi]) {
+                        if (yday > 0) books_[bi].seed_lot(p.name, side, yday, px, mult, margin, static_cast<uint8_t>(ccy), false);
+                        if (today > 0) books_[bi].seed_lot(p.name, side, today, px, mult, margin, static_cast<uint8_t>(ccy), true);
+                        if (yday > 0 || today > 0) clr_dirty_[bi] = true;
+                    }
                 }
                 positions_seeded_ = true;
                 if (seeded > 0) {
@@ -2985,6 +2998,108 @@ private:
         ledger_.replace(assets, na, positions, np, now);
     }
 
+    void clr_state_path(uint32_t acct, char* out, int cap) const noexcept {
+        char name[48];
+        std::snprintf(name, sizeof name, "clear-state-%u.bin", static_cast<unsigned>(acct));
+        trading_ops::conf_sibling(conf_path_, name, out, cap);
+    }
+
+    void seed_flow_from_clearing(uint32_t acct, const pitlane::ClearingBook& book) noexcept {
+        if (!flow_) return;
+        pitlane::ClrLot lots[pitlane::kClrMaxLots]{};
+        const int n = book.lots(lots, pitlane::kClrMaxLots);
+        struct Seed {
+            uint32_t name{0};
+            int64_t lq{0};
+            long double lcost{0};
+            int64_t sq{0};
+            long double scost{0};
+        };
+        Seed rows[pitlane::kClrMaxNames]{};
+        int nr = 0;
+        for (int i = 0; i < n; ++i) {
+            const pitlane::ClrLot& l = lots[i];
+            if (l.name == 0 || l.qty <= 0) continue;
+            int k = -1;
+            for (int j = 0; j < nr; ++j) {
+                if (rows[j].name == l.name) {
+                    k = j;
+                    break;
+                }
+            }
+            if (k < 0) {
+                if (nr >= pitlane::kClrMaxNames) continue;
+                k = nr++;
+                rows[k].name = l.name;
+            }
+            const int64_t px = l.px > 0 ? l.px : (l.settle_px > 0 ? l.settle_px : 1);
+            if (l.side > 0) {
+                rows[k].lq += l.qty;
+                rows[k].lcost += static_cast<long double>(l.qty) * px;
+            } else {
+                rows[k].sq += l.qty;
+                rows[k].scost += static_cast<long double>(l.qty) * px;
+            }
+        }
+        for (int j = 0; j < nr; ++j) {
+            const int64_t lpx = rows[j].lq > 0
+                                    ? static_cast<int64_t>(rows[j].lcost / static_cast<long double>(rows[j].lq))
+                                    : 0;
+            const int64_t spx = rows[j].sq > 0
+                                    ? static_cast<int64_t>(rows[j].scost / static_cast<long double>(rows[j].sq))
+                                    : 0;
+            (void)flow_->seed_position(acct, rows[j].name, rows[j].lq, lpx > 0 ? lpx : 1, rows[j].sq,
+                                       spx > 0 ? spx : 1);
+        }
+    }
+
+    void restore_clearing_state() noexcept {
+        for (int i = 0; i < accs_.count() && i < 8; ++i) {
+            const pitlane::AccountSpec& a = accs_.spec(i);
+            char path[600];
+            clr_state_path(a.num, path, sizeof path);
+            if (!books_[i].load_state(path, a.num, a.env)) continue;
+            book_restored_[i] = true;
+            clr_dirty_[i] = false;
+            bool has_td = false;
+            bool all_virtual = true;
+            for (int g = 0; g < gw_.count(); ++g) {
+                const pitlane::GwSpec& s = gw_.spec(g);
+                if (s.kind != pitlane::kGwTd || s.env_bit != a.env) continue;
+                if (s.acct_num != a.num) continue;
+                has_td = true;
+                if (!pitlane::trading::adapter_virtual(s.adapter)) all_virtual = false;
+            }
+            // A paper/tape counter has no position ledger of its own. Rebuild
+            // the local PMS from the restored clearing lots so the restart does
+            // not invent a reconciliation difference.
+            if (has_td && all_virtual) seed_flow_from_clearing(a.num, books_[i]);
+        }
+    }
+
+    void flush_clearing_state() noexcept {
+        for (int i = 0; i < accs_.count() && i < 8; ++i) {
+            if (!clr_dirty_[i]) continue;
+            char path[600];
+            clr_state_path(accs_.spec(i).num, path, sizeof path);
+            if (books_[i].save_state(path)) clr_dirty_[i] = false;
+        }
+        last_clr_save_us_ = now_us();
+    }
+
+    void maybe_save_clearing(int64_t now) noexcept {
+        bool any = false;
+        for (int i = 0; i < accs_.count() && i < 8; ++i) {
+            if (clr_dirty_[i]) {
+                any = true;
+                break;
+            }
+        }
+        if (!any) return;
+        if (last_clr_save_us_ > 0 && now >= last_clr_save_us_ && now - last_clr_save_us_ < 100000) return;
+        flush_clearing_state();
+    }
+
     void refresh_clearing(int64_t now, bool force = false) noexcept {
         if (!force && now - last_clear_us_ < 1000000) return;
         last_clear_us_ = now;
@@ -3010,6 +3125,7 @@ private:
         for (int i = 0; i < accs_.count() && i < 8; ++i) {
             if (accs_.spec(i).env != env) continue;
             books_[i].settle(now, marks, n);
+            clr_dirty_[i] = true;
             clear_report_us_[i] = 0;
             clear_pipe_path_[i][0] = 0;
         }
@@ -3120,6 +3236,7 @@ private:
                         break;
                 }
                 cash_ack_.store(ack);
+                clr_dirty_[bi] = true;
             }
             ++tail;
             cash_tail_.store(tail, std::memory_order_release);
@@ -16434,6 +16551,9 @@ private:
     std::atomic<uint32_t> focus_name_{0};
     pitlane::AlarmBoard alarms_{};
     pitlane::ClearingBook books_[8]{};
+    bool book_restored_[8]{};
+    bool clr_dirty_[8]{};
+    int64_t last_clr_save_us_{0};
     static constexpr int kPkgCap = 16;
     pitlane::PairPackageBook<kPkgCap> packages_{};
     pitlane::CreditBook<8> credit_{};

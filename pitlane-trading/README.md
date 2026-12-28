@@ -458,6 +458,15 @@ host runs `td` (`order_out`, `report_in`, `quote_in`), and the feed host runs `m
 (`quote_out`). Quotes bypass the log and reach both the engine and a paper
 gateway directly; orders and reports cross the replicated log. A co-located paper
 gateway uses its own quote reader bit, so it and the engine both see every tick.
+The daemon persists term/vote/commit with the replicated log: applied entries
+are never replayed into the desk after a restart, entries committed while a host
+was offline are caught up in order, commit progress is written asynchronously
+and synced on the log cadence so a slow flush cannot stall heartbeats, restarted
+request sequences are reseeded from wall time, matching recent log entries are
+deduplicated across a leader change, and gateways deduplicate orders by
+`(tag, act)`. CTest `trading_cluster_clearing` verifies the three-node paper
+cluster (engine as follower), clearing console operations, engine restart
+restore, gateway daemon restart, and offline queue catch-up.
 The consensus daemon also supervises the roles on its host: it reads
 `<work_dir>/cluster_roles.conf` (`role = engine|md|td|strat|signal|collector|collector-host|app-host [gw=<id>] [seat=N] [name=..] [auto=0|1] [args="..."] [params="k=v;..."]`)
 and forks each role with `--cluster <cluster.conf> --ops-conf <ops.conf> <live.conf>`
@@ -1179,7 +1188,14 @@ and expense, subscriptions and redemptions, cash balance, realised and
 realised-at-settle, unrealised on both bases, commission and stamp duty, margin,
 market value, equity, settle equity, available, today and total PnL, shares, unit
 NAV / cumulative NAV / peak / drawdown, trade count, turnover, and a per-product
-reconciliation against `Pms`, all in whole currency units. Each row splits
+reconciliation against `Pms`, all in whole currency units. Per-account clearing
+state is persisted beside `ops.conf` as `clear-state-<acct>.bin` (magic, version,
+account/mode identity, and CRC; corrupt or mismatched files are ignored), flushed
+on a 100 ms debounce and immediately on clean shutdown. A restart restores trade
+and cash blotters, settled days, shares, NAV, and lots; virtual counters rebuild
+the local PMS from the restored lots while live counters reconcile positions
+against the broker ledger, so an engine restart neither wipes clearing history
+nor creates a phantom reconciliation difference. Each row splits
 long/short into today and yesterday. The page also shows the last four settled
 days, the last eight cash movements, and the fee split (management, custody,
 sales, financing interest). `GET /api/clearing/history?days=N` returns up to 32

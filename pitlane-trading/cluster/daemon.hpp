@@ -92,15 +92,24 @@ public:
         raft_->init(cfg_.node, cfg_.nodes, static_cast<uint64_t>(now_us()) ^ 0x51ED270Bu);
         raft_->set_timings(cfg_.election_ms * 1000, cfg_.election_ms * 2000, cfg_.heartbeat_ms * 1000);
         raft_->set_sinks(&ClusterDaemon::on_meta, &ClusterDaemon::on_entry, &ClusterDaemon::on_apply, this);
+        raft_->set_commit_sink(&ClusterDaemon::on_commit);
 
         int64_t term = 0;
         int64_t vote = -1;
-        if (wal_->load_meta(term, vote)) raft_->restore_meta(term, vote);
+        int64_t commit = 0;
+        const bool meta_ok = wal_->load_meta(term, vote, &commit);
+        if (meta_ok) raft_->restore_meta(term, vote);
         const int restored = wal_->load(*raft_);
         if (restored < 0) {
             std::fprintf(stderr, "[cluster] wal replay failed\n");
             return false;
         }
+        if (meta_ok) raft_->restore_commit(commit);
+        // The leader's request dedup table is in memory. A restarted daemon
+        // must not restart its request sequence at 1 and collide with a still
+        // remembered request from before the restart, so seed it from the wall
+        // clock; the encoded node/kind bits keep peers distinct.
+        next_req_ = (static_cast<uint64_t>(now_us()) & ((1ull << 59) - 1u)) | 1ull;
 
         for (int i = 0; i < cfg_.nodes; ++i) {
             if (!cfg_.peer_ok[i]) {
@@ -248,7 +257,12 @@ private:
 
     static void on_meta(void* user, int64_t term, int64_t voted_for) {
         auto* d = static_cast<ClusterDaemon*>(user);
-        d->wal_->save_meta(term, voted_for);
+        d->wal_->save_meta(term, voted_for, d->raft_ ? d->raft_->commit_index() : 0);
+    }
+
+    static void on_commit(void* user, int64_t commit) {
+        auto* d = static_cast<ClusterDaemon*>(user);
+        if (d->raft_) d->wal_->save_meta_async(d->raft_->term(), d->raft_->voted_for(), commit);
     }
 
     static void on_entry(void* user, const Entry& e) {
@@ -352,6 +366,29 @@ private:
         raft_->on_datagram(buf, len, now);
     }
 
+    // Duplicate submissions can reach a new leader after a failover even when
+    // the request table of the previous leader is gone. Orders, reports, and
+    // exercise notes carry unique tags/stamps; an identical body inside the
+    // recent log window is the same operation, not a second one.
+    int64_t find_duplicate_entry(EntryKind kind, const void* data, uint32_t len) const noexcept {
+        if (kind != EntryKind::Intent && kind != EntryKind::Report && kind != EntryKind::Exec) return 0;
+        const int64_t hi = raft_->last_index();
+        const int64_t lo = hi > 256 ? hi - 256 : 1;
+        Entry e{};
+        for (int64_t idx = hi; idx >= lo; --idx) {
+            if (!raft_->entry_copy(idx, e)) continue;
+            if (e.kind != static_cast<uint8_t>(kind) || e.len != len) continue;
+            if (len == 0 || std::memcmp(e.data, data, len) == 0) return idx;
+        }
+        return 0;
+    }
+
+    int64_t submit_dedup(EntryKind kind, const void* data, uint32_t len, int64_t now) noexcept {
+        const int64_t dup = find_duplicate_entry(kind, data, len);
+        if (dup > 0) return dup;
+        return raft_->submit(kind, data, len, now);
+    }
+
     void on_submit(const uint8_t* buf, std::size_t len, pitlane::cluster::Head& h, int64_t now) {
         (void)now;
         if (raft_->role() != pitlane::cluster::Role::Leader) return;
@@ -366,7 +403,7 @@ private:
             }
         }
         if (index <= 0) {
-            index = raft_->submit(static_cast<EntryKind>(m.kind), m.data, m.len, now_us());
+            index = submit_dedup(static_cast<EntryKind>(m.kind), m.data, m.len, now_us());
             if (index <= 0) return;
             recent_[recent_head_].req = m.req;
             recent_[recent_head_].index = index;
@@ -1493,7 +1530,7 @@ private:
         p.sent_us = now;
 
         if (raft_->role() == pitlane::cluster::Role::Leader) {
-            const int64_t index = raft_->submit(kind, p.data, p.len, now);
+            const int64_t index = submit_dedup(kind, p.data, p.len, now);
             if (index > 0) {
                 recent_[recent_head_].req = p.req;
                 recent_[recent_head_].index = index;
@@ -1540,7 +1577,7 @@ private:
                     if (p.index <= raft_->apply_index()) complete(p);
                     continue;
                 }
-                const int64_t index = raft_->submit(static_cast<EntryKind>(p.kind), p.data, p.len, now);
+                const int64_t index = submit_dedup(static_cast<EntryKind>(p.kind), p.data, p.len, now);
                 if (index > 0) {
                     recent_[recent_head_].req = p.req;
                     recent_[recent_head_].index = index;

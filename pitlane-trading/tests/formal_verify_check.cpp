@@ -24,6 +24,7 @@
 #include <deque>
 #include <map>
 #include <string>
+#include <unistd.h>
 #include <utility>
 #include <vector>
 
@@ -2651,6 +2652,82 @@ void check_clearing_model() {
     std::printf("[formal] clearing random trace ops=700\n");
 }
 
+void check_clearing_state_model() {
+    using namespace pitlane;
+    char path[256];
+    std::snprintf(path, sizeof path, "/tmp/pitlane_clr_state_%d.bin", static_cast<int>(::getpid()));
+    ::unlink(path);
+    ClearingBook book;
+    book.reset(4, 1);
+    book.set_cash(50000);
+    book.set_base_ccy("CNY");
+    book.set_shares(50000);
+    const ClrMark marks[2]{{1, 35500, 35400}, {2, 900, 905}};
+    ClrFillIn f{};
+    f.acct = 4;
+    f.name = 1;
+    f.side = 1;
+    f.qty = 3;
+    f.px = 35000;
+    f.mult = 1000;
+    f.margin_ppm = 120000;
+    f.fee_ppm = 23;
+    f.close_today_fee_ppm = 46;
+    (void)book.apply(f, 1000000);
+    f.name = 2;
+    f.side = 1;
+    f.qty = 2;
+    f.px = 880;
+    f.mult = 100;
+    f.margin_ppm = 10000;
+    (void)book.apply(f, 2000000);
+    (void)book.deposit(1234, 0, 3000000);
+    ClrCorp corp{};
+    corp.name = 1;
+    corp.event_id = 77;
+    corp.kind = kClrCashDiv;
+    corp.per10_cash = 500;
+    (void)book.apply_corp(corp, 4000000);
+    ClearingReport warm{};
+    book.report(marks, 2, 1, warm);
+    book.settle(5000000, marks, 2);
+    ClearingReport before{};
+    book.report(marks, 2, 1, before);
+    ClrTrade trades_before[8]{};
+    const int nt_before = book.trades_since(0, trades_before, 8);
+    expect(book.save_state(path), "clearing state save");
+    ClearingBook loaded;
+    loaded.reset(4, 1);
+    loaded.set_cash(1);
+    expect(loaded.load_state(path, 4, 1), "clearing state load");
+    ClearingReport after{};
+    loaded.report(marks, 2, 1, after);
+    expect(std::memcmp(&before, &after, sizeof before) == 0, "clearing state round trip report");
+    ClrTrade trades_after[8]{};
+    const int nt_after = loaded.trades_since(0, trades_after, 8);
+    expect(nt_after == nt_before && nt_after > 0 &&
+               std::memcmp(trades_before, trades_after, static_cast<std::size_t>(nt_before) * sizeof(ClrTrade)) == 0,
+           "clearing state round trip trades");
+    ClearingBook mismatch;
+    mismatch.reset(5, 1);
+    expect(!mismatch.load_state(path, 5, 1), "clearing state rejects another account");
+    std::FILE* fp = std::fopen(path, "r+b");
+    expect(fp != nullptr, "clearing state open for corruption");
+    if (fp) {
+        int byte = 0;
+        (void)std::fread(&byte, 1, 1, fp);
+        (void)std::fseek(fp, 0, SEEK_SET);
+        byte ^= 0x5A;
+        (void)std::fwrite(&byte, 1, 1, fp);
+        std::fclose(fp);
+        ClearingBook bad;
+        bad.reset(4, 1);
+        expect(!bad.load_state(path, 4, 1), "clearing state rejects corrupt file");
+    }
+    ::unlink(path);
+    std::printf("[formal] clearing state save/load + corrupt reject\n");
+}
+
 }  // namespace
 
 int main() {
@@ -2667,6 +2744,7 @@ int main() {
     check_clear_task_model();
     check_federation_clearing_model();
     check_clearing_model();
+    check_clearing_state_model();
     if (g_fails != 0) {
         std::fprintf(stderr, "formal verification checks failed: %d\n", g_fails);
         return 1;

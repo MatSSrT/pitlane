@@ -390,7 +390,7 @@ void check_wal() {
     {
         pitlane::cluster::Wal<16> w;
         expect(w.open(log_path, meta_path), "wal open");
-        expect(w.save_meta(7, 2), "wal meta save");
+        expect(w.save_meta(7, 2, 5), "wal meta save");
         for (int i = 1; i <= 3; ++i) {
             pitlane::cluster::entry_fill(e, i, 7, EntryKind::Intent, &i, sizeof i);
             expect(w.append(e), "wal append");
@@ -402,7 +402,10 @@ void check_wal() {
         expect(w.open(log_path, meta_path), "wal reopen");
         int64_t term = 0;
         int64_t vote = -1;
-        expect(w.load_meta(term, vote) && term == 7 && vote == 2, "wal meta load");
+        int64_t commit = -1;
+        expect(w.load_meta(term, vote, &commit) && term == 7 && vote == 2 && commit == 5,
+               "wal meta load");
+        expect(w.load_meta(term, vote) && term == 7 && vote == 2, "wal legacy meta load");
         Raft<16> r;
         r.init(0, 3, 1);
         expect(w.load(r) == 3, "wal replay count");
@@ -426,6 +429,48 @@ void check_wal() {
     ::rmdir(dir);
 }
 
+struct CommitSinkState {
+    int64_t applied[16]{};
+    int n{0};
+    int64_t last_commit{0};
+};
+
+void on_restore_apply(void* user, const Entry& e) {
+    auto* s = static_cast<CommitSinkState*>(user);
+    if (s->n < 16) s->applied[s->n++] = e.index;
+}
+
+void on_commit_sink(void* user, int64_t commit) {
+    static_cast<CommitSinkState*>(user)->last_commit = commit;
+}
+
+void on_restore_meta(void*, int64_t, int64_t) {}
+void on_restore_entry(void*, const Entry&) {}
+
+void check_restore_commit() {
+    Raft<16> r;
+    r.init(0, 1, 1);
+    r.set_timings(100000, 100000, 50000);
+    Entry e{};
+    for (int i = 1; i <= 3; ++i) {
+        pitlane::cluster::entry_fill(e, i, 4, EntryKind::Intent, &i, sizeof i);
+        expect(r.restore_entry(e), "restore entry for commit check");
+    }
+    r.restore_meta(4, -1);
+    r.restore_commit(2);
+    CommitSinkState s{};
+    r.set_sinks(on_restore_meta, on_restore_entry, on_restore_apply, &s);
+    r.set_commit_sink(on_commit_sink);
+    r.tick(0);
+    r.tick(200000);
+    expect(r.role() == Role::Leader, "restored single node becomes leader");
+    // Entries 1-2 were already applied before the restart; only the formerly
+    // uncommitted entry 3 and the new-term noop at 4 may reach the sink.
+    expect(r.commit_index() == 4, "restored commit advances to new noop");
+    expect(s.n == 2 && s.applied[0] == 3 && s.applied[1] == 4, "restored entries are not replayed");
+    expect(s.last_commit == 4, "commit sink persisted the advanced commit");
+}
+
 }  // namespace
 
 int main() {
@@ -437,6 +482,7 @@ int main() {
     check_compact_and_restore();
     check_transport();
     check_wal();
+    check_restore_commit();
     if (g_fails) {
         std::fprintf(stderr, "%d cluster check(s) failed\n", g_fails);
         return 1;

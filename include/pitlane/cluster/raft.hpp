@@ -41,6 +41,7 @@ public:
     };
 
     using MetaSink = void (*)(void* user, int64_t term, int64_t voted_for);
+    using CommitSink = void (*)(void* user, int64_t commit);
     using EntrySink = void (*)(void* user, const Entry& entry);
     using ApplyFn = void (*)(void* user, const Entry& entry);
 
@@ -85,11 +86,33 @@ public:
         user_ = user;
     }
 
+    void set_commit_sink(CommitSink commit) noexcept { commit_sink_ = commit; }
+
+    // Copies a committed or pending log slot for the daemon's idempotency
+    // fallback after a leader change, when the in-memory request table of the
+    // previous leader is gone.
+    bool entry_copy(int64_t index, Entry& out) const noexcept {
+        if (index <= snap_index_ || index > last_index()) return false;
+        out = log_[static_cast<std::size_t>(index - snap_index_ - 1)];
+        return true;
+    }
+
     // Restores durable state before the first tick. Entries must arrive in log
     // order; a malformed or non-contiguous row stops the restore.
     void restore_meta(int64_t term, int64_t voted_for) noexcept {
         term_ = term < 0 ? 0 : term;
         voted_for_ = voted_for;
+    }
+
+    // Restores the durable commit point with the log. Entries at or below the
+    // saved commit were already applied to the local side effects before the
+    // restart, so they must not be replayed into the desk; entries above it
+    // remain eligible for the normal commit and apply path.
+    void restore_commit(int64_t commit) noexcept {
+        if (commit < snap_index_) commit = snap_index_;
+        if (commit > last_index()) commit = last_index();
+        commit_ = commit;
+        applied_ = commit;
     }
 
     bool restore_entry(const Entry& e) noexcept {
@@ -236,6 +259,10 @@ private:
         if (meta_) meta_(user_, term_, voted_for_);
     }
 
+    void persist_commit() noexcept {
+        if (commit_sink_) commit_sink_(user_, commit_);
+    }
+
     void persist_entry(const Entry& e) noexcept {
         if (entry_) entry_(user_, e);
     }
@@ -373,6 +400,7 @@ private:
         }
         if (m.leader_commit > commit_) {
             commit_ = m.leader_commit < last_index() ? m.leader_commit : last_index();
+            persist_commit();
             apply_committed();
         }
         reply_append(from, true, last_index(), now_us);
@@ -430,6 +458,7 @@ private:
         if (reached > last_index()) reached = last_index();
         if (reached > commit_) {
             commit_ = reached;
+            persist_commit();
             apply_committed();
         }
     }
@@ -503,6 +532,7 @@ private:
     uint32_t out_tail_{0};
     Out outbox_[kOutCap]{};
     MetaSink meta_{nullptr};
+    CommitSink commit_sink_{nullptr};
     EntrySink entry_{nullptr};
     ApplyFn apply_{nullptr};
     void* user_{nullptr};
