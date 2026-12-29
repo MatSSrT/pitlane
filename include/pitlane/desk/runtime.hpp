@@ -13,7 +13,13 @@ inline constexpr unsigned kMdReader = 5;    // market-data gateway
 // A paper trading gateway matches against the same quote ring the engine reads.
 // When both are co-located they must use different reader bits, otherwise the
 // first ack frees the slot for the other and the paper venue never sees a top.
-inline constexpr unsigned kPaperReader = 8;  // paper td quote reader (co-located)
+inline constexpr unsigned kPaperReader = 8;  // paper td quote reader (co-located, legacy single gateway)
+// Direct multi-gateway deployments can run several virtual TD rows at once;
+// each needs its own quote reader bit or their cursors race and one drops ticks.
+inline constexpr unsigned kPaperReaderBase = 16;
+inline constexpr unsigned paper_reader_for(int gw_index) noexcept {
+    return gw_index < 0 ? kPaperReader : kPaperReaderBase + static_cast<unsigned>(gw_index);
+}
 // The signal process reads the quote ring as its own reader. It is separate
 // from the strategy bit so a stopped signal producer never holds back quotes.
 inline constexpr unsigned kSignalReader = 9;

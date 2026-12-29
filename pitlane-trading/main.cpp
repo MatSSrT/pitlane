@@ -658,7 +658,7 @@ int main(int argc, char** argv) {
             const bool signal_host = strat.signal_role != 0 || strat.strategy_signal != 0;
             if (role_name == "md" && signal_host) md_quote_mask |= 1ull << pitlane::kSignalReader;
             const unsigned td_quote_reader =
-                co_located_paper ? pitlane::kPaperReader : pitlane::kLoopReader;
+                co_located_paper ? pitlane::paper_reader_for(local_gw_index) : pitlane::kLoopReader;
 
             if (role_name == "strat" && acct.instruments.empty()) {
                 std::fprintf(stderr, "strategy process needs instruments\n");

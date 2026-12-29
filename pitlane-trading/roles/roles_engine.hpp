@@ -335,7 +335,11 @@ inline int run_engine_role(const pitlane::Account& acct, const pitlane::StratCfg
             // Standard T2T explicitly excludes the paper quote-forward segment
             // from its measurement scope; paper matching itself is already out
             // of scope. Non-T2T production topologies still forward paper quotes.
-            if (forward_paper) fwd_mask |= 1ull << pitlane::kPaperReader;
+            if (forward_paper) {
+                for (int i = 0; i < gw_count && i < kLocalGwCap; ++i) {
+                    if (gw_is_paper_td[i]) fwd_mask |= 1ull << pitlane::paper_reader_for(i);
+                }
+            }
             if (desk->quotes.publish(q, fwd_mask)) desk->quotes.prefetch_slot(desk->quotes.tail());
         }
         // Engine bookkeeping/factor state runs after the strategy mirror,

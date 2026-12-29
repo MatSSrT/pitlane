@@ -341,7 +341,12 @@ inline int run_tape_md_role(const pitlane::Account& acct, pitlane::Desk* desk, M
             pitlane::lit(" names="), n_names);
     pitlane::SeatBoard* seat_board = shard ? &shard->seats : &share->seats;
     seat_board->clear();
-    for (int i = 0; i < n_names; ++i) (void)seat_board->add(static_cast<uint32_t>(i + 1), acct.instruments[i].c_str());
+    for (int i = 0; i < n_names; ++i) {
+        const uint32_t nm = i < static_cast<int>(acct.instrument_names.size()) && acct.instrument_names[i] != 0
+                                ? acct.instrument_names[i]
+                                : static_cast<uint32_t>(i + 1);
+        (void)seat_board->add(nm, acct.instruments[i].c_str());
+    }
     if (shard) {
         pitlane::MarketSnap blank{};
         blank.stamp_us = now_us();
@@ -409,10 +414,13 @@ inline int run_tape_md_role(const pitlane::Account& acct, pitlane::Desk* desk, M
 #endif
             const bool write_snap = last_snap == 0 || now - last_snap >= 10000;
             for (int i = 0; i < n_names; ++i) {
+                const uint32_t nm = i < static_cast<int>(acct.instrument_names.size()) && acct.instrument_names[i] != 0
+                                        ? acct.instrument_names[i]
+                                        : static_cast<uint32_t>(i + 1);
                 const int64_t px = 35000 + static_cast<int64_t>(i) * 1000 + wave;
                 pitlane::Quote q;
                 pitlane::zero_bytes(&q, sizeof q);
-                q.name = static_cast<uint32_t>(i + 1);
+                q.name = nm;
                 q.bid_px = px - 2;
                 q.ask_px = px + 2;
                 q.bid_qty = static_cast<int64_t>(qty);
@@ -435,7 +443,7 @@ inline int run_tape_md_role(const pitlane::Account& acct, pitlane::Desk* desk, M
 #endif
                 if (!write_snap) continue;
                 pitlane::MarketBook& b = snap.book[i];
-                b.name = q.name;
+                b.name = nm;
                 b.status = pitlane::kMarketTrading;
                 b.levels = 1;
                 b.bid[0].px = q.bid_px;
