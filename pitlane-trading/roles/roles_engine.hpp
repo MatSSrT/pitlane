@@ -337,7 +337,9 @@ inline int run_engine_role(const pitlane::Account& acct, const pitlane::StratCfg
             // of scope. Non-T2T production topologies still forward paper quotes.
             if (forward_paper) {
                 for (int i = 0; i < gw_count && i < kLocalGwCap; ++i) {
-                    if (gw_is_paper_td[i]) fwd_mask |= 1ull << pitlane::paper_reader_for(i);
+                    // One quote reader bit per virtual TD row: bits 16..31 stay
+                    // clear of the fixed desk readers (0..9).
+                    if (gw_is_paper_td[i]) fwd_mask |= 1ull << (16u + static_cast<unsigned>(i));
                 }
             }
             if (desk->quotes.publish(q, fwd_mask)) desk->quotes.prefetch_slot(desk->quotes.tail());
