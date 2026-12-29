@@ -27,6 +27,7 @@
 
 #include "pitlane/ops/accounts.hpp"
 #include "pitlane/ops/gateway.hpp"
+#include "pitlane/util/wirelog.hpp"
 
 #include <cerrno>
 #include <cstdio>
@@ -142,6 +143,8 @@ public:
             if (c.supervised && share_) {
                 uint8_t action = 0;
                 if (trading_mp::mp_gw_cmd(share_, c.cmd_name, c.seen, action)) {
+                    plog(2, pitlane::lit("[cluster] role command name="), c.cmd_name, pitlane::lit(" action="),
+                         static_cast<int>(action));
                     if (action == 2) {
                         if (c.pid > 0) {
                             ::kill(c.pid, SIGTERM);
@@ -237,9 +240,16 @@ public:
         children_.clear();
     }
 
+    void set_log(pitlane::WireLog* log) noexcept { log_ = log; }
+
     int child_count() const noexcept { return static_cast<int>(children_.size()); }
 
 private:
+    template <class... Ts>
+    void plog(int level, Ts... xs) noexcept {
+        if (log_) log_->log(level, xs...);
+    }
+
     static void auto_str(char* dst, std::size_t cap, const char* src) noexcept {
         if (!dst || cap == 0) return;
         std::snprintf(dst, cap, "%s", src ? src : "");
@@ -278,6 +288,7 @@ private:
                 c.state = 0;
             }
             std::fprintf(stderr, "[cluster] role %s removed from manifest\n", c.key);
+            plog(2, pitlane::lit("[cluster] role removed name="), c.key);
         }
         for (const RoleSpec& s : specs) {
             if (!s.enabled) continue;
@@ -314,6 +325,8 @@ private:
                 }
                 std::fprintf(stderr, "[cluster] role %s added%s\n", back.key,
                              back.configured ? "" : " (gateway not configured yet)");
+                plog(2, pitlane::lit("[cluster] role added name="), back.key, pitlane::lit(" configured="),
+                     back.configured ? 1 : 0);
                 continue;
             }
             if (match->retired) {
@@ -330,6 +343,7 @@ private:
             role_runtime_name(s, cfg_node_, match->cmd_name, sizeof match->cmd_name);
             refresh_gateway_child(*match, trading_mp::mp_wall_us(), false);
             if (changed && match->pid > 0 && !shutting_down_) {
+                plog(2, pitlane::lit("[cluster] role config changed name="), match->cmd_name, pitlane::lit(" restart=1"));
                 ::kill(match->pid, SIGTERM);
                 match->operator_stop = false;
                 match->restart_after = true;
@@ -412,6 +426,8 @@ private:
             c.stop_deadline_us = now + 10000000;
             std::fprintf(stderr, "[cluster] gateway %s config changed; restarting pid=%d\n", c.cmd_name,
                          static_cast<int>(c.pid));
+            plog(2, pitlane::lit("[cluster] gateway config changed name="), c.cmd_name, pitlane::lit(" pid="),
+                 static_cast<int>(c.pid));
         }
     }
 
@@ -419,12 +435,14 @@ private:
         if (shutting_down_) return false;
         if (!trading_bin_[0] || !sys_conf_[0]) {
             std::fprintf(stderr, "[cluster] cannot launch %s: missing trading binary or system conf\n", c.cmd_name);
+            plog(0, pitlane::lit("[cluster] spawn failed missing binary/conf name="), c.cmd_name);
             c.state = 3;
             return false;
         }
         const pid_t pid = ::fork();
         if (pid < 0) {
             std::fprintf(stderr, "[cluster] fork %s: %s\n", c.cmd_name, std::strerror(errno));
+            plog(0, pitlane::lit("[cluster] fork failed name="), c.cmd_name, pitlane::lit(" errno="), errno);
             return false;
         }
         if (pid == 0) {
@@ -499,6 +517,8 @@ private:
         c.restart_after = false;
         c.retry_at_us = 0;
         report(c, now, true);
+        plog(2, pitlane::lit("[cluster] spawn name="), c.cmd_name, pitlane::lit(" pid="), static_cast<int>(pid),
+             pitlane::lit(" role="), c.spec.role, pitlane::lit(" gw="), c.spec.gw);
         return true;
     }
 
@@ -549,6 +569,8 @@ private:
             const bool clean = WIFEXITED(status) && WEXITSTATUS(status) == 0;
             std::fprintf(stderr, "[cluster] role %s exited status=%d%s\n", who->cmd_name, status,
                          clean ? " (ok)" : "");
+            plog(clean ? 2 : 0, pitlane::lit("[cluster] role exit name="), who->cmd_name, pitlane::lit(" status="),
+                 status, pitlane::lit(" clean="), clean ? 1 : 0);
             who->state = 3;
             report(*who, now, true);
             if (shutting_down_ || !who->configured) continue;
@@ -558,6 +580,8 @@ private:
             who->retry_at_us = now + delay;
             std::fprintf(stderr, "[cluster] restarting %s in %lldms\n", who->cmd_name,
                          static_cast<long long>(delay / 1000));
+            plog(1, pitlane::lit("[cluster] role restart scheduled name="), who->cmd_name, pitlane::lit(" delay_ms="),
+                 static_cast<long long>(delay / 1000));
         }
     }
 
@@ -598,6 +622,7 @@ private:
     int64_t last_gw_check_us_{0};
     bool shutting_down_{false};
     trading_mp::MpShare* share_{nullptr};
+    pitlane::WireLog* log_{nullptr};
     pitlane::GatewayRegistry gwr_{};
     pitlane::AccountRegistry ar_{};
     std::vector<Child> children_;

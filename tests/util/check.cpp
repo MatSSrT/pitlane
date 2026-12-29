@@ -778,23 +778,97 @@ static void check_wirelog() {
     const char* path = "pitlane_wire.log";
     ::unlink(path);
     {
-        pitlane::WireLog log(path, 3, pitlane::WireLog::kCaller);
-        expect(log.log(2, pitlane::lit("px="), 42, pitlane::lit("qty="), static_cast<int64_t>(7)), "wire push");
+        pitlane::WireLog log(path, 3, pitlane::WireLog::kCaller, nullptr, false);
+        expect(log.log_at(1700000000123456789ll, 2, pitlane::lit("px="), 42, pitlane::lit("qty="),
+                          static_cast<int64_t>(7)),
+               "wire push");
         log.flush();
+        const pitlane::WireLogStats st = log.stats();
+        expect(st.published == 1 && st.drained == 1 && st.dropped == 0 && st.filtered == 0, "wire stats");
+        expect(st.bytes_written > 0 && st.batches >= 1, "wire bytes");
     }
     FILE* f = std::fopen(path, "r");
-    char buf[256]{};
+    char buf[512]{};
     expect(f && std::fgets(buf, sizeof buf, f), "wire read");
     if (f) std::fclose(f);
+    expect(std::strstr(buf, "2023-11-14T22:13:20.123456789Z") && std::strstr(buf, "I mod=pitlane_wire") &&
+               std::strstr(buf, "pid=") && std::strstr(buf, "tid=") && std::strstr(buf, "seq=1"),
+           "wire fields");
     expect(std::strstr(buf, "px=") && std::strstr(buf, "42") && std::strstr(buf, "qty=") && std::strstr(buf, "7"),
            "wire text");
     ::unlink(path);
     {
-        pitlane::WireLog log(path, 2, pitlane::WireLog::kCaller);
+        pitlane::WireLog log(path, 2, pitlane::WireLog::kCaller, nullptr, false);
         expect(!log.log(3, pitlane::lit("hidden")), "wire drop debug");
-        expect(log.dropped() >= 1, "wire dropped");
+        expect(log.filtered() >= 1 && log.dropped() == 0, "wire filtered");
+        log.set_min_level(3);
+        expect(log.log(3, pitlane::lit("debug-visible")), "wire dynamic level");
+        log.flush();
     }
+    f = std::fopen(path, "r");
+    expect(f && std::fgets(buf, sizeof buf, f) && std::strstr(buf, "debug-visible"), "wire filtered output");
+    if (f) std::fclose(f);
     ::unlink(path);
+    {
+        // A full normal lane must not evict errors/warnings from the reserved lane.
+        pitlane::WireLog log(path, 3, pitlane::WireLog::kCaller, nullptr, false);
+        for (uint32_t i = 0; i < pitlane::WireLog::kRingCap + 8; ++i) (void)log.log(2, pitlane::lit("info"), i);
+        expect(log.log(0, pitlane::lit("critical-kept")), "wire critical push");
+        const pitlane::WireLogStats st = log.stats();
+        expect(st.dropped > 0 && st.high_dropped == 0, "wire reserved lane");
+        log.flush();
+    }
+    bool found = false;
+    if (FILE* g = std::fopen(path, "r")) {
+        while (std::fgets(buf, sizeof buf, g)) {
+            if (std::strstr(buf, "critical-kept")) {
+                found = true;
+                expect(std::strstr(buf, " E mod=pitlane_wire"), "wire critical level");
+                break;
+            }
+        }
+        std::fclose(g);
+    }
+    expect(found, "wire critical output");
+    ::unlink(path);
+    {
+        pitlane::WireLog log(path, 3, pitlane::WireLog::kThread, "tmod", false);
+        expect(log.log(2, pitlane::lit("threaded="), 99), "wire thread push");
+        log.flush();
+        expect(log.stats().drained == 1, "wire thread drain");
+        expect(log.log(0, pitlane::lit("threaded-err")), "wire thread error");
+        log.flush();
+    }
+    found = false;
+    if (FILE* g = std::fopen(path, "r")) {
+        while (std::fgets(buf, sizeof buf, g)) {
+            if (std::strstr(buf, "tmod") && std::strstr(buf, "threaded=") && std::strstr(buf, "99")) found = true;
+        }
+        std::fclose(g);
+    }
+    expect(found, "wire thread output");
+    ::unlink(path);
+    {
+        const char* rpath = "pitlane_wire_rot.log";
+        ::unlink(rpath);
+        ::unlink("pitlane_wire_rot.log.1");
+        ::unlink("pitlane_wire_rot.log.2");
+        ::setenv("PITLANE_LOG_MAX_BYTES", "160", 1);
+        ::setenv("PITLANE_LOG_ROTATE_KEEP", "2", 1);
+        {
+            pitlane::WireLog log(rpath, 3, pitlane::WireLog::kCaller, nullptr, false);
+            for (int i = 0; i < 12; ++i) (void)log.log(2, pitlane::lit("rotate-line-"), i);
+            expect(log.stats().published == 12, "wire rotate publish");
+            log.flush();
+            expect(log.stats().rotations >= 1, "wire rotated");
+        }
+        ::unsetenv("PITLANE_LOG_MAX_BYTES");
+        ::unsetenv("PITLANE_LOG_ROTATE_KEEP");
+        expect(::access("pitlane_wire_rot.log.1", F_OK) == 0, "wire backup");
+        ::unlink(rpath);
+        ::unlink("pitlane_wire_rot.log.1");
+        ::unlink("pitlane_wire_rot.log.2");
+    }
 }
 
 static void check_natural() {

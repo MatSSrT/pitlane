@@ -181,6 +181,11 @@ public:
     // Ops beat hook, run on the trading thread ahead of the strategy.
     using OpsBeatFn = int (*)(void* user, int64_t now_us, FullFlow& flow);
 
+    // Some hosted deployments (the multi-process engine) already log every
+    // incoming report at the dispatch seam; disable the duplicate paper-path
+    // line there while single-process paper/tape keeps it enabled by default.
+    void set_report_log(bool on) noexcept { log_paper_reports_ = on; }
+
     bool open(const Account& acct, int mode, WireLog* log, const FlowCfg& cfg = FlowCfg{}) {
         if (open_) return false;
         log_ = log;
@@ -1375,6 +1380,12 @@ public:
 
     // Paper path. Called from the strategy engine on the main thread.
     void on_report(const Report& r, int64_t now_us) noexcept {
+        if (log_ && log_paper_reports_) {
+            log_->log(2, lit("[flow] report tag="), static_cast<long long>(r.tag), lit(" phase="),
+                      static_cast<int>(r.phase), lit(" name="), static_cast<unsigned>(r.name), lit(" qty="),
+                      static_cast<long long>(r.qty), lit(" px="), static_cast<long long>(r.px), lit(" left="),
+                      static_cast<long long>(r.left), lit(" why="), static_cast<unsigned>(r.why));
+        }
         // A signal-style parent may rest a child; the control plane needs the
         // final phase to release it even when the report is not a strategy child.
         if (control_) control_->on_report(r);
@@ -2278,6 +2289,7 @@ private:
     bool emit_signals_{true};
     PipeStage stage_{PipeStage::Live};
     int mode_{0};
+    bool log_paper_reports_{true};
     trading_venue::VenueHub hub_{};
     pitlane::feed::MboFeed feed_{};
     char mbo_snapshot_[256]{};

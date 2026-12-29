@@ -34,6 +34,8 @@ inline int run_engine_role(const pitlane::Account& acct, const pitlane::StratCfg
         log.log(0, pitlane::lit("[mp] engine flow open failed"));
         return 1;
     }
+    // dispatch_report already writes the authoritative persistent report line.
+    flow.set_report_log(false);
     // Reserve a tag-serial block for this engine instance. A restart must not
     // re-mint tags the replaced process used in the same ten-second slot.
     const uint32_t tag_epoch = share->tag_epoch.fetch_add(1, std::memory_order_relaxed);
@@ -196,6 +198,7 @@ inline int run_engine_role(const pitlane::Account& acct, const pitlane::StratCfg
         hooks.stop = mp_gw_stop;
         hooks.user = share;
         ops = new (std::nothrow) trading_ops::SimOps();
+        if (ops) ops->set_work_dir(acct.work_dir.c_str());
         if (ops && ops->open(flow, paper, web_port, web_root, ops_conf, web_bind, nullptr, &hooks) &&
             ops->web()) {
             std::printf("[web] ops console http://%s:%u/\n", ops->bind_addr(),
@@ -222,7 +225,6 @@ inline int run_engine_role(const pitlane::Account& acct, const pitlane::StratCfg
         ops->set_cluster_runtime(static_cast<uint32_t>(cluster_node),
                                  static_cast<uint32_t>(cluster_nodes > 0 ? cluster_nodes : 1), cluster_conf);
         // Config edits for a remote process travel through this host's daemon.
-        ops->set_work_dir(acct.work_dir.c_str());
         if (!distributed && td_acct != 0 && !ops->has_account(td_acct)) {
             log.log(0, pitlane::lit("[mp] td acct="), static_cast<int>(td_acct),
                     pitlane::lit(" is not a funding account in accounts.conf"));

@@ -47,6 +47,7 @@
 #include "pitlane/ops/http.hpp"
 #include "pitlane/ops/instruments.hpp"
 #include "pitlane/ops/logsearch.hpp"
+#include "pitlane/util/wirelog.hpp"
 #include "pitlane/ops/policy.hpp"
 #include "pitlane/ops/replayctl.hpp"
 #include "pitlane/ops/app_list.hpp"
@@ -288,7 +289,9 @@ public:
 #ifdef PITLANE_LATENCY_PROBES
         scale_ok_ = pitlane::cycle_warm(scale_, 10);
 #endif
+        start_logs();
         logs_.add(now_us(), pitlane::kLogInfo, pitlane::kLogOps, "console open");
+        opened_ = true;
 
         if (tape_path && tape_path[0]) {
             const int fed = pitlane::series_seed_tape(series_, tape_path);
@@ -377,6 +380,8 @@ public:
         jobs_.stop();
         http_.stop();
         flush_clearing_state();
+        stop_logs();
+        opened_ = false;
         if (json_) {
             std::free(json_);
             json_ = nullptr;
@@ -511,7 +516,81 @@ public:
     // Directory shared with this host's consensus daemon. A remote config edit
     // is written here as a request file; the daemon relays it to the owner.
     void set_work_dir(const char* dir) noexcept {
-        std::snprintf(work_dir_, sizeof work_dir_, "%s", dir ? dir : "");
+        const char* next = dir ? dir : "";
+        if (std::strcmp(work_dir_, next) == 0) return;
+        std::snprintf(work_dir_, sizeof work_dir_, "%s", next);
+        if (opened_) start_logs();
+    }
+
+    // The in-memory rings stay the hot path; two background WireLog writers
+    // persist ops/event lines and the operator audit trail to work_dir. They
+    // are started outside the trading loop, so producers only enqueue a small
+    // fixed record into a lock-free ring.
+    static int ops_level_to_wire(uint8_t level) noexcept {
+        switch (level) {
+        case pitlane::kLogError: return 0;
+        case pitlane::kLogWarn: return 1;
+        case pitlane::kLogInfo: return 2;
+        default: return 3;
+        }
+    }
+
+    static void ops_log_sink(void* user, int64_t ts_us, uint64_t seq, uint8_t level, uint8_t kind,
+                             const char* text) noexcept {
+        auto* self = static_cast<SimOpsImpl*>(user);
+        if (!self || !self->oplog_) return;
+        // Rings sometimes carry monotonic uptime or a placeholder; only trust
+        // values that are plausible wall-clock microseconds (after 2001-09-09).
+        const int64_t ts_ns = ts_us >= 1000000000000000ll ? ts_us * 1000ll : pitlane::wire_realtime_ns();
+        (void)self->oplog_->log_at(ts_ns, ops_level_to_wire(level), pitlane::lit("event=ops seq="),
+                                   static_cast<long long>(seq), pitlane::lit("level="),
+                                   pitlane::log_level_name(level), pitlane::lit("kind="),
+                                   pitlane::log_kind_name(kind), pitlane::lit("msg="), text ? text : "");
+    }
+
+    static void audit_log_sink(void* user, const pitlane::OpsAuditRec& r) noexcept {
+        auto* self = static_cast<SimOpsImpl*>(user);
+        if (!self || !self->auditlog_) return;
+        const int64_t ts_ns = r.stamp_us >= 1000000000000000ll ? r.stamp_us * 1000ll : pitlane::wire_realtime_ns();
+        (void)self->auditlog_->log_at(ts_ns, r.code == 0 ? 2 : 1, pitlane::lit("event=audit seq="),
+                                      static_cast<long long>(r.seq), pitlane::lit("kind="),
+                                      pitlane::ops_kind_name(r.kind), pitlane::lit("kind_raw="),
+                                      static_cast<int>(r.kind), pitlane::lit("code="),
+                                      static_cast<int>(r.code), pitlane::lit("user="), r.user,
+                                      pitlane::lit("req="), r.req, pitlane::lit("rsp="), r.rsp,
+                                      pitlane::lit("target="), r.target);
+    }
+
+    void stop_logs() noexcept {
+        logs_.set_sink(nullptr, nullptr);
+        ch_.set_audit_sink(nullptr, nullptr);
+        if (oplog_) {
+            oplog_->flush();
+            oplog_.reset();
+        }
+        if (auditlog_) {
+            auditlog_->flush();
+            auditlog_.reset();
+        }
+        log_base_[0] = 0;
+    }
+
+    void start_logs() noexcept {
+        char base[512]{};
+        std::snprintf(base, sizeof base, "%s", work_dir_[0] ? work_dir_ : "run");
+        if (log_base_[0] && std::strcmp(log_base_, base) == 0) return;
+        stop_logs();
+        (void)::mkdir(base, 0755);
+        char ops_path[600]{};
+        char audit_path[600]{};
+        std::snprintf(ops_path, sizeof ops_path, "%s/wire-ops.log", base);
+        std::snprintf(audit_path, sizeof audit_path, "%s/wire-audit.log", base);
+        oplog_.reset(new (std::nothrow) pitlane::WireLog(ops_path, 3, pitlane::WireLog::kThread, "ops", false));
+        auditlog_.reset(
+            new (std::nothrow) pitlane::WireLog(audit_path, 3, pitlane::WireLog::kThread, "audit", false));
+        std::snprintf(log_base_, sizeof log_base_, "%s", base);
+        logs_.set_sink(oplog_ ? &SimOpsImpl::ops_log_sink : nullptr, this);
+        ch_.set_audit_sink(auditlog_ ? &SimOpsImpl::audit_log_sink : nullptr, this);
     }
 
     void set_cluster_runtime(uint32_t node, uint32_t nodes, const char* cluster_conf) noexcept {
@@ -1487,6 +1566,7 @@ private:
         if (i < 0 || i >= gw_.count()) return 1;
         if (!gw_.spec(i).available) {
             gw_.mark(i, pitlane::kGwFailed, "adapter unavailable", now);
+            logs_.add(now, pitlane::kLogWarn, pitlane::kLogOps, "gateway start failed adapter unavailable");
             return 1;
         }
         if (effective_state(i) == pitlane::kGwRunning) return 0;
@@ -1504,6 +1584,11 @@ private:
         }
         gw_.mark(i, rc == 0 ? pitlane::kGwRunning : pitlane::kGwFailed, rc == 0 ? "running" : "start failed", now);
         std::printf("[ops] gateway %s %s\n", gw_.spec(i).id, rc == 0 ? "started" : "start failed");
+        {
+            char msg[96];
+            std::snprintf(msg, sizeof msg, "gateway %s %s", gw_.spec(i).id, rc == 0 ? "started" : "start failed");
+            logs_.add(now, rc == 0 ? pitlane::kLogInfo : pitlane::kLogWarn, pitlane::kLogOps, msg);
+        }
         (void)alarms_.push(pitlane::kAlarmGateway, rc == 0 ? pitlane::kAlarmInfo : pitlane::kAlarmWarn,
                            gw_.spec(i).env_bit, now, "gateway %s %s", gw_.spec(i).id,
                            rc == 0 ? "started" : "start failed");
@@ -1531,6 +1616,11 @@ private:
             trading_mp::mp_gw_cmd_send(cluster_share_, gw_.spec(i).id, 2);
             gw_.mark(i, pitlane::kGwStarting, "restarting", now);
             std::printf("[ops] gateway %s restart queued\n", gw_.spec(i).id);
+            {
+                char msg[96];
+                std::snprintf(msg, sizeof msg, "gateway %s restart queued", gw_.spec(i).id);
+                logs_.add(now, pitlane::kLogInfo, pitlane::kLogOps, msg);
+            }
             (void)alarms_.push(pitlane::kAlarmGateway, pitlane::kAlarmInfo, gw_.spec(i).env_bit, now,
                                "gateway %s restart queued", gw_.spec(i).id);
             return 0;
@@ -1553,6 +1643,11 @@ private:
         }
         gw_.mark(i, rc == 0 ? pitlane::kGwStopped : pitlane::kGwFailed, rc == 0 ? "stopped" : "stop failed", now);
         std::printf("[ops] gateway %s %s\n", gw_.spec(i).id, rc == 0 ? "stopped" : "stop failed");
+        {
+            char msg[96];
+            std::snprintf(msg, sizeof msg, "gateway %s %s", gw_.spec(i).id, rc == 0 ? "stopped" : "stop failed");
+            logs_.add(now, rc == 0 ? pitlane::kLogInfo : pitlane::kLogWarn, pitlane::kLogOps, msg);
+        }
         (void)alarms_.push(pitlane::kAlarmGateway, rc == 0 ? pitlane::kAlarmInfo : pitlane::kAlarmWarn,
                            gw_.spec(i).env_bit, now, "gateway %s %s", gw_.spec(i).id,
                            rc == 0 ? "stopped" : "stop failed");
@@ -7097,6 +7192,34 @@ private:
         json_len_ = o.n;
     }
 
+    void render_log_stats() noexcept {
+        pitlane::WireLogStats ws{};
+        pitlane::WireLogStats as{};
+        if (oplog_) ws = oplog_->stats();
+        if (auditlog_) as = auditlog_->stats();
+        Out o{json_, kJsonCap, 0};
+        o.add("{\"code\":0,\"ring\":{\"lines\":%d,\"seq\":%llu},\"ops\":{\"published\":%llu,\"drained\":%llu,"
+              "\"dropped\":%llu,\"high_dropped\":%llu,\"filtered\":%llu,\"write_errors\":%llu,"
+              "\"bytes_written\":%llu,\"batches\":%llu,\"high_water\":%llu,\"queued\":%llu,\"rotations\":%llu},"
+              "\"audit\":{\"published\":%llu,\"drained\":%llu,\"dropped\":%llu,\"high_dropped\":%llu,"
+              "\"filtered\":%llu,\"write_errors\":%llu,\"bytes_written\":%llu,\"batches\":%llu,"
+              "\"high_water\":%llu,\"queued\":%llu,\"rotations\":%llu}}",
+              logs_.count(), static_cast<unsigned long long>(logs_.seq()),
+              static_cast<unsigned long long>(ws.published), static_cast<unsigned long long>(ws.drained),
+              static_cast<unsigned long long>(ws.dropped), static_cast<unsigned long long>(ws.high_dropped),
+              static_cast<unsigned long long>(ws.filtered), static_cast<unsigned long long>(ws.write_errors),
+              static_cast<unsigned long long>(ws.bytes_written), static_cast<unsigned long long>(ws.batches),
+              static_cast<unsigned long long>(ws.high_water), static_cast<unsigned long long>(ws.queued),
+              static_cast<unsigned long long>(ws.rotations), static_cast<unsigned long long>(as.published),
+              static_cast<unsigned long long>(as.drained), static_cast<unsigned long long>(as.dropped),
+              static_cast<unsigned long long>(as.high_dropped), static_cast<unsigned long long>(as.filtered),
+              static_cast<unsigned long long>(as.write_errors),
+              static_cast<unsigned long long>(as.bytes_written), static_cast<unsigned long long>(as.batches),
+              static_cast<unsigned long long>(as.high_water), static_cast<unsigned long long>(as.queued),
+              static_cast<unsigned long long>(as.rotations));
+        json_len_ = o.n;
+    }
+
     void render_canary() noexcept {
         const pitlane::CanaryReport r = canary_.report();
         Out o{json_, kJsonCap, 0};
@@ -7311,9 +7434,9 @@ private:
 
     void log_command(const pitlane::OpsCommand& c, const pitlane::OpsResult& r) noexcept {
         char line[pitlane::LogIndex::kText];
-        std::snprintf(line, sizeof line, "cmd kind=%u name=%u qty=%lld rc=%d%s%s", static_cast<unsigned>(c.kind),
+        std::snprintf(line, sizeof line, "cmd kind=%u name=%u qty=%lld rc=%d %s", static_cast<unsigned>(c.kind),
                       static_cast<unsigned>(c.name), static_cast<long long>(c.qty), static_cast<int>(r.code),
-                      r.code ? " " : "", r.code ? r.msg : "accepted");
+                      r.code ? r.msg : "accepted");
         const uint8_t kind = c.kind == static_cast<uint8_t>(pitlane::OpsKind::Direct) ||
                                      c.kind == static_cast<uint8_t>(pitlane::OpsKind::Basket) ||
                                      c.kind == static_cast<uint8_t>(pitlane::OpsKind::Algo)
@@ -8416,6 +8539,12 @@ private:
             }
             if (!allow(sess, pitlane::kPermMarket, resp)) return true;
             render_seats();
+            resp.json(200, json_, static_cast<uint32_t>(json_len_));
+            return true;
+        }
+        if (std::strcmp(req.path, "/api/logs/stats") == 0) {
+            if (!allow(sess, pitlane::kPermOpsView, resp)) return true;
+            render_log_stats();
             resp.json(200, json_, static_cast<uint32_t>(json_len_));
             return true;
         }
@@ -16812,6 +16941,10 @@ private:
     pitlane::SeatRegistry seats_{};
     uint8_t seat_gw_on_[pitlane::SeatRegistry::kSeats + 1]{};
     pitlane::LogIndex logs_{};
+    std::unique_ptr<pitlane::WireLog> oplog_{};
+    std::unique_ptr<pitlane::WireLog> auditlog_{};
+    char log_base_[512]{};
+    bool opened_{false};
     pitlane::Canary canary_{};
     pitlane::CanaryPlan canary_plan_{};
     pitlane::ReplayCtl replay_{};

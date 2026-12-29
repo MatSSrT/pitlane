@@ -22,12 +22,14 @@
 #include "local_gateways.hpp"
 
 #include "pitlane/ops/gateway.hpp"
+#include "pitlane/util/wirelog.hpp"
 
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <memory>
 #include <signal.h>
 #include <string>
 #include <sys/stat.h>
@@ -136,6 +138,14 @@ inline int run_mp_supervisor(int argc, char** argv, const char* exe, const pitla
         return 2;
     }
 
+    char mp_log_path[700];
+    std::snprintf(mp_log_path, sizeof mp_log_path, "%s/wire-mp.log", acct.work_dir.c_str());
+    std::unique_ptr<pitlane::WireLog> mplog(
+        new (std::nothrow) pitlane::WireLog(mp_log_path, 3, pitlane::WireLog::kThread, "mp", false));
+    const auto mlog = [&](int lv, auto... xs) {
+        if (mplog) mplog->log(lv, xs...);
+    };
+
     char share_path[600];
     std::snprintf(share_path, sizeof share_path, "%s/mp_share.bin", acct.work_dir.c_str());
     const char* desk_path = acct.desk_path.c_str();
@@ -145,6 +155,7 @@ inline int run_mp_supervisor(int argc, char** argv, const char* exe, const pitla
     pitlane::Desk* desk = desk_open(desk_path, reset, &map, desk_conf);
     if (!desk) {
         std::fprintf(stderr, "[mp] desk %s open failed (use --reset-desk after a version change)\n", desk_path);
+        mlog(0, pitlane::lit("[mp] desk open failed path="), desk_path);
         return 1;
     }
     // The desk keeps the seat count it was formatted with. A conf edited without
@@ -155,12 +166,14 @@ inline int run_mp_supervisor(int argc, char** argv, const char* exe, const pitla
     MpShare* share = mp_share_open(share_path, true, &share_map);
     if (!share) {
         std::fprintf(stderr, "[mp] share %s open failed\n", share_path);
+        mlog(0, pitlane::lit("[mp] share open failed path="), share_path);
         return 1;
     }
     if (cluster_node > 0) share->cluster_node.store(static_cast<uint32_t>(cluster_node), std::memory_order_relaxed);
     LocalGwBridge bridge;
     if (!bridge.open(desk, share, acct, strat, ops_conf, system_conf)) {
         std::fprintf(stderr, "[mp] local gateway bridge open failed\n");
+        mlog(0, pitlane::lit("[mp] local gateway bridge open failed"));
         pitlane::map_release(&share_map);
         pitlane::map_release(&map);
         return 1;
@@ -272,6 +285,7 @@ inline int run_mp_supervisor(int argc, char** argv, const char* exe, const pitla
         const pid_t pid = fork();
         if (pid < 0) {
             std::fprintf(stderr, "[mp] fork %s: %s\n", c.role, std::strerror(errno));
+            mlog(0, pitlane::lit("[mp] fork failed role="), c.role, pitlane::lit(" errno="), errno);
             return false;
         }
         if (pid == 0) {
@@ -301,6 +315,8 @@ inline int run_mp_supervisor(int argc, char** argv, const char* exe, const pitla
         c.restart_after = false;
         c.stop_deadline_us = 0;
         report(c, c.state);
+        mlog(2, pitlane::lit("[mp] spawn role="), c.role, pitlane::lit(" name="), c.name,
+             pitlane::lit(" pid="), static_cast<int>(pid));
         return true;
     };
 
@@ -360,6 +376,7 @@ inline int run_mp_supervisor(int argc, char** argv, const char* exe, const pitla
                 std::snprintf(c.gw_adapter, sizeof c.gw_adapter, "%s", sp.adapter);
                 std::snprintf(c.gw_conf, sizeof c.gw_conf, "%s", sp.conf);
                 if (spec_changed && c.pid > 0 && !shutting_down) {
+                    mlog(2, pitlane::lit("[mp] gateway config changed id="), c.gw_id, pitlane::lit(" restart=1"));
                     ::kill(c.pid, SIGTERM);
                     c.operator_stop = false;
                     c.restart_after = true;
@@ -396,6 +413,7 @@ inline int run_mp_supervisor(int argc, char** argv, const char* exe, const pitla
                 trading_mp::GwCmdShare cmd{};
                 c.seen = share->gw_cmds.find(child_cmd_name(c), cmd) ? cmd.seq : 0;
                 std::fprintf(stderr, "[mp] gateway %s added at slot %d\n", sp.id, i);
+                mlog(2, pitlane::lit("[mp] gateway added id="), sp.id, pitlane::lit(" slot="), i);
                 if (sp.auto_start) {
                     if (!spawn(c)) {
                         c.state = pitlane::kGwFailed;
@@ -421,6 +439,7 @@ inline int run_mp_supervisor(int argc, char** argv, const char* exe, const pitla
                     c.pid = -1;
                 }
                 std::fprintf(stderr, "[mp] gateway %s removed from config\n", c.gw_id);
+                mlog(2, pitlane::lit("[mp] gateway removed id="), c.gw_id);
             }
         }
         if (need_collector_host && !have_collector_host && n_kids < static_cast<int>(sizeof kids / sizeof kids[0])) {
@@ -466,6 +485,7 @@ inline int run_mp_supervisor(int argc, char** argv, const char* exe, const pitla
                 who->state = pitlane::kGwStopped;
                 report(*who, who->state);
                 std::fprintf(stderr, "[mp] %s stopped by operator status=%d\n", who->role, status);
+                mlog(2, pitlane::lit("[mp] child stop name="), who->name, pitlane::lit(" status="), status);
                 if (wants_restart && !shutting_down && !spawn(*who)) {
                     who->state = pitlane::kGwFailed;
                     report(*who, who->state);
@@ -480,9 +500,12 @@ inline int run_mp_supervisor(int argc, char** argv, const char* exe, const pitla
                     report(*who, who->state);
                 }
                 std::fprintf(stderr, "[mp] %s restarted by operator status=%d\n", who->role, status);
+                mlog(2, pitlane::lit("[mp] child restart name="), who->name, pitlane::lit(" status="), status);
                 continue;
             }
             std::fprintf(stderr, "[mp] %s exited status=%d%s\n", who->role, status, clean ? " (ok)" : "");
+            mlog(clean ? 2 : 0, pitlane::lit("[mp] child exit name="), who->name, pitlane::lit(" status="), status,
+                 pitlane::lit(" clean="), clean ? 1 : 0);
             if (shutting_down) continue;
             who->state = clean ? pitlane::kGwStopped : pitlane::kGwFailed;
             report(*who, who->state);
@@ -500,6 +523,7 @@ inline int run_mp_supervisor(int argc, char** argv, const char* exe, const pitla
             const int delay = 500 * (1 << shift);
             ++who->restarts;
             std::fprintf(stderr, "[mp] restarting %s in %dms\n", who->role, delay);
+            mlog(1, pitlane::lit("[mp] child restart scheduled name="), who->name, pitlane::lit(" delay_ms="), delay);
             if (!sleep_interruptible(delay)) break;
             if (!spawn(*who)) {
                 shutting_down = true;
@@ -507,6 +531,8 @@ inline int run_mp_supervisor(int argc, char** argv, const char* exe, const pitla
                 break;
             }
             std::fprintf(stderr, "[mp] %s restarted pid=%d\n", who->role, static_cast<int>(who->pid));
+            mlog(2, pitlane::lit("[mp] child restarted name="), who->name, pitlane::lit(" pid="),
+                 static_cast<int>(who->pid));
         }
     };
 
@@ -544,6 +570,8 @@ inline int run_mp_supervisor(int argc, char** argv, const char* exe, const pitla
         std::printf(" strat%d=%d", kids[i].seat, static_cast<int>(kids[i].pid));
     std::printf(" desk=%s\n", desk_path);
     std::fflush(stdout);
+    mlog(2, pitlane::lit("[mp] supervisor start kids="), n_kids, pitlane::lit(" desk="), desk_path,
+         pitlane::lit(" work="), acct.work_dir.c_str());
 
     int64_t last_report_us = 0;
     while (!g_supervisor_stop) {
@@ -573,6 +601,8 @@ inline int run_mp_supervisor(int argc, char** argv, const char* exe, const pitla
             if (c.retired) continue;
             uint8_t action = 0;
             if (mp_gw_cmd(share, child_cmd_name(c), c.seen, action)) {
+                mlog(2, pitlane::lit("[mp] operator command name="), child_cmd_name(c), pitlane::lit(" action="),
+                     static_cast<int>(action));
                 if (action == 2) {
                     // Restart: stop now and let the reap path spawn the replacement.
                     if (c.pid > 0) {
@@ -582,6 +612,8 @@ inline int run_mp_supervisor(int argc, char** argv, const char* exe, const pitla
                         c.stop_deadline_us = now + 10000;
                         std::fprintf(stderr, "[mp] operator restart %s pid=%d\n", c.role,
                                      static_cast<int>(c.pid));
+                        mlog(2, pitlane::lit("[mp] operator restart name="), c.name, pitlane::lit(" pid="),
+                             static_cast<int>(c.pid));
                     } else if (!shutting_down && !spawn(c)) {
                         c.state = pitlane::kGwFailed;
                         report(c, c.state);
@@ -602,6 +634,8 @@ inline int run_mp_supervisor(int argc, char** argv, const char* exe, const pitla
                     c.restart_after = false;
                     c.stop_deadline_us = now + 10000;
                     std::fprintf(stderr, "[mp] operator stop %s pid=%d\n", c.role, static_cast<int>(c.pid));
+                    mlog(2, pitlane::lit("[mp] operator stop name="), c.name, pitlane::lit(" pid="),
+                         static_cast<int>(c.pid));
                 } else {
                     c.state = pitlane::kGwStopped;
                     report(c, c.state);
@@ -610,6 +644,7 @@ inline int run_mp_supervisor(int argc, char** argv, const char* exe, const pitla
             // A role that ignores SIGTERM cannot block a restart forever.
             if (c.pid > 0 && c.stop_deadline_us > 0 && now >= c.stop_deadline_us) {
                 std::fprintf(stderr, "[mp] kill %s pid=%d\n", c.role, static_cast<int>(c.pid));
+                mlog(1, pitlane::lit("[mp] kill name="), c.name, pitlane::lit(" pid="), static_cast<int>(c.pid));
                 ::kill(c.pid, SIGKILL);
             }
             // `starting` is only the first second; after that the process is up
@@ -678,6 +713,8 @@ inline int run_mp_supervisor(int argc, char** argv, const char* exe, const pitla
         report(kids[i], kids[i].state);
     }
     std::printf("[mp] supervisor stopped\n");
+    mlog(2, pitlane::lit("[mp] supervisor stop rc="), rc);
+    if (mplog) mplog->flush();
     pitlane::map_release(&share_map);
     pitlane::map_release(&map);
     return rc;

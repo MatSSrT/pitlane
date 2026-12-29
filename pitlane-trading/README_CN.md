@@ -645,7 +645,11 @@ curl -s -H "Authorization: Bearer $TOKEN" 'http://127.0.0.1:8080/api/clearing?se
 
 - `flow.wal` — 父单标记、意图、确认和成交的框架式追加日志。
 - `flow.snap` — 流程状态的跨进程只读快照环形缓冲。
-- `wire.log` — 模拟交易中心和实盘模式的进度日志。
+- `wire.log` — 模拟交易中心和实盘模式的进度日志（多进程/集群按角色拆分为 `wire-engine.log`、`wire-md.log`、`wire-td.log`、`wire-strat<i>.log`）。
+- `wire-ops.log` / `wire-audit.log` — 控制台操作与审计日志，由内存环异步持久化，默认开启。
+- `wire-mp.log` / `wire-cluster.log` — 多进程监管器与集群守护进程的状态流转日志。
+
+日志由无锁环形队列接收热路径事件，后台线程批量 `write(2)` 落盘，统一输出 `UTC ISO-8601 纳秒 level mod= pid= tid= seq= | payload`；警告/错误走高优先级通道，队列满时丢弃计数并通过日志自身事件报告。行为可通过 `PITLANE_LOG_LEVEL`（0=error/1=warn/2=info/3=debug）、`PITLANE_LOG_MAX_BYTES`（默认 64 MiB）、`PITLANE_LOG_ROTATE_KEEP`（默认 5）和 `PITLANE_LOG_STDERR` 调整；`GET /api/logs/stats` 返回内存环和持久化队列的统计。
 
 实盘故障会在 `run/wire.log` 中连同柜台错误 id 一起报告。CTP 常见情况：密码过期（`141`）、密码错误（`3`）、缺少认证、合约在当前交易时段不交易，或结算未确认（`90`）。XTP Pro 常见情况：交易登录认证服务器失败（`12100010`）、行情登录认证服务器失败（`12110001`）、客户端编号冲突或无效、股东账户与市场不匹配；登录失败时日志会显示 `[td] login fail`/`[md] login fail` 及 SDK 的 `error_id`/`error_msg`。
 

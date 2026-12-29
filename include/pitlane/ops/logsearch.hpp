@@ -4,6 +4,7 @@
 // 类别和大小写不敏感子串过滤，结果按新到旧输出。热路径只做一次拷贝，不分配。
 // 需要长期留存时由调用方把环转储到文件，这里不碰磁盘。
 
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -80,30 +81,48 @@ public:
     static constexpr int kLines = 512;
     static constexpr int kText = 168;
 
+    // Optional async sink. It is invoked after the line has been committed to
+    // the in-memory ring, outside the ring guard, so a slow disk never blocks
+    // the ring writer. The sink must be thread-safe (WireLog's ring is).
+    using Sink = void (*)(void* user, int64_t ts_us, uint64_t seq, uint8_t level, uint8_t kind, const char* text);
+    void set_sink(Sink fn, void* user) noexcept {
+        sink_ = fn;
+        sink_user_ = user;
+    }
+
     void clear() noexcept {
+        guard();
         head_ = 0;
         n_ = 0;
         seq_ = 0;
+        unguard();
     }
 
     void add(int64_t ts_us, uint8_t level, uint8_t kind, const char* text) noexcept {
+        char copy[kText]{};
+        if (text) std::snprintf(copy, kText, "%s", text);
+        const uint16_t len = static_cast<uint16_t>(std::strlen(copy));
+        uint64_t seq = 0;
+        guard();
         LogLine& l = ring_[head_];
         l = LogLine{};
         l.ts_us = ts_us;
         l.seq = ++seq_;
         l.level = level;
         l.kind = kind;
-        if (text) {
-            std::snprintf(l.text, kText, "%s", text);
-            l.len = static_cast<uint16_t>(std::strlen(l.text));
-        }
+        l.len = len;
+        std::memcpy(l.text, copy, static_cast<std::size_t>(len) + 1);
+        seq = l.seq;
         head_ = (head_ + 1) % kLines;
         if (n_ < kLines) ++n_;
+        unguard();
+        if (sink_) sink_(sink_user_, ts_us, seq, level, kind, copy);
     }
 
     // needle 为空表示不按文本过滤；kind 为 0xff 表示不限类别。
     int search(const char* needle, int64_t since_us, uint8_t min_level, uint8_t kind, LogLine* out, int cap) const noexcept {
         if (!out || cap <= 0) return 0;
+        guard();
         int n = 0;
         for (int i = 1; i <= n_ && n < cap; ++i) {
             const int at = (head_ - i + kLines * 2) % kLines;
@@ -114,18 +133,30 @@ public:
             if (needle && needle[0] && !ci_contains(l.text, needle)) continue;
             out[n++] = l;
         }
+        unguard();
         return n;
     }
 
-    int count() const noexcept { return n_; }
-    uint64_t seq() const noexcept { return seq_; }
+    int count() const noexcept {
+        guard();
+        const int n = n_;
+        unguard();
+        return n;
+    }
+    uint64_t seq() const noexcept {
+        guard();
+        const uint64_t s = seq_;
+        unguard();
+        return s;
+    }
 
     // 最近一行的序号，供增量拉取判断。
-    uint64_t newest_seq() const noexcept { return seq_; }
+    uint64_t newest_seq() const noexcept { return seq(); }
 
     // 追加到缓冲区（新到旧），每行 "seq,ts,level,kind,text\n"。
     int dump(char* out, int cap) const noexcept {
         if (!out || cap <= 0) return 0;
+        guard();
         int used = 0;
         for (int i = 0; i < n_ && used < cap; ++i) {
             const int at = (head_ - 1 - i + kLines * 2) % kLines;
@@ -134,10 +165,20 @@ public:
                                   static_cast<unsigned long long>(l.seq), static_cast<long long>(l.ts_us),
                                   log_level_name(l.level), log_kind_name(l.kind), l.text);
         }
+        unguard();
         return used < cap ? used : cap;
     }
 
 private:
+    void guard() const noexcept {
+        while (lock_.test_and_set(std::memory_order_acquire)) {
+#if defined(__x86_64__) || defined(__i386__)
+            asm volatile("pause" ::: "memory");
+#endif
+        }
+    }
+    void unguard() const noexcept { lock_.clear(std::memory_order_release); }
+
     static bool ci_contains(const char* hay, const char* needle) noexcept {
         const std::size_t n = std::strlen(needle);
         if (n == 0) return true;
@@ -151,10 +192,13 @@ private:
 
     static char lower(char ch) noexcept { return (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch - 'A' + 'a') : ch; }
 
+    mutable std::atomic_flag lock_ = ATOMIC_FLAG_INIT;
     LogLine ring_[kLines]{};
     int head_{0};
     int n_{0};
     uint64_t seq_{0};
+    Sink sink_{nullptr};
+    void* sink_user_{nullptr};
 };
 
 } // namespace pitlane

@@ -169,10 +169,13 @@ inline int run_md_role(const pitlane::Account& acct, const char* adapter, const 
         uint8_t action = 0;
         if (!supervised && mp_gw_cmd(share, gw_id, cmd_seen, action)) {
             if (action == 2) {
+                log.log(2, pitlane::lit("[md] restart requested gw="), gw_id);
                 restart_now = true;
                 break;
             }
             want = action != 0;
+            log.log(2, pitlane::lit("[md] command gw="), gw_id, pitlane::lit(" action="), static_cast<int>(action),
+                    pitlane::lit(" run="), want ? 1 : 0);
             if (shard) shard->active.store(want ? 1 : 0, std::memory_order_release);
             mp_gw_state(share, gw_id, 0, static_cast<uint8_t>(pitlane::kGwMd),
                         want ? pitlane::kGwRunning : pitlane::kGwStopped, 0, 0, 0, static_cast<uint64_t>(::getpid()), sys_conf);
@@ -331,6 +334,11 @@ inline int run_tape_md_role(const pitlane::Account& acct, pitlane::Desk* desk, M
     if (!gw_id[0]) std::snprintf(gw_id, sizeof gw_id, "md-%d", node);
 
     const int n_names = acct.instruments.size() < 8 ? static_cast<int>(acct.instruments.size()) : 8;
+    char log_path[600];
+    role_log_path(acct.log_path.c_str(), "md", log_path, sizeof log_path);
+    pitlane::WireLog log(log_path, 3);
+    log.log(2, pitlane::lit("[tape-md] start gw="), gw_id, pitlane::lit(" work="), acct.work_dir.c_str(),
+            pitlane::lit(" names="), n_names);
     pitlane::SeatBoard* seat_board = shard ? &shard->seats : &share->seats;
     seat_board->clear();
     for (int i = 0; i < n_names; ++i) (void)seat_board->add(static_cast<uint32_t>(i + 1), acct.instruments[i].c_str());
@@ -369,10 +377,13 @@ inline int run_tape_md_role(const pitlane::Account& acct, pitlane::Desk* desk, M
         uint8_t action = 0;
         if (!supervised && mp_gw_cmd(share, gw_id, cmd_seen, action)) {
             if (action == 2) {
+                log.log(2, pitlane::lit("[tape-md] restart requested gw="), gw_id);
                 restart_now = true;
                 break;
             }
             want = action != 0;
+            log.log(2, pitlane::lit("[tape-md] command gw="), gw_id, pitlane::lit(" action="), static_cast<int>(action),
+                    pitlane::lit(" run="), want ? 1 : 0);
             if (shard) shard->active.store(want ? 1 : 0, std::memory_order_release);
             mp_gw_state(share, gw_id, 0, static_cast<uint8_t>(pitlane::kGwMd),
                         want ? pitlane::kGwRunning : pitlane::kGwStopped, 0, 0, 0, static_cast<uint64_t>(::getpid()), sys_conf);
@@ -456,6 +467,8 @@ inline int run_tape_md_role(const pitlane::Account& acct, pitlane::Desk* desk, M
     }
     mp_gw_state(share, gw_id, 0, static_cast<uint8_t>(pitlane::kGwMd), pitlane::kGwStopped, 0, 0, 0, static_cast<uint64_t>(::getpid()), sys_conf);
     if (shard) shard->active.store(0, std::memory_order_release);
+    log.log(2, pitlane::lit("[tape-md] stop gw="), gw_id, pitlane::lit(" ticks="), tick_seq);
+    log.flush();
     if (restart_now) {
         mp_gw_cmd_clear(share, gw_id);
         role_reexec("md");

@@ -1096,9 +1096,9 @@ int main(int argc, char** argv) {
             hooks.user = &live_gw;
             ops = new (std::nothrow) trading_ops::SimOps();
             app.ops = ops;
+            if (ops) ops->set_work_dir(acct.work_dir.c_str());
             if (ops && ops->open(flow, strat.paper, web_port, web_root, ops_conf, web_bind, tape_path, &hooks) &&
                 ops->web()) {
-                ops->set_work_dir(acct.work_dir.c_str());
                 ops->set_system_conf(sys_conf);
                 flow.set_ops_gap_us(1000);
                 std::printf("[web] ops console http://%s:%u/\n", ops->bind_addr(), static_cast<unsigned>(ops->port()));

@@ -764,6 +764,9 @@ inline int run_td_multi_role(const pitlane::Account& acct, const pitlane::tradin
         if (!l.want) continue;
         if (l.td) l.on = l.td->start();
         else l.on = true;
+        log.log(2, pitlane::lit("[mp] td leg start id="), l.id, pitlane::lit(" acct="),
+                static_cast<unsigned>(l.acct), pitlane::lit(" paper="), l.paper ? 1 : 0, pitlane::lit(" on="),
+                l.on ? 1 : 0);
         if (shard) {
             mp_gw_state(share, l.id, l.acct, static_cast<uint8_t>(pitlane::kGwTd),
                         l.on ? pitlane::kGwStarting : pitlane::kGwFailed, 0, 0, 0, static_cast<uint64_t>(::getpid()), sys_conf);
@@ -793,6 +796,13 @@ inline int run_td_multi_role(const pitlane::Account& acct, const pitlane::tradin
     auto emit_report = [&](const pitlane::Report& r) {
         if (shard) (void)shard->reports.publish(r, 0);
         else (void)desk->reports.publish(r, report_mask);
+    };
+    auto log_paper_report = [&](const pitlane::Report& r) {
+        log.log(2, pitlane::lit("[paper] report tag="), static_cast<long long>(r.tag), pitlane::lit(" phase="),
+                static_cast<int>(r.phase), pitlane::lit(" name="), static_cast<unsigned>(r.name),
+                pitlane::lit(" qty="), static_cast<long long>(r.qty), pitlane::lit(" px="),
+                static_cast<long long>(r.px), pitlane::lit(" left="), static_cast<long long>(r.left),
+                pitlane::lit(" why="), static_cast<unsigned>(r.why));
     };
     uint64_t cur = cur_load();
     const uint64_t desk_tail = order_tail();
@@ -883,7 +893,10 @@ inline int run_td_multi_role(const pitlane::Account& acct, const pitlane::tradin
                 for (int i = 0; i < n; ++i) {
                     if (!legs[i].venue || !legs[i].on) continue;
                     const int rn = legs[i].venue->on_tape(pr.name, pr.px, pr.qty, pr.aggressor, now, paper_buf, 32);
-                    for (int k = 0; k < rn; ++k) emit_report(paper_buf[k]);
+                    for (int k = 0; k < rn; ++k) {
+                        log_paper_report(paper_buf[k]);
+                        emit_report(paper_buf[k]);
+                    }
                 }
                 desk->prints.ack(print_cur, pitlane::kLoopReader);
                 ++print_cur;
@@ -972,6 +985,10 @@ inline int run_td_multi_role(const pitlane::Account& acct, const pitlane::tradin
                         r.side = in.side;
                         r.phase = static_cast<uint8_t>(pitlane::Phase::Denied);
                         r.why = static_cast<uint16_t>(li < 0 ? pitlane::Why::Acct : pitlane::Why::Book);
+                        log.log(1, pitlane::lit("[paper] denied tag="), static_cast<long long>(r.tag),
+                                pitlane::lit(" acct="), static_cast<unsigned>(in.acct), pitlane::lit(" why="),
+                                static_cast<unsigned>(r.why));
+                        log_paper_report(r);
                         emit_report(r);
                     }
                     order_ack(cur);
@@ -988,8 +1005,16 @@ inline int run_td_multi_role(const pitlane::Account& acct, const pitlane::tradin
                 order_remember(in);
                 TdLeg& l = legs[li];
                 if (l.venue) {
+                    log.log(2, pitlane::lit("[paper] intent tag="), static_cast<long long>(in.tag),
+                            pitlane::lit(" name="), static_cast<unsigned>(in.name), pitlane::lit(" acct="),
+                            static_cast<unsigned>(in.acct), pitlane::lit(" act="), static_cast<int>(in.act),
+                            pitlane::lit(" side="), static_cast<int>(in.side), pitlane::lit(" qty="),
+                            static_cast<long long>(in.qty), pitlane::lit(" px="), static_cast<long long>(in.px));
                     const pitlane::VenueOut out = l.venue->admit(in, now, paper_buf, 32);
-                    for (int k = 0; k < out.reports; ++k) emit_report(paper_buf[k]);
+                    for (int k = 0; k < out.reports; ++k) {
+                        log_paper_report(paper_buf[k]);
+                        emit_report(paper_buf[k]);
+                    }
                     if (out.why != pitlane::Why::None && out.reports == 0 &&
                         static_cast<pitlane::Act>(in.act) == pitlane::Act::Enter) {
                         pitlane::Report r{};
@@ -1001,6 +1026,10 @@ inline int run_td_multi_role(const pitlane::Account& acct, const pitlane::tradin
                         r.stamp_us = now;
                         r.phase = static_cast<uint8_t>(pitlane::Phase::Denied);
                         r.why = static_cast<uint16_t>(out.why);
+                        log.log(1, pitlane::lit("[paper] denied tag="), static_cast<long long>(r.tag),
+                                pitlane::lit(" acct="), static_cast<unsigned>(in.acct), pitlane::lit(" why="),
+                                static_cast<unsigned>(r.why));
+                        log_paper_report(r);
                         emit_report(r);
                     }
                     order_ack(cur);
@@ -1075,10 +1104,13 @@ inline int run_td_multi_role(const pitlane::Account& acct, const pitlane::tradin
                 uint8_t action = 0;
                 if (!supervised && mp_gw_cmd(share, l.id, l.cmd_seen, action)) {
                     if (action == 2) {
+                        log.log(2, pitlane::lit("[mp] td gateway restart requested id="), l.id);
                         restart_now = true;
                         break;
                     }
                     l.want = action != 0;
+                    log.log(2, pitlane::lit("[mp] td gateway command id="), l.id, pitlane::lit(" action="),
+                            static_cast<int>(action));
                 }
                 const bool want = shard ? l.want : (global_on && l.want);
                 if (want && !l.on) {
@@ -1091,12 +1123,15 @@ inline int run_td_multi_role(const pitlane::Account& acct, const pitlane::tradin
                         shard->active.store(started ? 1 : 0, std::memory_order_release);
                     }
                     l.on = started;
+                    log.log(2, pitlane::lit("[mp] td gateway start id="), l.id, pitlane::lit(" on="),
+                            l.on ? 1 : 0, pitlane::lit(" paper="), l.paper ? 1 : 0);
                     mp_gw_state(share, l.id, l.acct, static_cast<uint8_t>(pitlane::kGwTd),
                                 l.on ? pitlane::kGwRunning : pitlane::kGwFailed, 0, 0, 0, static_cast<uint64_t>(::getpid()), sys_conf);
                 } else if (!want && l.on) {
                     if (shard) shard->active.store(0, std::memory_order_release);
                     if (l.td) l.td->stop();
                     l.on = false;
+                    log.log(2, pitlane::lit("[mp] td gateway stop id="), l.id);
                     mp_gw_state(share, l.id, l.acct, static_cast<uint8_t>(pitlane::kGwTd), pitlane::kGwStopped, 0, 0, 0, static_cast<uint64_t>(::getpid()), sys_conf);
                 }
             }
@@ -1185,7 +1220,10 @@ inline int run_td_multi_role(const pitlane::Account& acct, const pitlane::tradin
                     if (l.on) {
                         const int rn = l.venue->on_clock(now, paper_buf, 32);
                         if (rn > 0) worked = true;
-                        for (int k = 0; k < rn; ++k) emit_report(paper_buf[k]);
+                        for (int k = 0; k < rn; ++k) {
+                            log_paper_report(paper_buf[k]);
+                            emit_report(paper_buf[k]);
+                        }
                         // A paper venue has no counter ledger. Publish a synthetic
                         // account snapshot so the engine's live console can finish
                         // book sync and release its pre-trade book guard.

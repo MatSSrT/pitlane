@@ -286,6 +286,7 @@ int run_sim_flow(const pitlane::Account& acct, const pitlane::StratCfg& cfg, con
     const pitlane::PaperVenue::Caps pcaps =
         desk_conf ? pitlane::conf_paper_caps(*desk_conf) : pitlane::PaperVenue::Caps{};
     trading_paper::PaperRouter router;
+    router.set_log(&wlog);
     if (desk_conf) (void)router.set_cap(static_cast<int>(desk_conf->paper_legs));
     trading_paper::PaperRouter::CancelCtx cancel_ctx{desk};
     bool use_router = false;
@@ -318,6 +319,8 @@ int run_sim_flow(const pitlane::Account& acct, const pitlane::StratCfg& cfg, con
     }
 
     if (use_router) std::printf("[paper] routing %d counter gateways by account\n", router.count());
+    wlog.log(2, pitlane::lit("[paper] flow open mode="), mode, pitlane::lit(" tape_rows="), tape_n,
+             pitlane::lit(" router="), use_router ? 1 : 0, pitlane::lit(" counters="), router.count());
     auto* venue = (kernel_match || use_router) ? nullptr : new (std::nothrow) pitlane::PaperVenue(vc, pcaps);
     if (!kernel_match && !use_router && !venue) {
         flow.close();
@@ -368,10 +371,10 @@ int run_sim_flow(const pitlane::Account& acct, const pitlane::StratCfg& cfg, con
     }
     if (web) {
         ops = new (std::nothrow) trading_ops::SimOps();
+        if (ops) ops->set_work_dir(acct.work_dir.c_str());
         if (ops && ops->open(flow, true, web_port, web_root, ops_conf, web_bind, tape_file,
                              use_router ? &paper_hooks : nullptr) &&
             ops->web()) {
-            ops->set_work_dir(acct.work_dir.c_str());
             ops->set_system_conf(sys_conf);
             std::printf("[web] ops console http://%s:%u/\n", ops->bind_addr(), static_cast<unsigned>(ops->port()));
         } else if (ops) {
@@ -428,6 +431,7 @@ int run_sim_flow(const pitlane::Account& acct, const pitlane::StratCfg& cfg, con
         delete ops;
     }
     flow.close();
+    wlog.log(2, pitlane::lit("[paper] flow stop ok="), ok ? 1 : 0, pitlane::lit(" mode="), mode);
     wlog.flush();
     delete venue;
     pitlane::map_release(&map);

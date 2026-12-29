@@ -11,6 +11,7 @@
 #include "pitlane/book/tradelane.hpp"
 #include "pitlane/book/venue.hpp"
 #include "pitlane/desk/runtime.hpp"
+#include "pitlane/util/wirelog.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -44,6 +45,7 @@ public:
         return true;
     }
     int cap() const noexcept { return leg_cap_; }
+    void set_log(pitlane::WireLog* log) noexcept { log_ = log; }
 
     struct Leg {
         uint32_t acct{0};
@@ -80,6 +82,10 @@ public:
         l.lane.report_mask = 1ull << pitlane::kLoopReader;
         l.on = on;
         ++n_;
+        if (log_) {
+            log_->log(2, pitlane::lit("[paper] gateway add id="), l.id, pitlane::lit(" acct="),
+                      static_cast<unsigned>(acct), pitlane::lit(" on="), on ? 1 : 0);
+        }
         return true;
     }
 
@@ -116,7 +122,10 @@ public:
         auto* r = static_cast<PaperRouter*>(user);
         if (!r) return 1;
         const int i = r->index_of_id(id);
-        if (i >= 0) r->legs_[i].on = true;
+        if (i >= 0) {
+            r->legs_[i].on = true;
+            if (r->log_) r->log_->log(2, pitlane::lit("[paper] gateway start id="), r->legs_[i].id);
+        }
         return 0;
     }
 
@@ -124,7 +133,10 @@ public:
         auto* r = static_cast<PaperRouter*>(user);
         if (!r) return 1;
         const int i = r->index_of_id(id);
-        if (i >= 0) r->legs_[i].on = false;
+        if (i >= 0) {
+            r->legs_[i].on = false;
+            if (r->log_) r->log_->log(2, pitlane::lit("[paper] gateway stop id="), r->legs_[i].id);
+        }
         return 0;
     }
 
@@ -219,6 +231,11 @@ private:
                     r.side = in.side;
                     r.phase = static_cast<uint8_t>(pitlane::Phase::Denied);
                     r.why = static_cast<uint16_t>(li < 0 ? pitlane::Why::Acct : pitlane::Why::Book);
+                    if (log_) {
+                        log_->log(1, pitlane::lit("[paper] denied tag="), static_cast<long long>(r.tag),
+                                  pitlane::lit(" acct="), static_cast<unsigned>(in.acct), pitlane::lit(" why="),
+                                  static_cast<unsigned>(r.why));
+                    }
                     (void)desk.reports.publish(r, 1ull << pitlane::kLoopReader);
                 }
             } else {
@@ -236,6 +253,7 @@ private:
     Leg legs_[kMaxCap]{};
     int n_{0};
     int leg_cap_{kDefaultCap};
+    pitlane::WireLog* log_{nullptr};
     uint64_t quote_cur_{0};
     uint64_t print_cur_{0};
     uint64_t intent_cur_{0};

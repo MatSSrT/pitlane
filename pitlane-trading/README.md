@@ -1261,7 +1261,11 @@ Files created under `run/`:
 
 - `flow.wal` — framed append log of parent marks, intents, acks, and fills.
 - `flow.snap` — cross-process read-only snapshot ring of flow state.
-- `wire.log` — progress log for the paper center and live modes.
+- `wire.log` — progress log for the paper center and live modes (split per role as `wire-engine.log`, `wire-md.log`, `wire-td.log`, `wire-strat<i>.log` in multi-process/cluster deployments).
+- `wire-ops.log` / `wire-audit.log` — console operations and audit logs, persisted asynchronously from the in-memory rings by default.
+- `wire-mp.log` / `wire-cluster.log` — state-transition logs for the multi-process supervisor and cluster daemon.
+
+Logs are produced by a lock-free ring drained by a background writer in batches (`write(2)`), with the common prefix `UTC ISO-8601 ns level mod= pid= tid= seq= | payload`; warn/error events take a high-priority lane and drops are counted and reported by the logger's own stats event. `PITLANE_LOG_LEVEL` (0=error/1=warn/2=info/3=debug), `PITLANE_LOG_MAX_BYTES` (default 64 MiB), `PITLANE_LOG_ROTATE_KEEP` (default 5) and `PITLANE_LOG_STDERR` tune behavior; `GET /api/logs/stats` exposes the in-memory ring and persistence queue counters.
 
 Live failures are reported with the counter error id in `run/wire.log`. For
 CTP the common cases are expired password (`141`), wrong password (`3`),

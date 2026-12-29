@@ -208,8 +208,15 @@ class OpsAudit {
 public:
     static_assert(Cap >= 2 && (Cap & (Cap - 1)) == 0, "audit capacity");
 
+    using Sink = void (*)(void* user, const OpsAuditRec& rec);
+    void set_sink(Sink fn, void* user) noexcept {
+        sink_ = fn;
+        sink_user_ = user;
+    }
+
     void add(const OpsAuditRec& r) noexcept {
         ring_.publish([&](OpsAuditRec& slot) { slot = r; });
+        if (sink_) sink_(sink_user_, r);
     }
 
     // Copies the most recent records in chronological order. Returns the count.
@@ -232,6 +239,8 @@ public:
 
 private:
     SeqPublishRing<OpsAuditRec, Cap> ring_{};
+    Sink sink_{nullptr};
+    void* sink_user_{nullptr};
 };
 
 template <int Cap = 256>
@@ -280,6 +289,8 @@ public:
     }
 
     void audit(const OpsAuditRec& r) noexcept { audit_.add(r); }
+
+    void set_audit_sink(OpsAudit<64>::Sink fn, void* user) noexcept { audit_.set_sink(fn, user); }
 
     int recent_audit(OpsAuditRec* out, int cap) const noexcept { return audit_.recent(out, cap); }
 

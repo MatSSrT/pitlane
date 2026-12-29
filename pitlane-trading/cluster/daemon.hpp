@@ -29,6 +29,7 @@
 #include "pitlane/desk/session.hpp"
 #include "pitlane/ops/gateway.hpp"
 #include "pitlane/util/spin.hpp"
+#include "pitlane/util/wirelog.hpp"
 
 #include <atomic>
 #include <cerrno>
@@ -39,6 +40,7 @@
 #include <cstring>
 #include <ctime>
 #include <dirent.h>
+#include <memory>
 #include <new>
 #include <unistd.h>
 
@@ -65,17 +67,24 @@ public:
         cfg_ = cfg;
         work_dir_ = acct.work_dir;
         if (cfg_.work_dir[0]) work_dir_ = cfg_.work_dir;
+        {
+            char wlog_path[700];
+            std::snprintf(wlog_path, sizeof wlog_path, "%s/wire-cluster.log", work_dir_.c_str());
+            log_.reset(new (std::nothrow) pitlane::WireLog(wlog_path, 3, pitlane::WireLog::kThread, "cluster", false));
+        }
 
         char share_path[700];
         std::snprintf(share_path, sizeof share_path, "%s/mp_share.bin", work_dir_.c_str());
         desk_ = trading_mp::desk_open(acct.desk_path.c_str(), false, &desk_map_);
         if (!desk_) {
             std::fprintf(stderr, "[cluster] desk %s open failed\n", acct.desk_path.c_str());
+            plog(0, pitlane::lit("[cluster] desk open failed path="), acct.desk_path.c_str());
             return false;
         }
         share_ = trading_mp::mp_share_open(share_path, true, &share_map_);
         if (!share_) {
             std::fprintf(stderr, "[cluster] share %s open failed\n", share_path);
+            plog(0, pitlane::lit("[cluster] share open failed path="), share_path);
             return false;
         }
         share_->cluster_node.store(static_cast<uint32_t>(cfg_.node), std::memory_order_relaxed);
@@ -86,6 +95,7 @@ public:
         std::snprintf(meta_path, sizeof meta_path, "%s/cluster.meta", work_dir_.c_str());
         if (!wal_->open(log_path, meta_path)) {
             std::fprintf(stderr, "[cluster] wal %s open failed\n", log_path);
+            plog(0, pitlane::lit("[cluster] wal open failed path="), log_path);
             return false;
         }
 
@@ -102,6 +112,7 @@ public:
         const int restored = wal_->load(*raft_);
         if (restored < 0) {
             std::fprintf(stderr, "[cluster] wal replay failed\n");
+            plog(0, pitlane::lit("[cluster] wal replay failed"));
             return false;
         }
         if (meta_ok) raft_->restore_commit(commit);
@@ -114,12 +125,14 @@ public:
         for (int i = 0; i < cfg_.nodes; ++i) {
             if (!cfg_.peer_ok[i]) {
                 std::fprintf(stderr, "[cluster] peer%d missing\n", i);
+                plog(0, pitlane::lit("[cluster] peer missing node="), i);
                 return false;
             }
         }
         if (!mesh_.open(cfg_)) {
             std::fprintf(stderr, "[cluster] transport open failed (listen port %u)\n",
                          static_cast<unsigned>(cfg_.listen.port));
+            plog(0, pitlane::lit("[cluster] transport open failed port="), static_cast<unsigned>(cfg_.listen.port));
             return false;
         }
 
@@ -141,10 +154,15 @@ public:
         // cluster_roles.conf. A host with no manifest spawns nothing.
         (void)roles_.init(cfg_, cfg_.cluster_conf_path, cfg_.sys_conf, cfg_.ops_conf, cfg_.trading_bin,
                           cfg_.roles_conf, work_dir_.c_str());
+        roles_.set_log(log_.get());
         std::printf("[cluster] node %d/%d listen=%u restored=%d commit=%lld desk=%s\n", cfg_.node, cfg_.nodes,
                     static_cast<unsigned>(cfg_.listen.port), restored,
                     static_cast<long long>(raft_->commit_index()), acct.desk_path.c_str());
         std::fflush(stdout);
+        plog(2, pitlane::lit("[cluster] start node="), cfg_.node, pitlane::lit(" nodes="), cfg_.nodes,
+             pitlane::lit(" listen="), static_cast<unsigned>(cfg_.listen.port), pitlane::lit(" restored="), restored,
+             pitlane::lit(" commit="), static_cast<long long>(raft_->commit_index()), pitlane::lit(" desk="),
+             acct.desk_path.c_str());
         return true;
     }
 
@@ -168,6 +186,9 @@ public:
                 std::printf("[cluster] node %d leader=%d term=%lld commit=%lld\n", cfg_.node, lead,
                             static_cast<long long>(raft_->term()), static_cast<long long>(raft_->commit_index()));
                 std::fflush(stdout);
+                plog(2, pitlane::lit("[cluster] leader node="), cfg_.node, pitlane::lit(" leader="), lead,
+                     pitlane::lit(" term="), static_cast<long long>(raft_->term()), pitlane::lit(" commit="),
+                     static_cast<long long>(raft_->commit_index()));
                 last_lead_log_ = lead;
             }
             if (cfg_.local_engine) {
@@ -202,6 +223,9 @@ public:
         std::printf("[cluster] node %d stop term=%lld commit=%lld\n", cfg_.node,
                     static_cast<long long>(raft_->term()), static_cast<long long>(raft_->commit_index()));
         std::fflush(stdout);
+        plog(2, pitlane::lit("[cluster] stop node="), cfg_.node, pitlane::lit(" term="),
+             static_cast<long long>(raft_->term()), pitlane::lit(" commit="),
+             static_cast<long long>(raft_->commit_index()));
         return 0;
     }
 
@@ -219,6 +243,10 @@ public:
         if (desk_) {
             pitlane::map_release(&desk_map_);
             desk_ = nullptr;
+        }
+        if (log_) {
+            log_->flush();
+            log_.reset();
         }
     }
 
@@ -259,11 +287,16 @@ private:
     static void on_meta(void* user, int64_t term, int64_t voted_for) {
         auto* d = static_cast<ClusterDaemon*>(user);
         d->wal_->save_meta(term, voted_for, d->raft_ ? d->raft_->commit_index() : 0);
+        d->plog(2, pitlane::lit("[cluster] meta node="), d->cfg_.node, pitlane::lit(" term="),
+                static_cast<long long>(term), pitlane::lit(" voted_for="), static_cast<long long>(voted_for));
     }
 
     static void on_commit(void* user, int64_t commit) {
         auto* d = static_cast<ClusterDaemon*>(user);
         if (d->raft_) d->wal_->save_meta_async(d->raft_->term(), d->raft_->voted_for(), commit);
+        d->plog(2, pitlane::lit("[cluster] commit node="), d->cfg_.node, pitlane::lit(" commit="),
+                static_cast<long long>(commit), pitlane::lit(" term="),
+                static_cast<long long>(d->raft_ ? d->raft_->term() : 0));
     }
 
     static void on_entry(void* user, const Entry& e) {
@@ -320,6 +353,7 @@ private:
                 share_->ledger_pull.fetch_add(1, std::memory_order_release);
                 std::printf("[cluster] node %d ledger pull requested\n", cfg_.node);
                 std::fflush(stdout);
+                plog(2, pitlane::lit("[cluster] ledger pull requested node="), cfg_.node);
             }
         }
     }
@@ -1656,6 +1690,12 @@ private:
     RoleSupervisor roles_{};
     std::atomic<int> leader_now_{-1};
     int last_lead_log_{-2};
+    std::unique_ptr<pitlane::WireLog> log_{};
+
+    template <class... Ts>
+    void plog(int level, Ts... xs) noexcept {
+        if (log_) log_->log(level, xs...);
+    }
 };
 
 }  // namespace trading_cluster
