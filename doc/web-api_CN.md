@@ -240,7 +240,7 @@ curl -s -H "Authorization: Bearer $TOKEN" -X POST localhost:8080/api/strategy \
 | `GET /api/users` | 用户管理 | 账号、角色与启用状态 |
 | `POST /api/user` | 用户管理 | `{"action":"add|remove|role|password|enable|disable","user":"...","password":"...","role":"viewer|trader|risk|ops|admin"}`；用户名限 1–31 位字母/数字/`_`/`-`/`.`，密码限 6–64 位，失败时 `msg` 返回具体原因（如 `invalid user name`、`password must be 6-64 characters`、`user already exists`） |
 
-`cancel_all` 撤销该模式所有网关上的全部在途单。`halt` 停止策略但保留网关；`stop` 停止交易网关。撤单是请求而非本地删除：集合竞价、柜台会话未响应或委托已进入撮合时，本地状态会保持 Working，直到柜台确认。应轮询 `GET /api/orders` 或再次调用 `cancel_all`；被拒绝的撤单会进入告警环。
+`cancel_all` 撤销该模式所有网关上的全部在途单。`halt` 停止策略但保留网关；`stop` 停止交易网关。撤单是请求而非本地删除：集合竞价、柜台会话未响应或委托已进入撮合时，本地状态会保持 Working，直到柜台确认。应轮询 `GET /api/orders` 或再次调用 `cancel_all`；被拒绝的撤单会进入告警环。`pause`/`halt`/风控阻断状态会持久化到 `<ops.conf 同目录>/ops.state`（临时文件 + `fdatasync` + `rename`），进程崩溃或 `SIGKILL` 后重启先恢复该锁存并保持 RMS 关闭，直到操作员调用 `resume_risk`（暂停用 `resume`）；损坏的 `ops.state` 会使启动按 fail-closed 进入熔断并在下一次心跳重写合法锁存。
 
 RMS 的现金阀在柜台账本回报后以柜台的 `Available` 为准，并使用 `instruments.conf` 中的合约乘数和初始保证金率进行换算；配置中的 `cash` 仅作为首次回报前的回退值，超过 30 秒未刷新的快照按失败关闭处理。未配置保证金率的品种回退为全额名义。平仓单跳过多空总持仓上限，开仓单仍受限制。`POST /api/risk/limits` 会写入 `ops.conf` 同目录下的 `risk.limits`；删除该文件即恢复编译时的默认值。每个控制台策略实例在连续 20 次拒单后会独立冷却 30 秒，不影响内建策略与人工单。
 

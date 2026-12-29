@@ -261,6 +261,10 @@ public:
             }
         }
         load_gateways();
+        // Bind the persistent log sink before loading state so startup
+        // restoration records (clearing snapshot source, latch restore) are
+        // never lost in the in-memory ring.
+        start_logs();
         restore_clearing_state();
         trading_ops::conf_sibling(conf_path_, "strategies.conf", strat_path_, sizeof strat_path_);
         load_strategies();
@@ -337,6 +341,8 @@ public:
         cp_.set_exec(&SimOpsImpl::exec_cb, this);
         cp_.set_auto_clear(&SimOpsImpl::auto_clear_hook, this);
         cp_.set_resume_risk(&SimOpsImpl::resume_risk_cb, this);
+        trading_ops::conf_sibling(conf_path_, "ops.state", control_state_path_, sizeof control_state_path_);
+        load_control_latch();
         auto_seq_.store(0, std::memory_order_relaxed);
         last_auto_us_ = 0;
         for (int i = 0; i < kCondCap; ++i) cond_[i] = CondRec{};
@@ -379,6 +385,7 @@ public:
         stop_sampler();
         jobs_.stop();
         http_.stop();
+        sync_control_latch();
         flush_clearing_state();
         stop_logs();
         opened_ = false;
@@ -2073,6 +2080,7 @@ private:
 
         pitlane::StatusSnapshot snap{};
         (void)cp_.on_beat(now_us, rin, snap);
+        sync_control_latch();
         manual_baskets_active_.store(cp_.manual().baskets_active(), std::memory_order_relaxed);
         manual_algos_active_.store(cp_.manual().algos_active(), std::memory_order_relaxed);
         beat_auto(now_us);
@@ -2111,6 +2119,7 @@ private:
                 act = guard_.evaluate(rin, ev);
             }
             cp_.apply_risk(act, ev, now_us);
+            sync_control_latch();
 #ifdef PITLANE_LATENCY_PROBES
             if (scale_ok_) {
                 (void)pitlane::cycles_ordered(r1);
@@ -3148,19 +3157,152 @@ private:
         }
     }
 
+    // Emergency gate latch survives a crash/restart. A halted or paused desk
+    // must not silently resume trading because the process was restarted.
+    // The file is tiny, written only on a state change, and syncs before
+    // rename so an emergency flag is durable independently of the log tail.
+    void load_control_latch() noexcept {
+        control_latch_flags_ = 0;
+        if (!control_state_path_[0]) return;
+        const int fd = ::open(control_state_path_, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) return;
+        char buf[600]{};
+        const ssize_t n = ::read(fd, buf, sizeof buf - 1);
+        ::close(fd);
+        if (n <= 0 || std::strncmp(buf, "v=1 ", 4) != 0) {
+            cp_.restore_latch(false, true, false, "ops.state corrupt; fail-closed halted");
+            control_latch_flags_ = 0xff;
+            char msg[180];
+            std::snprintf(msg, sizeof msg, "control latch corrupt; fail-closed halted path=%s",
+                          control_state_path_);
+            logs_.add(now_us(), pitlane::kLogError, pitlane::kLogOps, msg);
+            return;
+        }
+        const char* p = std::strstr(buf, "paused=");
+        const char* h = std::strstr(buf, "halted=");
+        const char* r = std::strstr(buf, "risk=");
+        if (!p || !h || !r) {
+            cp_.restore_latch(false, true, false, "ops.state malformed; fail-closed halted");
+            control_latch_flags_ = 0xff;
+            char msg[180];
+            std::snprintf(msg, sizeof msg, "control latch malformed; fail-closed halted path=%s",
+                          control_state_path_);
+            logs_.add(now_us(), pitlane::kLogError, pitlane::kLogOps, msg);
+            return;
+        }
+        const bool paused = std::strtol(p + 7, nullptr, 10) != 0;
+        const bool halted = std::strtol(h + 7, nullptr, 10) != 0;
+        const bool risk = std::strtol(r + 5, nullptr, 10) != 0;
+        char note[180]{};
+        const char* np = std::strstr(buf, "note=");
+        if (np) {
+            np += 5;
+            std::size_t k = 0;
+            while (np[k] && np[k] != '\n' && np[k] != '\r' && k + 1 < sizeof note) {
+                note[k] = np[k];
+                ++k;
+            }
+            note[k] = 0;
+        }
+        if (paused || halted || risk) cp_.restore_latch(paused, halted, risk, note);
+        // Match the bit layout computed by sync_control_latch so a latch file
+        // with halted=0 risk=1 does not trigger a spurious one-shot rewrite.
+        control_latch_flags_ = static_cast<uint8_t>((paused ? 1u : 0u) | ((halted || risk) ? 2u : 0u) |
+                                                    (risk ? 4u : 0u));
+        if (paused || halted || risk) {
+            char msg[260];
+            std::snprintf(msg, sizeof msg,
+                          "control latch restored paused=%u halted=%u risk=%u path=%s",
+                          static_cast<unsigned>(paused), static_cast<unsigned>(halted),
+                          static_cast<unsigned>(risk), control_state_path_);
+            logs_.add(now_us(), pitlane::kLogWarn, pitlane::kLogOps, msg);
+        }
+    }
+
+    bool save_control_latch(uint8_t flags, const char* note) noexcept {
+        if (!control_state_path_[0]) return false;
+        char clean[200]{};
+        std::size_t k = 0;
+        for (const char* q = note ? note : ""; *q && k + 1 < sizeof clean; ++q) {
+            clean[k++] = (*q == '\n' || *q == '\r' || *q == '\t') ? ' ' : *q;
+        }
+        clean[k] = 0;
+        char line[320];
+        const int n = std::snprintf(line, sizeof line, "v=1 paused=%u halted=%u risk=%u note=%s\n",
+                                    static_cast<unsigned>(flags & 1u), static_cast<unsigned>((flags >> 1) & 1u),
+                                    static_cast<unsigned>((flags >> 2) & 1u), clean);
+        if (n <= 0 || n >= static_cast<int>(sizeof line)) return false;
+        char tmp[630];
+        std::snprintf(tmp, sizeof tmp, "%s.tmp", control_state_path_);
+        const int fd = ::open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+        if (fd < 0) return false;
+        const char* p = line;
+        std::size_t left = static_cast<std::size_t>(n);
+        bool ok = true;
+        while (left > 0) {
+            const ssize_t w = ::write(fd, p, left);
+            if (w <= 0) {
+                ok = false;
+                break;
+            }
+            p += w;
+            left -= static_cast<std::size_t>(w);
+        }
+        if (ok && ::fdatasync(fd) != 0) ok = false;
+        if (::close(fd) != 0) ok = false;
+        if (!ok || ::rename(tmp, control_state_path_) != 0) {
+            ::unlink(tmp);
+            return false;
+        }
+        return true;
+    }
+
+    void sync_control_latch() noexcept {
+        if (!control_state_path_[0]) return;
+        const uint8_t flags = static_cast<uint8_t>((cp_.paused() ? 1u : 0u) | (cp_.halted() ? 2u : 0u) |
+                                                   (cp_.risk_blocked() ? 4u : 0u));
+        if (flags == control_latch_flags_) return;
+        if (save_control_latch(flags, flags ? cp_.note_text() : "")) {
+            control_latch_flags_ = flags;
+            char msg[220];
+            std::snprintf(msg, sizeof msg, "control latch saved paused=%u halted=%u risk=%u path=%s",
+                          static_cast<unsigned>(flags & 1u), static_cast<unsigned>((flags >> 1) & 1u),
+                          static_cast<unsigned>((flags >> 2) & 1u), control_state_path_);
+            logs_.add(now_us(), flags ? pitlane::kLogWarn : pitlane::kLogInfo, pitlane::kLogOps, msg);
+        } else {
+            char msg[220];
+            std::snprintf(msg, sizeof msg, "control latch save failed path=%s", control_state_path_);
+            logs_.add(now_us(), pitlane::kLogError, pitlane::kLogOps, msg);
+        }
+    }
+
     void restore_clearing_state() noexcept {
         for (int i = 0; i < accs_.count() && i < 8; ++i) {
             const pitlane::AccountSpec& a = accs_.spec(i);
             char path[600];
             clr_state_path(a.num, path, sizeof path);
-            if (!books_[i].load_state(path, a.num, a.env)) continue;
+            bool from_backup = false;
+            if (!books_[i].load_state(path, a.num, a.env)) {
+                char bak[620];
+                std::snprintf(bak, sizeof bak, "%s.bak", path);
+                if (!books_[i].load_state(bak, a.num, a.env)) continue;
+                from_backup = true;
+                // Drop the corrupt primary so the next save cannot rotate it
+                // over the good backup; the new primary will be written from
+                // the recovered book by the normal debounced flush.
+                ::unlink(path);
+                path[0] = 0;
+                std::snprintf(path, sizeof path, "%s", bak);
+            }
             book_restored_[i] = true;
-            clr_dirty_[i] = false;
-            char restored[220];
-            std::snprintf(restored, sizeof restored, "clearing state restored acct=%u trades=%lld days=%lld path=%s",
+            clr_dirty_[i] = from_backup;
+            char restored[260];
+            std::snprintf(restored, sizeof restored,
+                          "clearing state restored acct=%u trades=%lld days=%lld source=%s path=%s",
                           static_cast<unsigned>(a.num), static_cast<long long>(books_[i].trade_seq()),
-                          static_cast<long long>(books_[i].day_count()), path);
-            logs_.add(now_us(), pitlane::kLogInfo, pitlane::kLogOps, restored);
+                          static_cast<long long>(books_[i].day_count()), from_backup ? "backup" : "primary",
+                          path);
+            logs_.add(now_us(), from_backup ? pitlane::kLogWarn : pitlane::kLogInfo, pitlane::kLogOps, restored);
             bool has_td = false;
             bool all_virtual = true;
             for (int g = 0; g < gw_.count(); ++g) {
@@ -16695,6 +16837,8 @@ private:
     bool book_restored_[8]{};
     bool clr_dirty_[8]{};
     int64_t last_clr_save_us_{0};
+    char control_state_path_[600]{};
+    uint8_t control_latch_flags_{0};
     static constexpr int kPkgCap = 16;
     pitlane::PairPackageBook<kPkgCap> packages_{};
     pitlane::CreditBook<8> credit_{};

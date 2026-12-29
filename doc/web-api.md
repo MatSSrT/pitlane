@@ -343,7 +343,12 @@ gateway down. A withdraw is a request, not a local erase: during an exchange
 auction, before the counter session responds, or while an order is already
 matching, the local state may stay working until the counter acknowledges. Poll
 `GET /api/status` (its `orders` array) or repeat `cancel_all`; a rejected withdraw is reported in the
-alarm ring.
+alarm ring. `pause`/`halt`/risk-block latches persist in
+`<ops.conf dir>/ops.state` (temp file + `fdatasync` + `rename`); after a crash or
+`SIGKILL`, startup restores the latch and keeps RMS halted until an operator
+calls `resume_risk` (use `resume` for a paused desk). A corrupt `ops.state`
+fails closed into a halt at startup and is rewritten as a valid latch on the
+next beat.
 
 The RMS cash gate is the counter's `Available` once the ledger has replied,
 converted through the contract multiplier and the initial-margin rate from

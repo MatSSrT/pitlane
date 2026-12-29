@@ -190,10 +190,17 @@ public:
     }
 
     void apply_risk(RiskAction action, const RiskEvent& ev, int64_t now_us) noexcept {
+        // An explicit or restored halt is authoritative: do not let transient
+        // startup/feed conditions overwrite its note or add a sticky risk bit
+        // that would survive until the operator resumes.
+        if (halted_) {
+            if (action == RiskAction::Halt && rms_) rms_->halt(true);
+            return;
+        }
         if (action == RiskAction::Ok) {
-            if (risk_block_ && !halted_) risk_block_ = false;
+            risk_block_ = false;
             // A recovered condition must not leave its old banner on the console.
-            if (!halted_ && !risk_block_ && note_[0] != '\0') note_[0] = '\0';
+            if (note_[0] != '\0') note_[0] = '\0';
             return;
         }
         if (action == RiskAction::Warn) {
@@ -202,7 +209,7 @@ public:
         }
         risk_block_ = true;
         std::snprintf(note_, sizeof note_, "risk: %s", ev.text);
-        if (action == RiskAction::Halt && !halted_) halt(now_us, ev.text);
+        if (action == RiskAction::Halt) halt(now_us, ev.text);
     }
 
     bool allow_new_orders() const noexcept {
@@ -211,7 +218,25 @@ public:
 
     bool halted() const noexcept { return halted_ || risk_block_; }
 
+    bool risk_blocked() const noexcept { return risk_block_; }
+
     bool paused() const noexcept { return paused_; }
+
+    const char* note_text() const noexcept { return note_; }
+
+    // Restores a persisted emergency latch after a restart. Does not fire the
+    // cancel/auto-clear hooks: startup has no live orders to withdraw yet, but
+    // the RMS gate must stay closed until an operator resumes.
+    void restore_latch(bool paused, bool halted, bool risk_block, const char* note) noexcept {
+        paused_ = paused;
+        // A persisted risk block is sticky across a restart: the condition that
+        // raised it is not re-evaluated on load, so keep it as an emergency
+        // halt until the operator resumes risk explicitly.
+        halted_ = halted || risk_block;
+        risk_block_ = risk_block;
+        if ((halted_ || risk_block_) && rms_) rms_->halt(true);
+        if (note && note[0]) std::snprintf(note_, sizeof note_, "%s", note);
+    }
 
     bool stopping() const noexcept { return stopping_; }
 

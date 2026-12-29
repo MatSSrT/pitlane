@@ -31,6 +31,7 @@
 #include "pitlane/order/pms.hpp"
 
 #include <atomic>
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -1242,6 +1243,15 @@ public:
         if (ok && ::fdatasync(fd) != 0) ok = false;
         if (::close(fd) != 0) ok = false;
         if (!ok) {
+            ::unlink(tmp);
+            return false;
+        }
+        // Rotate the previous good snapshot to .bak before publishing the new
+        // one. A crash between the two renames leaves .bak readable, and a
+        // corrupt primary can fall back without losing the clearing history.
+        char bak[1200];
+        std::snprintf(bak, sizeof bak, "%s.bak", path);
+        if (::rename(path, bak) != 0 && errno != ENOENT) {
             ::unlink(tmp);
             return false;
         }

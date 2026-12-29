@@ -446,6 +446,50 @@ int run_control() {
     expect(g_sent == 4 && cp.manual().algos_active() == 0, "control algo slices");
     (void)slices;
 
+    // Persisted emergency latch restored after a simulated restart: paused and
+    // risk-blocked desks must stay closed and the RMS gate must stay halted.
+    {
+        pitlane::OpsChannel<256> ch2;
+        pitlane::Rms rms2;
+        pitlane::OpsPolicy pol2{};
+        pol2.max_manual_qty = 10;
+        pol2.max_manual_notional = 100000000;
+        pol2.max_manual_per_min = 100;
+        pitlane::ControlPlane cp2;
+        cp2.open(&ch2, &rms2, pol2);
+        pitlane::IdMint mint2(1, 1);
+        cp2.set_mint(&mint2);
+        cp2.set_account(1);
+        cp2.set_send(send_cb, nullptr);
+        cp2.set_top(top_cb, nullptr);
+        cp2.set_net(net_cb, nullptr);
+        cp2.restore_latch(false, false, true, "risk: restored");
+        expect(cp2.halted() && cp2.risk_blocked() && rms2.halted() && cp2.state() == 3,
+               "control latch risk restore");
+        expect(std::strcmp(cp2.note_text(), "risk: restored") == 0, "control latch note restore");
+        expect(!cp2.allow_new_orders(), "control latch blocks new orders");
+        g_sent = 0;
+        pitlane::OpsCommand d2{};
+        d2.seq = ch2.alloc_seq();
+        d2.kind = static_cast<uint8_t>(pitlane::OpsKind::Direct);
+        d2.side = 1;
+        d2.name = 1;
+        d2.qty = 1;
+        expect(ch2.submit(d2), "control latch submit direct");
+        r = drain(cp2, ch2, d2.seq, now);
+        expect(r.code == pitlane::kOpsHalted && g_sent == 0, "control latch rejects direct");
+        pitlane::OpsCommand rr2{};
+        rr2.seq = ch2.alloc_seq();
+        rr2.kind = static_cast<uint8_t>(pitlane::OpsKind::ResumeRisk);
+        expect(ch2.submit(rr2), "control latch submit resume");
+        r = drain(cp2, ch2, rr2.seq, now);
+        expect(r.code == pitlane::kOpsOk && !cp2.halted() && !cp2.risk_blocked() && !rms2.halted() &&
+                   cp2.state() == 1,
+               "control latch resume");
+        cp2.restore_latch(true, false, false, "paused");
+        expect(cp2.paused() && cp2.state() == 2 && !cp2.allow_new_orders(), "control latch pause restore");
+    }
+
     pitlane::OpsCommand stop{};
     stop.seq = ch.alloc_seq();
     stop.kind = static_cast<uint8_t>(pitlane::OpsKind::Stop);

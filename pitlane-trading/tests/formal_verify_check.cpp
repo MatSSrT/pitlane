@@ -2708,6 +2708,17 @@ void check_clearing_state_model() {
     expect(nt_after == nt_before && nt_after > 0 &&
                std::memcmp(trades_before, trades_after, static_cast<std::size_t>(nt_before) * sizeof(ClrTrade)) == 0,
            "clearing state round trip trades");
+    // A second save rotates the previous good primary to .bak.
+    char bak[1200];
+    std::snprintf(bak, sizeof bak, "%s.bak", path);
+    ::unlink(bak);
+    expect(book.save_state(path), "clearing state save second");
+    ClearingBook backup;
+    backup.reset(4, 1);
+    expect(backup.load_state(bak, 4, 1), "clearing state backup load");
+    ClearingReport bak_report{};
+    backup.report(marks, 2, 1, bak_report);
+    expect(std::memcmp(&before, &bak_report, sizeof before) == 0, "clearing state backup round trip report");
     ClearingBook mismatch;
     mismatch.reset(5, 1);
     expect(!mismatch.load_state(path, 5, 1), "clearing state rejects another account");
@@ -2723,9 +2734,13 @@ void check_clearing_state_model() {
         ClearingBook bad;
         bad.reset(4, 1);
         expect(!bad.load_state(path, 4, 1), "clearing state rejects corrupt file");
+        // The corrupt primary must not poison the backup: recovery from .bak
+        // still yields the last good snapshot.
+        expect(backup.load_state(bak, 4, 1), "clearing state backup survives corrupt primary");
     }
     ::unlink(path);
-    std::printf("[formal] clearing state save/load + corrupt reject\n");
+    ::unlink(bak);
+    std::printf("[formal] clearing state save/load + backup rotate + corrupt reject\n");
 }
 
 }  // namespace

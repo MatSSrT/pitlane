@@ -1181,7 +1181,14 @@ An accepted update is written to `run/risk.limits` and loaded at startup, so a
 restart cannot silently restore the compiled defaults; delete that file to do
 so deliberately. Manual tickets and strategy children share these limits. Orders
 published straight onto the desk ring are treated as trusted producers and skip
-`Rms`, which is the deliberate layering boundary.
+`Rms`, which is the deliberate layering boundary. Emergency control latches are
+persisted beside `ops.conf` as `ops.state`: any change of `pause`, `halt`, or the
+risk block is written with a temp file, `fdatasync`, and `rename`. A restart
+after a crash or `SIGKILL` restores the latch and keeps `Rms` halted until an
+operator explicitly runs `resume_risk` (or `resume` for a paused desk). A corrupt
+malformed `ops.state` fails closed into a halt at startup and is rewritten as a
+valid latch on the next beat; save, restore, corruption, and clear events are
+recorded in `wire-ops.log`.
 
 The clearing tab reads `/api/clearing`: cash in, deposits and withdrawals, income
 and expense, subscriptions and redemptions, cash balance, realised and
@@ -1190,12 +1197,18 @@ market value, equity, settle equity, available, today and total PnL, shares, uni
 NAV / cumulative NAV / peak / drawdown, trade count, turnover, and a per-product
 reconciliation against `Pms`, all in whole currency units. Per-account clearing
 state is persisted beside `ops.conf` as `clear-state-<acct>.bin` (magic, version,
-account/mode identity, and CRC; corrupt or mismatched files are ignored), flushed
-on a 100 ms debounce and immediately on clean shutdown. A restart restores trade
-and cash blotters, settled days, shares, NAV, and lots; virtual counters rebuild
-the local PMS from the restored lots while live counters reconcile positions
-against the broker ledger, so an engine restart neither wipes clearing history
-nor creates a phantom reconciliation difference. Each row splits
+account/mode identity, and CRC), flushed on a 100 ms debounce and immediately on
+clean shutdown. Before publishing a new snapshot the previous primary is rotated
+to `clear-state-<acct>.bin.bak`; if the primary is corrupt, mismatched, or
+missing, startup falls back to `.bak`, logs a warning with `source=backup`, drops
+the corrupt primary, and rewrites a healthy primary. `.bak` holds the previous
+published snapshot, so fallback loses at most one save generation. Latch and
+clearing restore records are emitted after the persistent log sink is bound so
+they are auditable in `wire-ops.log`. A restart restores trade and cash blotters,
+settled days, shares, NAV, and lots; virtual counters rebuild the local PMS from
+the restored lots while live counters reconcile positions against the broker
+ledger, so an engine restart neither wipes clearing history nor creates a phantom
+reconciliation difference. Each row splits
 long/short into today and yesterday. The page also shows the last four settled
 days, the last eight cash movements, and the fee split (management, custody,
 sales, financing interest). `GET /api/clearing/history?days=N` returns up to 32
