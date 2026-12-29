@@ -95,7 +95,7 @@ per-run batches, `summary`, `worst_run`, `protocol`). To refresh the baseline,
 run the same command into `doc/benchmarks/t2t_baseline.json` and append one row
 to the history table below.
 
-## 4. Current baseline (2026-12-28, the only standard `t2t`)
+## 4. Current baseline (2026-12-29, the only standard `t2t`)
 
 - Host/environment: Ubuntu 20.04.6 LTS, kernel `5.4.0-216-generic`, unprivileged
   Docker container (`CapEff=0`); Intel Xeon E5-2667 v2 @ 3.30 GHz, 2 sockets × 8
@@ -109,7 +109,7 @@ to the history table below.
 
 | Scenario | Runs × batches × samples | p50 (ns) | p90 (ns) | p99 (ns) | p999 (ns) | raw p999 (ns) | max (ns) | stalls (median) | Result |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `t2t` | 5 × 5 × 2000 | 379 | 526 | 1154 | 1918 | 5538 | 2451 | 6 | PASS |
+| `t2t` | 5 × 5 × 2000 | 403 | 526 | 1071 | 2510 | 8297 | 3077 | 20 | PASS |
 
 ## 5. Standard-protocol history
 
@@ -123,3 +123,4 @@ Re-run `t2t` after every hot-path adjustment and append here.
 | 2026-12-28 | `t2t` single-reader ring fast path (5×5×2000, 10000 warmup) | 448 ns | 1191 ns | 2770 ns | Median stalls 9, `raw_p999` 5847 ns; direct shard rings use `poll_single`/`ack_single_ready` (one state load, no tail/need/ack/second state check), engine quote probe reads `Quote::probe_t0` directly; p50 −11%, p99 host-jitter-limited (per-run 1137–1286 ns) |
 | 2026-12-28 | `t2t` paper quote-forward excluded (5×5×2000, 10000 warmup) | 443 ns | 1104 ns | 2825 ns | Median stalls 7, `raw_p999` 4699 ns; T2T probe mode skips the `kPaperReader` `desk->quotes` publish while non-T2T production paper forwarding stays unchanged; p50 448→443, p99 1191→1104; per-run p99 2602/785/1179/1104/865 ns (one host-jitter run >2 µs) |
 | 2026-12-28 | `t2t` explicit SIMD copy/zero across remaining hot paths (5×5×2000, 10000 warmup) | 379 ns | 1154 ns | 1918 ns | Median stalls 6, `raw_p999` 5538 ns; every ring copy uses `copy_bytes` and hot `Intent`/`Quote`/`RmsReq` initialization uses explicit `zero_bytes`; tag-mode `publish`/`publish_probe` bypass claim/prepare/need with `blocked_tag`; next-slot prefetches removed; engine forward hoist, redundant gate removed, OMS `seen[]` clear removed; p999 2677→1918, p50 360→379 on noisy shared host; per-run p99 1112/1152/1154/1155/1195 ns; strict-build gate 2/5 µs |
+| 2026-12-29 | `t2t` async low-latency logging module (5×5×2000, 10000 warmup) | 403 ns | 1071 ns | 2510 ns | Median stalls 20, `raw_p999` 8297 ns; `WireLog` now enqueues on the hot path into lock-free rings and persists via batched background `write(2)` with a dedicated warn/error lane, size rotation and self-observability (log persistence is outside the T2T span); per-run p99 1071/1148/1033/1197/965 ns, median p999 2510 ns, strict-build gates 2/5 µs passed; baseline JSON recorded at commit `55ffb88` |

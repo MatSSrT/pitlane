@@ -276,11 +276,11 @@ cd build && ctest --output-on-failure
 
 测试环境：Ubuntu 20.04.6 LTS、内核 `5.4.0-216-generic`、非特权 Docker 容器（`CapEff=0`）；Intel Xeon E5-2667 v2 @ 3.30 GHz，2 socket × 8 物理核（32 逻辑 CPU）、NUMA 0-1，调频 `powersave`，THP `madvise`，显式大页 0，`RLIMIT_MEMLOCK` 64 KiB；GCC 9.4.0 `Release`（`-O3 -DNDEBUG`），`PITLANE_ENABLE_PERF=ON`、`LTO=ON`、`NATIVE=ON`，`RELAX_LATENCY/SANITIZE/PGO=OFF`。完整环境元数据见 [doc/benchmarks/t2t_baseline.json](doc/benchmarks/t2t_baseline.json)。
 
-| 标准 T2T | 2026-12-28 中位数（5 次运行 × 5 批 × 2000 样本） |
+| 标准 T2T | 2026-12-29 中位数（5 次运行 × 5 批 × 2000 样本） |
 | --- | --- |
-| `t2t` | p50 379 ns · p90 526 ns · p99 1154 ns · p999 1918 ns · raw p999 5538 ns · max 2451 ns · stalls 6 |
+| `t2t` | p50 403 ns · p90 526 ns · p99 1071 ns · p999 2510 ns · raw p999 8297 ns · max 3077 ns · stalls 20 |
 
-5 次独立运行全部通过，逐次 p99 为 1112 / 1152 / 1154 / 1155 / 1195 ns（均低于 2 µs）。
+5 次独立运行全部通过，逐次 p99 为 1071 / 1148 / 1033 / 1197 / 965 ns（均低于 2 µs）；异步日志模块改造后 T2T 仍保持严格门限内，日志落盘不参与测量（热路径仅做无锁入队）。
 
 ```bash
 cmake -S . -B build-perf -DCMAKE_BUILD_TYPE=Release -DPITLANE_ENABLE_PERF=ON

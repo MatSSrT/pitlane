@@ -235,11 +235,11 @@ The project has exactly one standard T2T: the production `--mp` console topology
 
 Test environment: Ubuntu 20.04.6 LTS, kernel `5.4.0-216-generic`, unprivileged Docker container (`CapEff=0`); Intel Xeon E5-2667 v2 @ 3.30 GHz, 2 sockets × 8 physical cores (32 logical CPUs), NUMA 0-1, `powersave` governor, THP `madvise`, 0 hugepages, 64 KiB `RLIMIT_MEMLOCK`; GCC 9.4.0 `Release` (`-O3 -DNDEBUG`), `PITLANE_ENABLE_PERF=ON`, `LTO=ON`, `NATIVE=ON`, `RELAX_LATENCY/SANITIZE/PGO=OFF`. Full environment metadata is in [doc/benchmarks/t2t_baseline.json](doc/benchmarks/t2t_baseline.json).
 
-| Standard T2T | 2026-12-28 median (5 runs × 5 batches × 2000 samples) |
+| Standard T2T | 2026-12-29 median (5 runs × 5 batches × 2000 samples) |
 | --- | --- |
-| `t2t` | p50 379 ns · p90 526 ns · p99 1154 ns · p999 1918 ns · raw p999 5538 ns · max 2451 ns · stalls 6 |
+| `t2t` | p50 403 ns · p90 526 ns · p99 1071 ns · p999 2510 ns · raw p999 8297 ns · max 3077 ns · stalls 20 |
 
-All five independent runs passed; per-run p99 was 1112 / 1152 / 1154 / 1155 / 1195 ns (all below 2 µs).
+All five independent runs passed; per-run p99 was 1071 / 1148 / 1033 / 1197 / 965 ns (all below 2 µs). The async logging-module change keeps T2T inside the strict gates; log persistence is outside the measured span and the hot path only enqueues into the lock-free ring.
 
 ```bash
 cmake -S . -B build-perf -DCMAKE_BUILD_TYPE=Release -DPITLANE_ENABLE_PERF=ON

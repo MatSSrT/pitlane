@@ -59,7 +59,7 @@ t2t_meta scenario=t2t pinned_cpus=<csv>
 
 JSON schema 为 `pitlane-t2t-benchmark/2`，包含 `generated`、`git`（commit/branch/dirty）、`environment`（CPU 型号、逻辑 CPU、socket/物理核、NUMA、调频、THP/大页、`RLIMIT_MEMLOCK`、容器与 `CapEff`）、`build`（编译器、构建类型、PERF/RELAX/SANITIZE/NATIVE/LTO/PGO）、`standard`（分位/停顿/聚合定义）以及唯一 `result`（`passed`、逐运行逐批、`summary`、`worst_run`、`protocol`）。更新基线时重新运行同一命令写入 `doc/benchmarks/t2t_baseline.json`，并在下方记录表追加一行。
 
-## 4. 当前基线（2026-12-28，唯一标准 `t2t`）
+## 4. 当前基线（2026-12-29，唯一标准 `t2t`）
 
 - 主机/环境：Ubuntu 20.04.6 LTS，内核 `5.4.0-216-generic`，非特权 Docker 容器（`CapEff=0`）；Intel Xeon E5-2667 v2 @ 3.30 GHz，2 socket × 8 物理核（32 逻辑 CPU），NUMA 0-1；调频 `powersave`，THP `madvise`，显式大页 0，`RLIMIT_MEMLOCK` 64 KiB。未隔离核、未预留大页、未使用 `performance` 调频。
 - 构建：`Release`，GCC `9.4.0`（`-O3 -DNDEBUG`），`PITLANE_ENABLE_PERF=ON`、`LTO=ON`、`NATIVE=ON`、`RELAX_LATENCY=OFF`、`SANITIZE=OFF`、`PGO=OFF`。
@@ -67,7 +67,7 @@ JSON schema 为 `pitlane-t2t-benchmark/2`，包含 `generated`、`git`（commit/
 
 | 场景 | 运行×批×样本 | p50 (ns) | p90 (ns) | p99 (ns) | p999 (ns) | raw p999 (ns) | max (ns) | stalls（中位） | 结论 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `t2t` | 5 × 5 × 2000 | 379 | 526 | 1154 | 1918 | 5538 | 2451 | 6 | PASS |
+| `t2t` | 5 × 5 × 2000 | 403 | 526 | 1071 | 2510 | 8297 | 3077 | 20 | PASS |
 
 ## 5. 标准口径历史
 
@@ -81,3 +81,4 @@ JSON schema 为 `pitlane-t2t-benchmark/2`，包含 `generated`、`git`（commit/
 | 2026-12-28 | `t2t` 单读者环快路径（5×5×2000，10000 预热） | 448 ns | 1191 ns | 2770 ns | stalls 中位 9，`raw_p999` 5847 ns；直连分片环使用 `poll_single`/`ack_single_ready`（一次 state 加载，不再读 tail/need/ack/重复 state），引擎探针直接读取 `Quote::probe_t0`；p50 下降约 11%，p99 受主机抖动限制（逐次 1137–1286 ns） |
 | 2026-12-28 | `t2t` 显式排除 paper 行情转发（5×5×2000，10000 预热） | 443 ns | 1104 ns | 2825 ns | stalls 中位 7，`raw_p999` 4699 ns；T2T 探针模式跳过 `kPaperReader` 的 `desk->quotes` publish，生产非 T2T paper 转发路径不变；p50 448→443，p99 1191→1104；逐次 p99 2602/785/1179/1104/865 ns（1 次主机抖动 >2 µs） |
 | 2026-12-28 | `t2t` 剩余热路径强制显式 SIMD 拷贝/清零（5×5×2000，10000 预热） | 379 ns | 1154 ns | 1918 ns | stalls 中位 6，`raw_p999` 5538 ns；所有 ring 拷贝改用 `copy_bytes`，热点 `Intent`/`Quote`/`RmsReq` 初始化改用显式 `zero_bytes`；tag 模式 `publish`/`publish_probe` 绕过 claim/prepare/need 并直接 `blocked_tag`；移除下一槽位预取；引擎转发判断外提、去掉重复网关检查、OMS 不再清 `seen[]`；p999 2677→1918，共享主机噪声下 p50 360→379；逐次 p99 1112/1152/1154/1155/1195 ns；严格构建门限 2/5 µs |
+| 2026-12-29 | `t2t` 异步低延迟日志模块（5×5×2000，10000 预热） | 403 ns | 1071 ns | 2510 ns | stalls 中位 20，`raw_p999` 8297 ns；`WireLog` 改为无锁环热路径入队 + 后台批量 `write(2)` 落盘、warn/error 独立高优先级 lane、轮转与自观测（日志落盘不在 T2T 测量段内）；逐次 p99 1071/1148/1033/1197/965 ns，p999 中位 2510 ns，严格构建门限 2/5 µs 通过；基线 JSON 记录提交 `55ffb88` |
