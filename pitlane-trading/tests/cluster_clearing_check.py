@@ -257,6 +257,15 @@ class Cluster:
                 return row["ask"]
         return 0
 
+    def wait_quote_ask(self, name, timeout=8.0):
+        end = time.time() + timeout
+        while time.time() < end:
+            px = self.quote_ask(name)
+            if px > 0:
+                return px
+            time.sleep(0.1)
+        return 0
+
     def order(self, name, acct, px):
         return self.client.req("POST", "/api/order",
                                {"action": "new", "name": name, "side": 1, "qty": 1,
@@ -313,9 +322,9 @@ def main():
                 break
             time.sleep(0.1)
         check(ask1 > 0 and ask2 > 0, "quotes reached engine host: %s %s" % (ask1, ask2))
-        st, j = cl.order(1, "live-a", cl.quote_ask(1) + 1000)
+        st, j = cl.order(1, "live-a", cl.wait_quote_ask(1) + 1000)
         check(st == 200 and j.get("code") == 0, "place order live-a: %s" % j)
-        st, j = cl.order(2, "live-b", cl.quote_ask(2) + 1000)
+        st, j = cl.order(2, "live-b", cl.wait_quote_ask(2) + 1000)
         check(st == 200 and j.get("code") == 0, "place order live-b: %s" % j)
         ca = cl.wait_fill("live-a", 1)
         cb = cl.wait_fill("live-b", 1)
@@ -377,7 +386,7 @@ def main():
               "clearing restored after engine role restart: %s" % ca)
         check(ca.get("recon_diff") == 0 and cb.get("recon_diff") == 0,
               "recon clean after restart: %s / %s" % (ca.get("recon_diff"), cb.get("recon_diff")))
-        st, j = cl.order(1, "live-a", cl.quote_ask(1) + 1000)
+        st, j = cl.order(1, "live-a", cl.wait_quote_ask(1) + 1000)
         check(st == 200 and j.get("code") == 0, "place post-restart order: %s" % j)
         ca = cl.wait_fill("live-a", 2)
         check(ca.get("trades") == 2 and ca.get("recon_diff") == 0 and
@@ -399,7 +408,7 @@ def main():
                   "--ops-conf", os.path.join(cl.shared, "ops.conf"),
                   os.path.join(cl.shared, "live.conf")], "gw")
         time.sleep(1.0)
-        st, j = cl.order(2, "live-b", cl.quote_ask(2) + 1000)
+        st, j = cl.order(2, "live-b", cl.wait_quote_ask(2) + 1000)
         check(st == 200 and j.get("code") == 0, "place order after gateway daemon restart: %s" % j)
         cb = cl.wait_fill("live-b", 2)
         check(cb.get("trades") == 2 and cb.get("recon_diff") == 0 and
@@ -413,7 +422,7 @@ def main():
         # remaining quorum, then bring it back. The daemon must catch up on the
         # missed Intent (not skip it) and clearing must book the fill once.
         cl.stop("gw-consensus")
-        st, j = cl.order(1, "live-a", cl.quote_ask(1) + 1000)
+        st, j = cl.order(1, "live-a", cl.wait_quote_ask(1) + 1000)
         check(st == 200 and j.get("code") == 0, "place order while gateway daemon offline: %s" % j)
         time.sleep(0.8)
         ca = cl.clearing("live-a")
