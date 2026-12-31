@@ -421,7 +421,7 @@ book.apply(edits, 1);
 
 `SnapRing<T, Cap>` 是单写多读的快照环。头部恰好 64 字节；每格先放序号字，再放 `T`，格从偏移 64 开始。`publish` 在复制正文时将序号置为奇数，并在发布计数前进前再置回偶数。`read` 复制一条记录，若序号发生变化就重试。`snap_open` 建立映射，`snap_view` 校验魔数、版本、槽大小、步长和容量。其他语言的读者可映射同一文件，读取 `magic`、`version`、`slot_bytes`、`stride` 和 `cap`，无需 C++ 类型。
 
-`TscClock::calibrate` 在短窗口内采样 TSC 与 `CLOCK_MONOTONIC_RAW`，并写入 `CycleScale`。`now_ns` / `now_us` 只读取 `rdtsc`。`publish(Desk&, offset_us)` 在发布边界写入 desk 时钟；偏移只在边界处加一次，不进入测量区。`publish(UsSlot&)` 写入独立槽。
+`TickcClock::calibrate` 在短窗口内采样 TSC 与 `CLOCK_MONOTONIC_RAW`，并写入 `CycleScale`。`now_ns` / `now_us` 只读取 `rdtsc`。`publish(Desk&, offset_us)` 在发布边界写入 desk 时钟；偏移只在边界处加一次，不进入测量区。`publish(UsSlot&)` 写入独立槽。
 
 `TailBoard` 为每个 lane 维护一个等待直方图、一个间隔直方图、样本数、超预算数和最大周期。`tail_note` 记录样本，仅在跨过已装载触发线的那一次返回真；`tail_report` 给出分位。`TailTape<Cap>` 是小型事件 tape，可按需冻结，旁路程序读取最近事件时不会阻塞写端。
 
@@ -438,6 +438,8 @@ book.apply(edits, 1);
 `MboTapeWriter` / `MboTapeReader` 把 `SameEvent` 事件带按 64 字节头、定长块和提交记录落盘；提交版本不可变，截断或半写尾部会被拒绝而不是猜读。`append` 拒绝本地时间回退或早于交易所时间的行，`replay` 以 128 行一批把某个版本直接交给 `SameSession`。`mbo_snapshot_rows` 从事件带中抽取某个标的的 L3 快照行，`MboJoin` 按快照序号丢弃已经并入快照的增量 `MboNote`，因此晚加入的策略可以从快照加后续逐笔开始，而不会重放旧消息。
 
 `book/replay_profile.hpp` 定义固定且确定性的 `equity_mbo_v1` 事件模式：`ReplayProfile`（种子、事件数、42/33/12/13 的 add/cancel/modify/trade 比例、burst/normal/quiet 到达间隔、全成/部成与价格/数量范围）、SplitMix64 `ReplayRng`、`replay_next_gap_us`，以及 `replay_generate(profile, events, summary)`；生成时用 shadow `OrderBook` 校验每个事件合法，输出 `ReplaySummary` 和 FNV `stream_checksum`/`final_state_checksum`。`pitlane_book_bench` 回放真实 `.mbo` tape（`--mbo-tape`）或该 profile，分别统计 mutation（`add`/`cancel`/`modify`/`trade`）和 query（`best`/`depth`/`metrics`/`level`，默认每次 mutation 后两次 query），校验 invariant、零拒绝、比例、校验和、tape roundtrip 与 p99 门限；`scripts/book_bench.py` 采集并比较 [doc/benchmarks/book_baseline.json](benchmarks/book_baseline.json)。协议与实测数据见 [BOOK_BENCHMARK_CN.md](BOOK_BENCHMARK_CN.md)。
+
+`tickcol/` 头文件实现可选的行情列式数据层（详见 [TICKCOL_CN.md](TICKCOL_CN.md)，`PITLANE_ENABLE_TICKCOL=ON` 时提供 `pitlane_tickcol` 目标）：`tickcol/schema.hpp`（整数定点 schema 与 quote/bar/统计 schema）、`tickcol/columnar.hpp`（64 字节对齐的 `TickBuffer`/`TickFrame`/`TickFrameView`）、`tickcol/store.hpp`（`TickStoreWriter`/`TickStoreReader`：自描述列式 `.tkc` 文件，每块每列 zstd 压缩并从 `libzstd.so.1` 动态加载、缺失即显式失败，不可变 commit 版本、追加重开并拒绝时间戳回退、列投影与闭区间时间范围跳块、payload FNV 读取校验 fail-closed 与读写缓冲复用，`tickcol_store_path` 分区路径）、`tickcol/ops.hpp`（`tickcol_slice_bounds`、`tickcol_bars`、`tickcol_sma`、`tickcol_ema`、`tickcol_quote_stats`）、`tickcol/tensor.hpp`（`TickFeatureBuilder`/`TickTensor` float32 行主序特征、可复用 `scratch` 构建缓冲及 NumPy `.npy` 导出）、`tickcol/raw_ingest.hpp`（mmap 原始 quote `I64x8`/`I32x6` 布局、`TickRawDecoderTable` 自定义布局注册、`open_custom`/`append_raw`、严格非递减交易所时间戳、零拷贝列槽写入）、`tickcol/engine.hpp`（`TickEngine` 无锁发布前缀表，`append_row`/`append_frame`/`append_decoded`）以及 `tickcol/replica.hpp`（基于 `ReplicaLog` 的 `TickReplicaSet` 异步/半同步行日志复制）。`pitlane-trading/tickcol_research.hpp` 为控制台可选桥接（`TickResearchPipeline`，`PITLANE_TRADING_TICKCOL=ON`，测试 `trading_tickcol_research`）。`pitlane_tickcol_bench` 与 `scripts/tickcol_bench.py` 对固定模式混合负载做度量与基线门禁，基线见 [doc/benchmarks/tickcol_baseline.json](benchmarks/tickcol_baseline.json)。
 
 `QueueCfg` / `queue_plan` 是队列感知的被动单决策：给定前方数量、剩余量和双边最优价，返回持有、向盘口改价或撤单；改价不会穿过对手价，也不会低于最小边际。传入 `OrderBook` 和本地方案编号时，`queue_plan` 用 `ahead` 读取真实队位。`VenueBooks` 为每个柜台保存一本 `OrderBook`，汇总最优价与合并深度，并把每个在线柜台转成 `VenueTop` 交给 SOR；`attach` 可同时给出费率与延迟惩罚（bps），停机柜台用一个标志跳过，恢复后无需重建书。`VenueBooks::Caps`（venues、ticks、orders、levels、depth）在第一次 `attach` 前为所有柜台簿统一设定软容量；已有柜台挂接后 `set_caps` 拒绝修改，`caps()` 返回当前值。
 
@@ -718,6 +720,15 @@ tape = lib.pl_tape_open(b"run/tape.plt")
 | `book/mbo.hpp` | 逐单盘口构建器（`MboBook`） |
 | `book/orderbook.hpp` | 逐笔重建的满深度价格-时间优先订单簿（`OrderBook`、`BookMetrics`） |
 | `book/replay_profile.hpp` | 固定确定性 `equity_mbo_v1` 逐单事件模式、生成器与 FNV 指纹（`ReplayProfile`、`replay_generate`） |
+| `tickcol/schema.hpp` | 整数定点列 schema 及 quote/bar/统计 schema（`TickSchema`、`tickcol_quote_schema`） |
+| `tickcol/columnar.hpp` | 64 字节对齐列式帧、视图与 FNV 校验和（`TickFrame`、`TickFrameView`） |
+| `tickcol/store.hpp` | 自描述 zstd 块压缩列存，追加版本/列投影/时间范围读取（`TickStoreWriter`、`TickStoreReader`） |
+| `tickcol/block_codec.hpp` | 动态加载 libzstd.so.1 的块编解码器，缺失显式失败（`TickZstdCodec`） |
+| `tickcol/ops.hpp` | 列式切片/OHLCV/SMA/EMA/盘口统计算子（`tickcol_bars`、`tickcol_sma`、`tickcol_ema`、`tickcol_quote_stats`） |
+| `tickcol/tensor.hpp` | 具名 float32 特征张量、scratch 复用构建与 `.npy` 导出（`TickFeatureBuilder`、`TickTensor`） |
+| `tickcol/raw_ingest.hpp` | mmap 原始行情转码、自定义布局（`TickRawDecoderTable`）、严格时间戳与零拷贝写入引擎（`TickRawQuoteReader`） |
+| `tickcol/engine.hpp` | 无锁发布前缀内存列引擎（`TickEngine`） |
+| `tickcol/replica.hpp` | 基于 `ReplicaLog` 的行日志异步/半同步副本应用（`TickReplicaSet`） |
 | `book/venue_book.hpp` | 多柜台 L3 簿合并、最优价/深度归属与 SOR 计划（`VenueBooks`） |
 | `book/kernel_lane.hpp` | 由 `MatchingKernel` 驱动的回测通道：行情注入合成当日单，策略意图进入撮合，成交以 desk 回报发布（`KernelLane`） |
 | `order/queue_policy.hpp` | 被动单队位决策：持有、改价或撤单（`QueueCfg` / `queue_plan`） |

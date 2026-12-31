@@ -92,6 +92,24 @@ jobs:
           # mismatch aborts every ASan process at exit.
           ASAN_OPTIONS: detect_leaks=0:alloc_dealloc_mismatch=0
 
+  tickcol_off:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure core without the optional tickcol module
+        run: |
+          cmake -S . -B build-no-ts \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DPITLANE_NATIVE=OFF \
+            -DPITLANE_LTO=OFF \
+            -DPITLANE_BUILD_TESTS=OFF \
+            -DPITLANE_BUILD_TRADING=OFF \
+            -DPITLANE_BUILD_SHARED=OFF \
+            -DPITLANE_BUILD_CAPI=OFF \
+            -DPITLANE_ENABLE_TICKCOL=OFF
+      - name: Build core
+        run: cmake --build build-no-ts -j$(nproc) --target pitlane
+
   docs:
     runs-on: ubuntu-22.04
     steps:
@@ -187,14 +205,17 @@ jobs:
         run: |
           cat > /tmp/consume.cpp <<'EOF'
           #include <pitlane/version.hpp>
-          int main() { return pitlane::kVersionMajor >= 1 ? 0 : 1; }
+          #include <pitlane/tickcol/schema.hpp>
+          int main() {
+              return pitlane::kVersionMajor >= 1 && pitlane::tickcol_quote_schema().ncols == 8 ? 0 : 1;
+          }
           EOF
           cat > /tmp/CMakeLists.txt <<'EOF'
           cmake_minimum_required(VERSION 3.16)
           project(consume LANGUAGES CXX)
           find_package(pitlane REQUIRED)
           add_executable(consume /tmp/consume.cpp)
-          target_link_libraries(consume PRIVATE pitlane::pitlane)
+          target_link_libraries(consume PRIVATE pitlane::pitlane_tickcol)
           EOF
           cmake -S /tmp -B /tmp/build -DCMAKE_PREFIX_PATH=$PWD/prefix
           cmake --build /tmp/build

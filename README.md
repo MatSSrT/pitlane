@@ -263,6 +263,19 @@ cmake --build build -j --target pitlane_book_bench
 python3 scripts/book_bench.py --build build --runs 5
 ```
 
+### Columnar market-data layer (tickcol)
+
+`tickcol/` provides the optional columnar market-data layer outlined in [doc/TICKCOL.md](doc/TICKCOL.md): a self-describing zstd-block columnar file store (`TickStoreWriter/Reader`) with per market/instrument/frequency partition paths, append versions, column projection, time-range block skipping and fail-closed payload hash/corruption checks; 64-byte-aligned `TickFrame`/`TickFrameView` and a lock-free published-prefix `TickEngine`; in-library operators (`tickcol_bars`, `tickcol_sma`, `tickcol_ema`, `tickcol_quote_stats`); standardized feature tensors (`TickFeatureBuilder`/`TickTensor`, `.npy` export, reusable build scratch); memory-mapped raw quote transcode with strict exchange timestamps, zero-copy column writes (`I64x8`/`I32x6`) and custom venue layouts via `TickRawDecoderTable`; and `TickReplicaSet` async/semi-sync row-log replication over the existing `ReplicaLog`. `PITLANE_ENABLE_TICKCOL` (default ON) creates the `pitlane_tickcol` interface target that carries the zstd `dl` dependency; core `pitlane` no longer links `dl`, and `-DPITLANE_ENABLE_TICKCOL=OFF` builds core/trading without the module. `pitlane-trading/tickcol_research.hpp` provides the optional `TickResearchPipeline` bridge (`DepthSnap`/`RawFrame` to canonical quotes, engine/store append, bars/stats/features) covered by `trading_tickcol_research`. `pitlane_tickcol_bench` validates it on quotes projected from the fixed `equity_mbo_v1` profile (or `--raw-file`) with a 1:2 mixed write/query load, zstd store roundtrip/projection/range and raw pump; `scripts/tickcol_bench.py` records/gates [doc/benchmarks/tickcol_baseline.json](doc/benchmarks/tickcol_baseline.json). CPU kernels and contiguous tensor/`.npy` outputs are included; CUDA/GDRCopy runtime support is a separate optional target for GPU hosts.
+
+```bash
+cmake --build build -j --target pitlane_test_tickcol pitlane_trading_test_tickcol_research pitlane_tickcol_bench
+./build/pitlane_test_tickcol && ./build/pitlane_trading_test_tickcol_research
+python3 scripts/tickcol_bench.py --build build --runs 5
+cmake -S . -B build-no-tickcol -DCMAKE_BUILD_TYPE=Release -DPITLANE_ENABLE_TICKCOL=OFF \
+    -DPITLANE_BUILD_TESTS=OFF -DPITLANE_BUILD_TRADING=OFF -DPITLANE_BUILD_SHARED=OFF -DPITLANE_BUILD_CAPI=OFF
+cmake --build build-no-tickcol -j --target pitlane
+```
+
 The default build uses `-O3`, LTO, `-march=native`, the no-runtime flags in `CMakeLists.txt` (`-fno-exceptions`, `-fno-rtti`, `-fno-semantic-interposition`, `-fno-plt`, `-fno-stack-protector`, `-fno-threadsafe-statics`, `-ffp-contract=fast`, `-fno-math-errno`), a 256-bit auto-vectorization cap (`-mprefer-vector-width=256`, `-mno-avx512f`), and now-bound RELRO linking (`-z now -z relro`). Use `-DPITLANE_NATIVE=OFF` and `-DPITLANE_LTO=OFF` for another CPU or a toolchain without IPO. Profile-guided builds cover the core library, `pitlane_trading`, the CTP adapter, tests, and the bench; reuse one build tree so GCC finds the `.gcda` files:
 
 ```sh

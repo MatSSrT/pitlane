@@ -114,6 +114,42 @@
 <td>固定确定性 <code>equity_mbo_v1</code> 逐单事件模式、生成器与 FNV 指纹（<code>ReplayProfile</code>、<code>replay_generate</code>）</td>
 </tr>
 <tr>
+<td><code>tickcol/schema.hpp</code></td>
+<td>整数定点列 schema 及 quote/bar/统计 schema（<code>TickSchema</code>、<code>tickcol_quote_schema</code>）</td>
+</tr>
+<tr>
+<td><code>tickcol/columnar.hpp</code></td>
+<td>64 字节对齐列式帧、视图与 FNV 校验和（<code>TickFrame</code>、<code>TickFrameView</code>）</td>
+</tr>
+<tr>
+<td><code>tickcol/store.hpp</code></td>
+<td>自描述 zstd 块压缩列存，追加版本/列投影/时间范围读取（<code>TickStoreWriter</code>、<code>TickStoreReader</code>）</td>
+</tr>
+<tr>
+<td><code>tickcol/block_codec.hpp</code></td>
+<td>动态加载 libzstd.so.1 的块编解码器，缺失显式失败（<code>TickZstdCodec</code>）</td>
+</tr>
+<tr>
+<td><code>tickcol/ops.hpp</code></td>
+<td>列式切片/OHLCV/SMA/EMA/盘口统计算子（<code>tickcol_bars</code>、<code>tickcol_sma</code>、<code>tickcol_ema</code>、<code>tickcol_quote_stats</code>）</td>
+</tr>
+<tr>
+<td><code>tickcol/tensor.hpp</code></td>
+<td>具名 float32 特征张量、scratch 复用构建与 <code>.npy</code> 导出（<code>TickFeatureBuilder</code>、<code>TickTensor</code>）</td>
+</tr>
+<tr>
+<td><code>tickcol/raw_ingest.hpp</code></td>
+<td>mmap 原始行情转码、自定义布局（<code>TickRawDecoderTable</code>）、严格时间戳与零拷贝写入引擎（<code>TickRawQuoteReader</code>）</td>
+</tr>
+<tr>
+<td><code>tickcol/engine.hpp</code></td>
+<td>无锁发布前缀内存列引擎（<code>TickEngine</code>）</td>
+</tr>
+<tr>
+<td><code>tickcol/replica.hpp</code></td>
+<td>基于 <code>ReplicaLog</code> 的行日志异步/半同步副本应用（<code>TickReplicaSet</code>）</td>
+</tr>
+<tr>
 <td><code>book/venue_book.hpp</code></td>
 <td>多柜台 L3 簿合并、最优价/深度归属与 SOR 计划（<code>VenueBooks</code>）</td>
 </tr>

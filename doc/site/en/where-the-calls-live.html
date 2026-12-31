@@ -114,6 +114,42 @@
 <td>Fixed deterministic <code>equity_mbo_v1</code> MBO event profile, generator, and FNV fingerprints (<code>ReplayProfile</code>, <code>replay_generate</code>)</td>
 </tr>
 <tr>
+<td><code>tickcol/schema.hpp</code></td>
+<td>Integer fixed-point column schemas, quote/bar/stat schemas (<code>TickSchema</code>, <code>tickcol_quote_schema</code>)</td>
+</tr>
+<tr>
+<td><code>tickcol/columnar.hpp</code></td>
+<td>64-byte-aligned columnar frame, views and FNV checksums (<code>TickFrame</code>, <code>TickFrameView</code>)</td>
+</tr>
+<tr>
+<td><code>tickcol/store.hpp</code></td>
+<td>Self-describing zstd-block columnar store with append versions/projection/time range (<code>TickStoreWriter</code>, <code>TickStoreReader</code>)</td>
+</tr>
+<tr>
+<td><code>tickcol/block_codec.hpp</code></td>
+<td>Dynamic libzstd.so.1 block codec with explicit failure (<code>TickZstdCodec</code>)</td>
+</tr>
+<tr>
+<td><code>tickcol/ops.hpp</code></td>
+<td>Columnar slice/bars/SMA/EMA/quote-stat operators (<code>tickcol_bars</code>, <code>tickcol_sma</code>, <code>tickcol_ema</code>, <code>tickcol_quote_stats</code>)</td>
+</tr>
+<tr>
+<td><code>tickcol/tensor.hpp</code></td>
+<td>Named float32 feature tensor, reusable scratch builds and <code>.npy</code> export (<code>TickFeatureBuilder</code>, <code>TickTensor</code>)</td>
+</tr>
+<tr>
+<td><code>tickcol/raw_ingest.hpp</code></td>
+<td>Memory-mapped raw quote transcode, custom layouts (<code>TickRawDecoderTable</code>), strict timestamps, zero-copy engine writes (<code>TickRawQuoteReader</code>)</td>
+</tr>
+<tr>
+<td><code>tickcol/engine.hpp</code></td>
+<td>Lock-free published-prefix in-memory column engine (<code>TickEngine</code>)</td>
+</tr>
+<tr>
+<td><code>tickcol/replica.hpp</code></td>
+<td>Row-log async/semi-sync replica apply over <code>ReplicaLog</code> (<code>TickReplicaSet</code>)</td>
+</tr>
+<tr>
 <td><code>book/venue_book.hpp</code></td>
 <td>Multi-venue L3 merge, touch/depth attribution, and SOR plan (<code>VenueBooks</code>)</td>
 </tr>

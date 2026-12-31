@@ -181,6 +181,18 @@ Hot-path latency probes and the performance tests are off by default; add
 `perf`/`perf_shared`/`trading_bench`, and register `trading_t2t_mp` (the
 multi-process topology T2T test in `tests/t2t_mp_check.cpp`).
 
+### Columnar market-data research integration (tickcol, optional)
+
+The optional `tickcol_research.hpp` header bridges `RawFrame`/`DepthSnap` into the
+`pitlane_tickcol` columnar market-data layer (enabled by
+`PITLANE_ENABLE_TICKCOL=ON`). `tickcol_quote_from_depth_snap` and
+`tickcol_quote_from_raw_frame` convert snapshots into canonical quote rows;
+`TickResearchPipeline` validates monotonic timestamps and capacity, appends once
+to `TickEngine` and optionally mirrors the same rows to a `.tkc` store, and serves
+bars/quote stats/feature tensors (`.npy`). Configure with
+`-DPITLANE_TRADING_TICKCOL=OFF` (or `-DPITLANE_ENABLE_TICKCOL=OFF`) to omit it; the
+optional `trading_tickcol_research` test runs with `ctest` when registered.
+
 ## Run
 
 ```bash

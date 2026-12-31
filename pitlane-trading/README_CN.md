@@ -127,6 +127,10 @@ cmake --build build-trading -j
 
 独立配置只构建库：其测试、共享库和 C ABI 均关闭。使用 `-DPITLANE_TRADING_BUILD_TESTS=ON` 打开控制台自身的检查，并运行 `ctest --test-dir build-trading`。热路径延迟探针和性能测试默认关闭；加 `-DPITLANE_ENABLE_PERF=ON` 才会编译 `PITLANE_LATENCY_PROBES`，启用 `perf`/`perf_shared`/`trading_bench`，并注册多进程拓扑 T2T 测试 `trading_t2t_mp`（`tests/t2t_mp_check.cpp`，标准口径见 [../doc/T2T_BENCHMARK_CN.md](../doc/T2T_BENCHMARK_CN.md)）。
 
+### 可选行情列式研究集成（tickcol）
+
+可选头文件 `tickcol_research.hpp` 将 `RawFrame`/`DepthSnap` 接入 `pitlane_tickcol` 行情列式数据层（由 `PITLANE_ENABLE_TICKCOL=ON` 启用）。`tickcol_quote_from_depth_snap` 与 `tickcol_quote_from_raw_frame` 把快照转为 canonical quote 行；`TickResearchPipeline` 校验时间戳单调性与容量，单次写入 `TickEngine` 并在启用时把相同行镜像写入 `.tkc` 列存，再提供 bars/盘口统计/特征张量（`.npy`）。使用 `-DPITLANE_TRADING_TICKCOL=OFF`（或 `-DPITLANE_ENABLE_TICKCOL=OFF`）可关闭；注册时 `ctest` 会运行可选测试 `trading_tickcol_research`。
+
 ## 运行
 
 ```bash

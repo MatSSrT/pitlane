@@ -39,6 +39,7 @@ option(PITLANE_BUILD_SHARED "Build libpitlane.so in addition to the static libra
 option(PITLANE_BUILD_TESTS "Build area tests and the latency program" ON)
 option(PITLANE_BUILD_TRADING "Build the pitlane-trading trading console subproject" ON)
 option(PITLANE_BUILD_CAPI "Build the C ABI shared library" ON)
+option(PITLANE_ENABLE_TICKCOL "Build the optional tickcol columnar market-data module (pitlane_tickcol)" ON)
 option(PITLANE_BUILD_PYTHON "Register the optional Python ctypes smoke test" OFF)
 option(PITLANE_NATIVE "Emit code for the build-host CPU (-march=native)" ON)
 option(PITLANE_LTO "Enable link-time optimization across translation units" ON)
@@ -145,6 +146,26 @@ if(PITLANE_BUILD_SHARED)
     list(APPEND PITLANE_INSTALL_TARGETS pitlane_shared)
 endif()
 
+# Optional embedded tickcol columnar market-data module. Headers stay in
+# include/pitlane/tickcol; consumers explicitly link pitlane_tickcol so the core
+# trading library has no zstd/dlopen, float-tensor or research dependency.
+if(PITLANE_ENABLE_TICKCOL)
+    add_library(pitlane_tickcol INTERFACE)
+    target_include_directories(pitlane_tickcol INTERFACE
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+    target_compile_features(pitlane_tickcol INTERFACE cxx_std_17)
+    target_link_libraries(pitlane_tickcol INTERFACE pitlane Threads::Threads ${CMAKE_DL_LIBS})
+    set_target_properties(pitlane_tickcol PROPERTIES EXPORT_NAME pitlane_tickcol)
+    list(APPEND PITLANE_INSTALL_TARGETS pitlane_tickcol)
+    if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+        set(PITLANE_ENABLE_TICKCOL ${PITLANE_ENABLE_TICKCOL} PARENT_SCOPE)
+    endif()
+    message(STATUS "pitlane: optional tickcol module enabled (pitlane_tickcol)")
+else()
+    message(STATUS "pitlane: optional tickcol module disabled (pitlane_tickcol)")
+endif()
+
 set(PITLANE_AREAS clear desk book match order time study strat util host net oms factor alloc ops cluster verify)
 set(PITLANE_SAN_TARGETS pitlane)
 
@@ -225,7 +246,8 @@ if(PITLANE_BUILD_TRADING AND NOT PITLANE_TRADING_STANDALONE)
             pitlane_trading_test_maker_venue pitlane_trading_test_signal
             pitlane_trading_test_link pitlane_trading_test_xtp pitlane_trading_test_local_gw
             pitlane_trading_test_federation pitlane_trading_test_pull_staged pitlane_trading_test_hot_conf
-            pitlane_trading_test_cluster_hot pitlane_trading_test_t2t_mp pitlane_trading_test_parquet)
+            pitlane_trading_test_cluster_hot pitlane_trading_test_t2t_mp pitlane_trading_test_parquet
+            pitlane_trading_test_tickcol_research)
         if(TARGET ${_trading_target})
             list(APPEND PITLANE_SAN_TARGETS ${_trading_target})
         endif()
@@ -257,6 +279,18 @@ if(PITLANE_BUILD_TESTS AND BUILD_TESTING)
     add_test(NAME ops_monitor COMMAND pitlane_test_ops_monitor)
     list(APPEND PITLANE_SAN_TARGETS pitlane_test_ops_monitor)
 
+    if(PITLANE_ENABLE_TICKCOL AND TARGET pitlane_tickcol)
+        add_executable(pitlane_test_tickcol tests/tickcol/check.cpp)
+        target_link_libraries(pitlane_test_tickcol PRIVATE pitlane_tickcol)
+        target_compile_options(pitlane_test_tickcol PRIVATE ${PITLANE_WARN_FLAGS} ${PITLANE_OPT_FLAGS})
+        if(PITLANE_PGO_LINK)
+            target_link_options(pitlane_test_tickcol PRIVATE ${PITLANE_PGO_LINK})
+        endif()
+        pitlane_lto(pitlane_test_tickcol)
+        add_test(NAME tickcol COMMAND pitlane_test_tickcol)
+        list(APPEND PITLANE_SAN_TARGETS pitlane_test_tickcol)
+    endif()
+
     # Deterministic MBO replay and L3 book mutation/query benchmark. Kept
     # outside PITLANE_ENABLE_PERF so the correctness, mix and baseline gates
     # run in every test build; scripts/book_bench.py records the reference
@@ -277,6 +311,25 @@ if(PITLANE_BUILD_TESTS AND BUILD_TESTING)
     add_test(NAME book_bench COMMAND pitlane_book_bench --events 20000 --warmup 2000 --quiet)
     set_tests_properties(book_bench PROPERTIES RUN_SERIAL TRUE)
     list(APPEND PITLANE_SAN_TARGETS pitlane_book_bench)
+
+    if(PITLANE_ENABLE_TICKCOL AND TARGET pitlane_tickcol)
+        add_executable(pitlane_tickcol_bench tests/tickcol/bench.cpp)
+        target_link_libraries(pitlane_tickcol_bench PRIVATE pitlane_tickcol)
+        target_compile_options(pitlane_tickcol_bench PRIVATE ${PITLANE_WARN_FLAGS} ${PITLANE_OPT_FLAGS})
+        if(PITLANE_RELAX_LATENCY)
+            target_compile_definitions(pitlane_tickcol_bench PRIVATE PITLANE_RELAX_LATENCY=1)
+        endif()
+        if(PITLANE_SANITIZE)
+            target_compile_definitions(pitlane_tickcol_bench PRIVATE PITLANE_SANITIZE=1)
+        endif()
+        if(PITLANE_PGO_LINK)
+            target_link_options(pitlane_tickcol_bench PRIVATE ${PITLANE_PGO_LINK})
+        endif()
+        pitlane_lto(pitlane_tickcol_bench)
+        add_test(NAME tickcol_bench COMMAND pitlane_tickcol_bench --events 10000 --quiet)
+        set_tests_properties(tickcol_bench PROPERTIES RUN_SERIAL TRUE)
+        list(APPEND PITLANE_SAN_TARGETS pitlane_tickcol_bench)
+    endif()
 
     if(PITLANE_ENABLE_PERF)
         add_executable(pitlane_perf tests/time/perf.cpp)
@@ -304,6 +357,18 @@ if(PITLANE_BUILD_TESTS AND BUILD_TESTING)
             add_test(NAME ${area}_shared COMMAND pitlane_test_${area}_shared)
             list(APPEND PITLANE_SAN_TARGETS pitlane_test_${area}_shared)
         endforeach()
+
+        if(PITLANE_ENABLE_TICKCOL AND TARGET pitlane_tickcol)
+            add_executable(pitlane_test_tickcol_shared tests/tickcol/check.cpp)
+            target_link_libraries(pitlane_test_tickcol_shared PRIVATE pitlane_shared Threads::Threads ${CMAKE_DL_LIBS})
+            target_compile_options(pitlane_test_tickcol_shared PRIVATE ${PITLANE_WARN_FLAGS} ${PITLANE_OPT_FLAGS})
+            if(PITLANE_PGO_LINK)
+                target_link_options(pitlane_test_tickcol_shared PRIVATE ${PITLANE_PGO_LINK})
+            endif()
+            pitlane_lto(pitlane_test_tickcol_shared)
+            add_test(NAME tickcol_shared COMMAND pitlane_test_tickcol_shared)
+            list(APPEND PITLANE_SAN_TARGETS pitlane_test_tickcol_shared)
+        endif()
 
         if(PITLANE_ENABLE_PERF)
             add_executable(pitlane_perf_shared tests/time/perf.cpp)

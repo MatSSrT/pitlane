@@ -304,6 +304,19 @@ cmake --build build -j --target pitlane_book_bench
 python3 scripts/book_bench.py --build build --runs 5
 ```
 
+### 行情列式数据层（tickcol）
+
+`tickcol/` 提供可选的行情列式数据层（详见 [doc/TICKCOL_CN.md](doc/TICKCOL_CN.md)）：自描述 zstd 块压缩列存（`TickStoreWriter/Reader`，按市场/标的/频率分区、追加版本、列投影与时间范围跳块、payload 哈希/损坏/截断 fail-closed、块前缀单次读与整块 payload 缓冲复用）、64 字节对齐的 `TickFrame`/`TickFrameView` 与无锁发布前缀 `TickEngine`、库内算子（`tickcol_bars`、`tickcol_sma`、`tickcol_ema`、`tickcol_quote_stats`）、标准化特征张量（`TickFeatureBuilder`/`TickTensor`，可写 `.npy`，支持复用 scratch）、mmap 原始行情严格原始时间戳零拷贝转码（`I64x8`/`I32x6`，并可通过 `TickRawDecoderTable` 注册自定义交易所布局）以及基于既有 `ReplicaLog` 的 `TickReplicaSet` 异步/半同步复制语义。`PITLANE_ENABLE_TICKCOL`（默认 ON）创建携带 zstd `dl` 依赖的 `pitlane_tickcol` 接口目标；核心 `pitlane` 不再链接 `dl`，`-DPITLANE_ENABLE_TICKCOL=OFF` 可在不构建该模块时编译核心/交易项目。`pitlane-trading/tickcol_research.hpp` 提供可选的 `TickResearchPipeline`（`DepthSnap`/`RawFrame` 转 canonical quote、写引擎/列存、bars/盘口统计/特征张量），由 `trading_tickcol_research` 覆盖。`pitlane_tickcol_bench` 使用固定 `equity_mbo_v1` 投影行情（或 `--raw-file`）验证 1 写:2 查混合负载、zstd 列存读/投影/范围与原始转码；`scripts/tickcol_bench.py` 记录并门禁 [doc/benchmarks/tickcol_baseline.json](doc/benchmarks/tickcol_baseline.json)。当前包含 CPU 内核与连续张量/`.npy` 输出；CUDA/GDRCopy 运行时作为独立可选目标面向 GPU 主机。
+
+```bash
+cmake --build build -j --target pitlane_test_tickcol pitlane_trading_test_tickcol_research pitlane_tickcol_bench
+./build/pitlane_test_tickcol && ./build/pitlane_trading_test_tickcol_research
+python3 scripts/tickcol_bench.py --build build --runs 5
+cmake -S . -B build-no-tickcol -DCMAKE_BUILD_TYPE=Release -DPITLANE_ENABLE_TICKCOL=OFF \
+    -DPITLANE_BUILD_TESTS=OFF -DPITLANE_BUILD_TRADING=OFF -DPITLANE_BUILD_SHARED=OFF -DPITLANE_BUILD_CAPI=OFF
+cmake --build build-no-tickcol -j --target pitlane
+```
+
 默认构建使用 `-O3`、LTO、`-march=native`，以及 `CMakeLists.txt` 中的无运行时开销选项（`-fno-exceptions`、`-fno-rtti`、`-fno-semantic-interposition`、`-fno-plt`、`-fno-stack-protector`、`-fno-threadsafe-statics`、`-ffp-contract=fast`、`-fno-math-errno`），自动向量化上限为 256 位（`-mprefer-vector-width=256`、`-mno-avx512f`），链接使用 `-z now -z relro`。换 CPU 或工具链不支持 IPO 时用 `-DPITLANE_NATIVE=OFF` 与 `-DPITLANE_LTO=OFF`。配置指导优化（PGO）覆盖核心库、`pitlane_trading`、CTP 适配器、测试与 bench；两次构建必须复用同一个构建目录，GCC 才能找到 `.gcda`：
 
 ```sh
