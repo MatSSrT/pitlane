@@ -5,6 +5,7 @@
 // The same probes, histograms, and lap helpers are checked here, then used to time the library.
 
 #include "pitlane/pitlane.hpp"
+#include "pitlane/book/replay_profile.hpp"
 #include "pitlane/feed/mbo_feed.hpp"
 
 #include <chrono>
@@ -415,38 +416,49 @@ inline bool calibrate_short(pitlane::CycleScale& scale) noexcept {
 
 inline void time_feed() {
     pitlane::feed::MboFeed feed;
-    uint64_t next_id = 1;
+    constexpr int kBurst = 200000;
+    pitlane::ReplayProfile prof;
+    prof.events = kBurst + 12000;
+    std::vector<pitlane::BookEvent> stream;
+    pitlane::ReplaySummary stream_sum{};
+    if (!pitlane::replay_generate(prof, stream, stream_sum)) {
+        expect(false, "feed replay profile");
+        return;
+    }
+    size_t stream_at = 0;
     uint64_t seq = 1;
-    bool add_phase = true;
     uint64_t apply_fail = 0;
     auto step = [&] {
+        if (stream_at >= stream.size()) {
+            ++apply_fail;
+            return;
+        }
+        const pitlane::BookEvent& e = stream[stream_at++];
         pitlane::MboNote n{};
         n.name = 1;
         n.venue = 1;
-        n.id = next_id;
+        n.id = e.id;
         n.seq = seq++;
-        n.px = 1000000;
-        n.qty = 1;
-        n.side = 1;
-        n.act = add_phase ? static_cast<uint8_t>(pitlane::BookAct::Add)
-                          : static_cast<uint8_t>(pitlane::BookAct::Cancel);
-        n.stamp_us = 1000000;
+        n.px = e.px;
+        n.qty = e.qty;
+        n.side = e.side;
+        n.act = e.act;
+        n.stamp_us = e.ts_us;
         if (!feed.apply(n)) ++apply_fail;
-        if (!add_phase) ++next_id;
-        add_phase = !add_phase;
     };
 
     for (int i = 0; i < 256; ++i) step();
-    constexpr int kBurst = 200000;
     const auto burst_begin = std::chrono::steady_clock::now();
     for (int i = 0; i < kBurst; ++i) step();
     const auto burst_end = std::chrono::steady_clock::now();
     const uint64_t wall_ns = static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(burst_end - burst_begin).count());
     const double per_sec = wall_ns ? static_cast<double>(kBurst) * 1e9 / static_cast<double>(wall_ns) : 0.0;
-    std::printf("feed_apply burst=%d wall_ns=%llu rate=%.2fM/s fails=%llu\n", kBurst,
-                static_cast<unsigned long long>(wall_ns), per_sec / 1e6,
-                static_cast<unsigned long long>(apply_fail));
+    std::printf("feed_apply burst=%d wall_ns=%llu rate=%.2fM/s fails=%llu profile=%s events=%llu stream_fnv=%llu\n",
+                kBurst, static_cast<unsigned long long>(wall_ns), per_sec / 1e6,
+                static_cast<unsigned long long>(apply_fail), pitlane::ReplayProfile::kName,
+                static_cast<unsigned long long>(stream_sum.events),
+                static_cast<unsigned long long>(stream_sum.stream_checksum));
     expect(apply_fail == 0, "feed apply");
 
     pitlane::CycleScale scale{};

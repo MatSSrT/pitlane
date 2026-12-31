@@ -290,6 +290,20 @@ python3 scripts/t2t_bench.py --build build-perf --runs 5 --out doc/benchmarks/t2
 
 严格构建门限：p99 ≤ 2 µs、p999 ≤ 5 µs；共享/虚拟化主机或 sanitizer 构建使用 `-DPITLANE_RELAX_LATENCY=ON`（50 ms/100 ms）或 `-DPITLANE_SANITIZE=ON`。主机调优见 [doc/HOST_TUNING_CN.md](doc/HOST_TUNING_CN.md)。
 
+### 订单簿回放与 mutation/query 基准
+
+`pitlane_book_bench` 用真实 `.mbo` tape 回放（`--mbo-tape`）或固定版本化 `equity_mbo_v1` profile（`ReplayProfile`/`replay_generate`）测 L3 订单簿：固定种子、42/33/12/13 的 add/cancel/modify/trade 比例、burst/normal/quiet 到达间隔、近 touch 几何档位、全成/部成成交，以及 FNV stream/state/sink 指纹。基准同时度量写操作 mutation（`add`/`cancel`/`modify`/`trade`）和读操作 query（`best`/`depth`/`metrics`/`level`；默认每次 mutation 后 2 次 query，即 1:2），使用新增的一次遍历 `OrderBook::metrics`（`BookMetrics`：最优盘口、双边深度/档位数、价差、mid、买卖失衡 ppm），并对 invariant、零拒绝、事件/query 比例、tape roundtrip 与 p99 设门限（严格构建 mutation 1000 ns / query 500 ns；relax/sanitize 20 ms / 10 ms）。`pitlane_trading_bench` 的 `feed_apply` 也已改为同一 profile 流经 `MboFeed::apply`，替代原先的手工 add/cancel 循环。定义、协议、基线与历史见 [doc/BOOK_BENCHMARK_CN.md](doc/BOOK_BENCHMARK_CN.md)，机器可读基线在 [doc/benchmarks/book_baseline.json](doc/benchmarks/book_baseline.json)。
+
+| 操作（10 万事件 + 20 万 query，5 次运行中位数） | p50 ns | p99 ns |
+| --- | ---: | ---: |
+| `mutation_all`（add/modify/cancel/trade） | 29 | 53 |
+| `query_all`（best/depth/metrics/level） | 31 | 106 |
+
+```bash
+cmake --build build -j --target pitlane_book_bench
+python3 scripts/book_bench.py --build build --runs 5
+```
+
 默认构建使用 `-O3`、LTO、`-march=native`，以及 `CMakeLists.txt` 中的无运行时开销选项（`-fno-exceptions`、`-fno-rtti`、`-fno-semantic-interposition`、`-fno-plt`、`-fno-stack-protector`、`-fno-threadsafe-statics`、`-ffp-contract=fast`、`-fno-math-errno`），自动向量化上限为 256 位（`-mprefer-vector-width=256`、`-mno-avx512f`），链接使用 `-z now -z relro`。换 CPU 或工具链不支持 IPO 时用 `-DPITLANE_NATIVE=OFF` 与 `-DPITLANE_LTO=OFF`。配置指导优化（PGO）覆盖核心库、`pitlane_trading`、CTP 适配器、测试与 bench；两次构建必须复用同一个构建目录，GCC 才能找到 `.gcda`：
 
 ```sh

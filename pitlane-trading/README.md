@@ -666,15 +666,17 @@ deliver duplicates, short reordering, or the same sequence at different times.
   reordered= snapshots= p50_ns= p99_ns= max_ns=`. Latency is measured from the
   feed's monotonic nanosecond receive stamp to publish; tape replay stamps the
   current clock too, so event time never turns into a multi-second "latency".
-- `pitlane_trading_bench` adds a `feed_apply` burst rate (200k events) and
-  `feed_apply_lat_ns` p50/p99. `trading_mbo_feed` covers a 1M-event stress run,
-  A/B dedup/reordering, snapshot sequence recovery, bad frames, and a half frame
-  followed by a disconnect.
+- `pitlane_trading_bench` adds a `feed_apply` burst rate (200k events from the
+  fixed `equity_mbo_v1` replay profile, with `profile=` and `stream_fnv=`
+  fingerprint fields) and `feed_apply_lat_ns` p50/p99. `trading_mbo_feed` covers
+  a 1M-event stress run, A/B dedup/reordering, snapshot sequence recovery, bad
+  frames, and a half frame followed by a disconnect.
 - `sor_aggressive_buy/sell` now rank by `taker_fee_bps + latency_bps`; set the
   latency penalty through `VenueBooks::attach` so a one-tick-better slow venue
   does not jump ahead of a fast one.
-- `pitlane_trading_bench` adds a `feed_apply` burst rate (200k events) and
-  `feed_apply_lat_ns` p50/p99 as a wire-to-wire baseline.
+- `pitlane_trading_bench` adds a `feed_apply` burst rate (200k events from the
+  fixed `equity_mbo_v1` replay profile) and `feed_apply_lat_ns` p50/p99 as a
+  wire-to-wire baseline.
 
 Only the first subscribed instrument is used as the factor series; other
 instruments still connect and receive quotes.

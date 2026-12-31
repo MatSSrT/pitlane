@@ -351,7 +351,7 @@ tape quotes -> FactorPipeline (Momentum / OFI / ZScore) -> signal
 - `MboNote.venue` 携带柜台号，`VenueHub::on_note` 据此把事件路由到对应柜台簿；`venue=0` 表示主柜台。
 - `--mbo-venue` 和 `--mbo-tick` 指定没有显式柜台号时的默认路由与最小变动价位。
 - `summary` 输出 `feed events= quotes= gaps= resyncs= dropped= dups= reordered= snapshots= p50_ns= p99_ns= max_ns=`。延迟口径是 feed 收到事件的单调纳秒时钟到发布行情；tape 回放也取当前时钟，而不是事件时间，因此不会出现秒级的“假延迟”。
-- `pitlane_trading_bench` 额外输出 `feed_apply` 的吞吐（200k 事件）与 `feed_apply_lat_ns` 的 p50/p99；`trading_mbo_feed` 覆盖 100 万事件压力、双路去重/重排、快照序号恢复、错误帧和半包断线。
+- `pitlane_trading_bench` 额外输出 `feed_apply` 的吞吐（200k 事件，来自固定 `equity_mbo_v1` 回放模式，带 `profile=` 与 `stream_fnv=` 指纹字段）与 `feed_apply_lat_ns` 的 p50/p99；`trading_mbo_feed` 覆盖 100 万事件压力、双路去重/重排、快照序号恢复、错误帧和半包断线。
 - `sor_aggressive_buy/sell` 在有效价里同时计入 `taker_fee_bps` 和 `latency_bps`，`VenueBooks::attach` 可把柜台延迟惩罚一起配置，慢柜台不会因为一档更优价格而排到快柜台前面。
 
 只有第一个订阅的合约被用作因子序列；其他合约仍会连接并接收行情。

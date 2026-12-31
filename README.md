@@ -249,6 +249,20 @@ python3 scripts/t2t_bench.py --build build-perf --runs 5 --out doc/benchmarks/t2
 
 Strict-build gates: p99 ≤ 2 µs, p999 ≤ 5 µs; shared/virtualized hosts or sanitizer builds use `-DPITLANE_RELAX_LATENCY=ON` (50 ms/100 ms) or `-DPITLANE_SANITIZE=ON`; host tuning is in [doc/HOST_TUNING.md](doc/HOST_TUNING.md).
 
+### Order-book replay and mutation/query benchmark
+
+`pitlane_book_bench` benchmarks the L3 order book with real `.mbo` tape replay (`--mbo-tape`) or the fixed, versioned `equity_mbo_v1` profile (`ReplayProfile`/`replay_generate`): fixed seed, 42/33/12/13 add/cancel/modify/trade mix, burst/normal/quiet arrival gaps, geometric touch depth, full/partial trades, and deterministic FNV stream/state/sink fingerprints. It measures mutations (`add`/`cancel`/`modify`/`trade`) and queries (`best`/`depth`/`metrics`/`level`, default 2 queries per mutation, 1:2 mix), including the new one-pass `OrderBook::metrics` (`BookMetrics`: best, per-side depth/levels, spread, mid, imbalance ppm), and gates invariant, zero rejects, event/query mix, tape roundtrip, and p99 (1000 ns mutation / 500 ns query strict; 20 ms / 10 ms under relax/sanitize). `pitlane_trading_bench` `feed_apply` now replays the same profile through `MboFeed::apply` instead of an add/cancel loop. Definition, protocol, baseline, and history are in [doc/BOOK_BENCHMARK.md](doc/BOOK_BENCHMARK.md); the machine-readable baseline is [doc/benchmarks/book_baseline.json](doc/benchmarks/book_baseline.json).
+
+| Operation (100k events, 200k queries, 5-run median) | p50 ns | p99 ns |
+| --- | ---: | ---: |
+| `mutation_all` (add/modify/cancel/trade) | 29 | 53 |
+| `query_all` (best/depth/metrics/level) | 31 | 106 |
+
+```bash
+cmake --build build -j --target pitlane_book_bench
+python3 scripts/book_bench.py --build build --runs 5
+```
+
 The default build uses `-O3`, LTO, `-march=native`, the no-runtime flags in `CMakeLists.txt` (`-fno-exceptions`, `-fno-rtti`, `-fno-semantic-interposition`, `-fno-plt`, `-fno-stack-protector`, `-fno-threadsafe-statics`, `-ffp-contract=fast`, `-fno-math-errno`), a 256-bit auto-vectorization cap (`-mprefer-vector-width=256`, `-mno-avx512f`), and now-bound RELRO linking (`-z now -z relro`). Use `-DPITLANE_NATIVE=OFF` and `-DPITLANE_LTO=OFF` for another CPU or a toolchain without IPO. Profile-guided builds cover the core library, `pitlane_trading`, the CTP adapter, tests, and the bench; reuse one build tree so GCC finds the `.gcda` files:
 
 ```sh

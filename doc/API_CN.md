@@ -431,11 +431,13 @@ book.apply(edits, 1);
 
 `MboBook` 用固定槽保存活动委托，并用固定桶链按编号建立索引。`apply` 接受新增、修改、撤单和成交。`best`、`depth`、`qty_at` 与 `invariant` 从活动委托推导视图。`RouteBook::unbind` 解除一条绑定；`generation` 在每次真实变化时前进；`route_control` 解析 `strategy|algo` 控制文本。`StratEngine::routes` 应用这些控制，`pin_cpu` 在建图时为策略线程绑定 CPU。
 
-`OrderBook` 是从逐笔行情重建的满深度逐单订单簿。`add` / `modify` / `cancel` / `trade` 按委托编号应用柜台消息；成交回报不带编号时用 `trade_at` 按价位消耗 FIFO；`best`、`depth`、`qty_at`、`order`、`ahead` 同时给出价格优先与时间优先视图。价格域是固定 tick 窗口，用占用位图和摘要字定位最优价；每个价位是一条侵入式 FIFO 委托链；固定桶链编号表让改单、撤单和成交达到 O(1) 平均。`modify` 在同价减量时保留队位，在改价或增量时移到队尾。`load` 从 L3 快照重建（同侧最优价在前，同价按 FIFO），并可初始化 `SeqWatch`；`apply_ordered` 遇到序号缺口时拒绝消息且不改动簿。`OrderBook::Caps`（ticks、orders、levels）对模板存储做软限制；`set_caps` 仅在空簿时生效，`in_window` 判断价格是否在当前 tick 窗口内，`caps()` 返回生效上限。所有存储定长：无堆、无锁、无浮点。
+`OrderBook` 是从逐笔行情重建的满深度逐单订单簿。`add` / `modify` / `cancel` / `trade` 按委托编号应用柜台消息；成交回报不带编号时用 `trade_at` 按价位消耗 FIFO；`best`、`depth`、`qty_at`、`order`、`ahead` 同时给出价格优先与时间优先视图。价格域是固定 tick 窗口，用占用位图和摘要字定位最优价；每个价位是一条侵入式 FIFO 委托链；固定桶链编号表让改单、撤单和成交达到 O(1) 平均。`modify` 在同价减量时保留队位，在改价或增量时移到队尾。`load` 从 L3 快照重建（同侧最优价在前，同价按 FIFO），并可初始化 `SeqWatch`；`apply_ordered` 遇到序号缺口时拒绝消息且不改动簿。`OrderBook::Caps`（ticks、orders、levels）对模板存储做软限制；`set_caps` 仅在空簿时生效，`in_window` 判断价格是否在当前 tick 窗口内，`caps()` 返回生效上限。`metrics(max_levels, BookMetrics&)` 一次遍历给出双边最优价与最优量、各侧前 N 档深度与档位数、`spread`、`mid_x2`、`crossed` 以及买侧深度占比 `imbalance_ppm`；`price_index` 为 `tick_size_ == 1` 提供免取模快路径。所有存储定长：无堆、无锁、无浮点。
 
 `SameSession` 用同一策略对象跑一条录好的事件带，覆盖最快回测和历史回放。`SameEngine` 是这条路径的实盘和仿真宿主：把 `MboNote` 应用到策略自己的 `OrderBook`，并把 `Intent` 发到 desk 环上。策略只读注入的 `RunClock`。最快回测把两段委托延迟都压成 0。历史回放把交易所时间和本地到达时间放在同一条时钟上，去程和回程延迟取自行情延迟、一条实盘采样，或行情延迟的四倍和三倍。委托在本地发出时间加上去程延迟后进入交易所，回报在该到达时刻加上回程延迟后可见。主动单只读盘口并逐档成交，盘口保持原样。被动成交用风险厌恶队列：成交消耗前方数量，撤单不改变排队位置，价格被打穿则整笔成交。成交走同一套 `Oms`、`Rms`、`PreTradeGuard` 和 `Pms`，现金按方向变动。事件带是定长 `SameEvent` 数组；`same_shift_local` 把每条本地时间平移同一增量，交易所时间不动。
 
 `MboTapeWriter` / `MboTapeReader` 把 `SameEvent` 事件带按 64 字节头、定长块和提交记录落盘；提交版本不可变，截断或半写尾部会被拒绝而不是猜读。`append` 拒绝本地时间回退或早于交易所时间的行，`replay` 以 128 行一批把某个版本直接交给 `SameSession`。`mbo_snapshot_rows` 从事件带中抽取某个标的的 L3 快照行，`MboJoin` 按快照序号丢弃已经并入快照的增量 `MboNote`，因此晚加入的策略可以从快照加后续逐笔开始，而不会重放旧消息。
+
+`book/replay_profile.hpp` 定义固定且确定性的 `equity_mbo_v1` 事件模式：`ReplayProfile`（种子、事件数、42/33/12/13 的 add/cancel/modify/trade 比例、burst/normal/quiet 到达间隔、全成/部成与价格/数量范围）、SplitMix64 `ReplayRng`、`replay_next_gap_us`，以及 `replay_generate(profile, events, summary)`；生成时用 shadow `OrderBook` 校验每个事件合法，输出 `ReplaySummary` 和 FNV `stream_checksum`/`final_state_checksum`。`pitlane_book_bench` 回放真实 `.mbo` tape（`--mbo-tape`）或该 profile，分别统计 mutation（`add`/`cancel`/`modify`/`trade`）和 query（`best`/`depth`/`metrics`/`level`，默认每次 mutation 后两次 query），校验 invariant、零拒绝、比例、校验和、tape roundtrip 与 p99 门限；`scripts/book_bench.py` 采集并比较 [doc/benchmarks/book_baseline.json](benchmarks/book_baseline.json)。协议与实测数据见 [BOOK_BENCHMARK_CN.md](BOOK_BENCHMARK_CN.md)。
 
 `QueueCfg` / `queue_plan` 是队列感知的被动单决策：给定前方数量、剩余量和双边最优价，返回持有、向盘口改价或撤单；改价不会穿过对手价，也不会低于最小边际。传入 `OrderBook` 和本地方案编号时，`queue_plan` 用 `ahead` 读取真实队位。`VenueBooks` 为每个柜台保存一本 `OrderBook`，汇总最优价与合并深度，并把每个在线柜台转成 `VenueTop` 交给 SOR；`attach` 可同时给出费率与延迟惩罚（bps），停机柜台用一个标志跳过，恢复后无需重建书。`VenueBooks::Caps`（venues、ticks、orders、levels、depth）在第一次 `attach` 前为所有柜台簿统一设定软容量；已有柜台挂接后 `set_caps` 拒绝修改，`caps()` 返回当前值。
 
@@ -714,7 +716,8 @@ tape = lib.pl_tape_open(b"run/tape.plt")
 | `book/lags.hpp` | 时段时延和采样时延 |
 | `book/ladder.hpp` | 固定价格窗口和有量的最优价 |
 | `book/mbo.hpp` | 逐单盘口构建器（`MboBook`） |
-| `book/orderbook.hpp` | 逐笔重建的满深度价格-时间优先订单簿（`OrderBook`） |
+| `book/orderbook.hpp` | 逐笔重建的满深度价格-时间优先订单簿（`OrderBook`、`BookMetrics`） |
+| `book/replay_profile.hpp` | 固定确定性 `equity_mbo_v1` 逐单事件模式、生成器与 FNV 指纹（`ReplayProfile`、`replay_generate`） |
 | `book/venue_book.hpp` | 多柜台 L3 簿合并、最优价/深度归属与 SOR 计划（`VenueBooks`） |
 | `book/kernel_lane.hpp` | 由 `MatchingKernel` 驱动的回测通道：行情注入合成当日单，策略意图进入撮合，成交以 desk 回报发布（`KernelLane`） |
 | `order/queue_policy.hpp` | 被动单队位决策：持有、改价或撤单（`QueueCfg` / `queue_plan`） |

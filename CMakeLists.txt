@@ -257,6 +257,27 @@ if(PITLANE_BUILD_TESTS AND BUILD_TESTING)
     add_test(NAME ops_monitor COMMAND pitlane_test_ops_monitor)
     list(APPEND PITLANE_SAN_TARGETS pitlane_test_ops_monitor)
 
+    # Deterministic MBO replay and L3 book mutation/query benchmark. Kept
+    # outside PITLANE_ENABLE_PERF so the correctness, mix and baseline gates
+    # run in every test build; scripts/book_bench.py records the reference
+    # release baseline.
+    add_executable(pitlane_book_bench tests/book/bench.cpp)
+    target_link_libraries(pitlane_book_bench PRIVATE pitlane)
+    target_compile_options(pitlane_book_bench PRIVATE ${PITLANE_WARN_FLAGS} ${PITLANE_OPT_FLAGS})
+    if(PITLANE_RELAX_LATENCY)
+        target_compile_definitions(pitlane_book_bench PRIVATE PITLANE_RELAX_LATENCY=1)
+    endif()
+    if(PITLANE_SANITIZE)
+        target_compile_definitions(pitlane_book_bench PRIVATE PITLANE_SANITIZE=1)
+    endif()
+    if(PITLANE_PGO_LINK)
+        target_link_options(pitlane_book_bench PRIVATE ${PITLANE_PGO_LINK})
+    endif()
+    pitlane_lto(pitlane_book_bench)
+    add_test(NAME book_bench COMMAND pitlane_book_bench --events 20000 --warmup 2000 --quiet)
+    set_tests_properties(book_bench PROPERTIES RUN_SERIAL TRUE)
+    list(APPEND PITLANE_SAN_TARGETS pitlane_book_bench)
+
     if(PITLANE_ENABLE_PERF)
         add_executable(pitlane_perf tests/time/perf.cpp)
         target_link_libraries(pitlane_perf PRIVATE pitlane)

@@ -1,3 +1,4 @@
+#include "pitlane/book/replay_profile.hpp"
 #include "pitlane/ops/session_board.hpp"
 #include "pitlane/pitlane.hpp"
 
@@ -2343,6 +2344,81 @@ static void check_venue_books_caps() {
     expect(set.venues() == 2 && set.invariant(), "venue caps after reuse");
 }
 
+static void check_book_metrics() {
+    pitlane::OrderBook<> book;
+    expect(book.set_tick(1), "metrics tick");
+    pitlane::BookEvent e{};
+    e.act = static_cast<uint8_t>(pitlane::BookAct::Add);
+    const auto add = [&](uint64_t id, int64_t px, int64_t qty, uint8_t side) {
+        e.id = id;
+        e.px = px;
+        e.qty = qty;
+        e.side = side;
+        expect(book.add(e), "metrics add");
+    };
+    add(1, 100, 10, 1);
+    add(2, 100, 7, 1);
+    add(3, 99, 23, 1);
+    add(4, 101, 20, 2);
+    add(5, 102, 20, 2);
+    pitlane::BookMetrics m{};
+    book.metrics(2, m);
+    expect(m.has_bid && m.has_ask && m.bid_px == 100 && m.bid_qty == 17 && m.ask_px == 101 && m.ask_qty == 20,
+           "metrics touch");
+    expect(m.bid_depth == 40 && m.ask_depth == 40 && m.bid_levels == 2 && m.ask_levels == 2, "metrics depth");
+    expect(m.spread == 1 && m.mid_x2 == 201 && m.imbalance_ppm == 500000 && !m.crossed, "metrics derived");
+    book.metrics(1, m);
+    expect(m.bid_depth == 17 && m.ask_depth == 20 && m.bid_levels == 1 && m.ask_levels == 1, "metrics cap one");
+    expect(m.imbalance_ppm == 459459, "metrics imbalance rounding");
+    pitlane::BookMetrics empty{};
+    pitlane::OrderBook<> blank;
+    blank.metrics(5, empty);
+    expect(!empty.has_bid && !empty.has_ask && empty.imbalance_ppm == 0 && empty.spread == 0, "metrics empty");
+}
+
+static void check_replay_profile() {
+    pitlane::ReplayProfile p;
+    p.events = 2000;
+    std::vector<pitlane::BookEvent> a;
+    std::vector<pitlane::BookEvent> b;
+    pitlane::ReplaySummary sa{};
+    pitlane::ReplaySummary sb{};
+    expect(pitlane::replay_generate(p, a, sa), "replay generate");
+    expect(pitlane::replay_generate(p, b, sb), "replay generate twice");
+    expect(a.size() == static_cast<std::size_t>(p.events) && a.size() == b.size(), "replay size");
+    expect(sa.stream_checksum == sb.stream_checksum && sa.stream_checksum == pitlane::replay_stream_checksum(a),
+           "replay deterministic checksum");
+    expect(sa.final_state_checksum == sb.final_state_checksum && sa.final_state_checksum != 0,
+           "replay state checksum");
+    expect(sa.add + sa.cancel + sa.modify + sa.trade == static_cast<uint64_t>(p.events), "replay counts sum");
+    const auto near = [&](uint64_t n, int pct) {
+        const long long got = static_cast<long long>(n) * 100;
+        const long long exp = static_cast<long long>(pct) * static_cast<long long>(p.events);
+        return got >= exp - 3 * static_cast<long long>(p.events) &&
+               got <= exp + 3 * static_cast<long long>(p.events);
+    };
+    expect(near(sa.add, p.add_pct) && near(sa.cancel, p.cancel_pct) && near(sa.modify, p.modify_pct) &&
+               near(sa.trade, p.trade_pct),
+           "replay event mix");
+    expect(sa.add_bid > 0 && sa.add_ask > 0 && sa.trade_full > 0 && sa.trade_partial > 0 && sa.burst_gaps > 0 &&
+               sa.quiet_gaps > 0 && sa.max_spread_ticks > 0 && sa.duration_us > 0,
+           "replay profile shape");
+    expect(sa.final_live > 0 && sa.final_bid_levels > 0 && sa.final_ask_levels > 0, "replay final book shape");
+    pitlane::OrderBook<> book;
+    expect(book.set_tick(p.tick), "replay book tick");
+    int rejects = 0;
+    for (const auto& e : a) {
+        if (!book.apply(e)) ++rejects;
+    }
+    expect(rejects == 0 && book.invariant(), "replay apply invariant");
+    expect(pitlane::replay_state_checksum(book) == sa.final_state_checksum, "replay state checksum match");
+    pitlane::ReplayProfile bad = p;
+    bad.trade_pct = 20;
+    std::vector<pitlane::BookEvent> c;
+    pitlane::ReplaySummary sc{};
+    expect(!pitlane::replay_generate(bad, c, sc), "replay rejects invalid mix");
+}
+
 int main() {
     check_steps();
     check_depth_feed();
@@ -2375,6 +2451,8 @@ int main() {
     check_ext_match();
     check_mbo();
     check_orderbook();
+    check_book_metrics();
+    check_replay_profile();
     check_orderbook_caps();
     check_orderbook_caps_feed();
     check_orderbook_feed();

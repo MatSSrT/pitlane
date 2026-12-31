@@ -74,6 +74,27 @@ struct BookOrderView {
     uint8_t pad[7]{};
 };
 
+// Compact derived view of the book computed in one pass. Strategies use it for
+// spread, mid, touch imbalance and depth imbalance without allocating or
+// recalculating the same levels separately.
+struct BookMetrics {
+    int64_t bid_px{0};
+    int64_t bid_qty{0};
+    int64_t ask_px{0};
+    int64_t ask_qty{0};
+    int64_t bid_depth{0};       // visible quantity across the requested bid levels
+    int64_t ask_depth{0};       // visible quantity across the requested ask levels
+    int64_t spread{0};          // ask_px - bid_px, 0 when either side is empty
+    int64_t mid_x2{0};          // bid_px + ask_px, 0 when either side is empty
+    int64_t imbalance_ppm{0};   // 0..1,000,000 bid share of bid_depth+ask_depth
+    int32_t bid_levels{0};
+    int32_t ask_levels{0};
+    uint8_t has_bid{0};
+    uint8_t has_ask{0};
+    uint8_t crossed{0};
+    uint8_t pad{0};
+};
+
 // One row of an L3 snapshot: a live venue order. Rows for one side must be
 // ordered best price first and FIFO inside a price.
 struct BookSnapRow {
@@ -450,6 +471,70 @@ public:
         return n;
     }
 
+    // Computes touch, depth, spread/mid and imbalance in one pass without
+    // temporary storage. max_levels is clamped to 1..kLevels.
+    PITLANE_HOT void metrics(int max_levels, BookMetrics& out) const noexcept {
+        out = BookMetrics{};
+        int cap = max_levels;
+        if (cap < 1) cap = 1;
+        if (cap > kLevels) cap = kLevels;
+        int btick = best_tick(0);
+        if (btick >= 0) {
+            const Level& level = levels_[0][slot_[0][btick]];
+            out.has_bid = 1;
+            out.bid_px = level.px;
+            out.bid_qty = level.qty;
+            int tick = btick;
+            while (tick >= 0 && out.bid_levels < cap) {
+                const Level& lv = levels_[0][slot_[0][tick]];
+                out.bid_depth += lv.qty;
+                ++out.bid_levels;
+                tick = next_tick(0, tick);
+            }
+        }
+        int atick = best_tick(1);
+        if (atick >= 0) {
+            const Level& level = levels_[1][slot_[1][atick]];
+            out.has_ask = 1;
+            out.ask_px = level.px;
+            out.ask_qty = level.qty;
+            int tick = atick;
+            while (tick >= 0 && out.ask_levels < cap) {
+                const Level& lv = levels_[1][slot_[1][tick]];
+                out.ask_depth += lv.qty;
+                ++out.ask_levels;
+                tick = next_tick(1, tick);
+            }
+        }
+        if (out.has_bid && out.has_ask) {
+            out.spread = out.ask_px - out.bid_px;
+            out.mid_x2 = out.bid_px + out.ask_px;
+            out.crossed = static_cast<uint8_t>(out.bid_px >= out.ask_px);
+        }
+        const int64_t total = out.bid_depth + out.ask_depth;
+        if (total > 0) {
+            if (total <= INT64_MAX / 1000000) {
+                out.imbalance_ppm = (out.bid_depth * 1000000 + total / 2) / total;
+            } else {
+                // Avoid overflow on extreme synthetic quantities: long division in base 10.
+                const int64_t whole = out.bid_depth / total;
+                int64_t rest = out.bid_depth % total;
+                int64_t ppm = whole * 1000000;
+                if (total <= INT64_MAX / 10) {
+                    for (int i = 0; i < 6; ++i) {
+                        rest *= 10;
+                        ppm = ppm * 10 + rest / total;
+                        rest %= total;
+                    }
+                    if (rest * 2 >= total) ++ppm;
+                } else {
+                    ppm = out.bid_depth >= total ? 1000000 : 0;
+                }
+                out.imbalance_ppm = ppm;
+            }
+        }
+    }
+
     // Writes every live order, best price first and FIFO inside a price, in the
     // same form load() accepts. Returns the row count, or -1 when cap is too
     // small (the caller must not write a truncated snapshot).
@@ -777,8 +862,13 @@ private:
 
     bool price_index(int64_t px, int& idx) const noexcept {
         if (px <= 0 || tick_size_ <= 0 || !window_set_) return false;
-        if (px % tick_size_ != 0) return false;
-        const int64_t raw = px / tick_size_;
+        int64_t raw = 0;
+        if (likely(tick_size_ == 1)) {
+            raw = px;
+        } else {
+            if (px % tick_size_ != 0) return false;
+            raw = px / tick_size_;
+        }
         if (raw < base_tick_ || raw > hi_tick_) return false;
         idx = static_cast<int>(raw - base_tick_);
         return true;
