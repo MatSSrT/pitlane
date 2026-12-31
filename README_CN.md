@@ -296,8 +296,8 @@ python3 scripts/t2t_bench.py --build build-perf --runs 5 --out doc/benchmarks/t2
 
 | 操作（10 万事件 + 20 万 query，5 次运行中位数） | p50 ns | p99 ns |
 | --- | ---: | ---: |
-| `mutation_all`（add/modify/cancel/trade） | 29 | 53 |
-| `query_all`（best/depth/metrics/level） | 31 | 106 |
+| `mutation_all`（add/modify/cancel/trade） | 27 | 53 |
+| `query_all`（best/depth/metrics/level） | 29 | 106 |
 
 ```bash
 cmake --build build -j --target pitlane_book_bench

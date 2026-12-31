@@ -164,19 +164,19 @@ baseline. A protocol mismatch (e.g. `--events 20000` or another tape) prints
 
 | Operation | n | p50 ns | p99 ns | p999 ns |
 | --- | ---: | ---: | ---: | ---: |
-| `mutation_add` | 42025 | 22 | 43 | 53 |
+| `mutation_add` | 42025 | 22 | 39 | 53 |
 | `mutation_modify` | 11972 | 31 | 63 | 87 |
-| `mutation_cancel` | 33076 | 29 | 48 | 73 |
+| `mutation_cancel` | 33076 | 29 | 48 | 68 |
 | `mutation_trade` | 12927 | 31 | 53 | 77 |
 | `query_best` | 80004 | 18 | 22 | 24 |
-| `query_depth` | 60027 | 58 | 87 | 106 |
-| `query_metrics` | 39980 | 73 | 106 | 135 |
+| `query_depth` | 60027 | 58 | 87 | 97 |
+| `query_metrics` | 39980 | 73 | 106 | 126 |
 | `query_level` | 19989 | 18 | 24 | 31 |
-| `mutation_all` | 100000 | 29 | 53 | 77 |
-| `query_all` | 200000 | 31 | 106 | 116 |
+| `mutation_all` | 100000 | 27 | 53 | 73 |
+| `query_all` | 200000 | 29 | 106 | 116 |
 
-Median throughput across 5 independent processes: ~13.65M ops/s, 4.55M
-events/s (100000 mutations + 200000 queries in ~22.0 ms). `max_ns` reflects
+Median throughput across 5 independent processes: ~13.90M ops/s, 4.63M
+events/s (100000 mutations + 200000 queries in ~21.6 ms). `max_ns` reflects
 shared-host preemption only (isolated samples reach 10–145 µs); gates use p99
 and do not rely on isolated spikes.
 

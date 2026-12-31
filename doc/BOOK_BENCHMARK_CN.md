@@ -93,18 +93,18 @@ query 使用独立、确定性的 `ReplayRng(seed ^ 0xa5a5a5a5a5a5a5a5)` 生成 
 
 | 操作 | n | p50 ns | p99 ns | p999 ns |
 | --- | ---: | ---: | ---: | ---: |
-| `mutation_add` | 42025 | 22 | 43 | 53 |
+| `mutation_add` | 42025 | 22 | 39 | 53 |
 | `mutation_modify` | 11972 | 31 | 63 | 87 |
-| `mutation_cancel` | 33076 | 29 | 48 | 73 |
+| `mutation_cancel` | 33076 | 29 | 48 | 68 |
 | `mutation_trade` | 12927 | 31 | 53 | 77 |
 | `query_best` | 80004 | 18 | 22 | 24 |
-| `query_depth` | 60027 | 58 | 87 | 106 |
-| `query_metrics` | 39980 | 73 | 106 | 135 |
+| `query_depth` | 60027 | 58 | 87 | 97 |
+| `query_metrics` | 39980 | 73 | 106 | 126 |
 | `query_level` | 19989 | 18 | 24 | 31 |
-| `mutation_all` | 100000 | 29 | 53 | 77 |
-| `query_all` | 200000 | 31 | 106 | 116 |
+| `mutation_all` | 100000 | 27 | 53 | 73 |
+| `query_all` | 200000 | 29 | 106 | 116 |
 
-中位吞吐（5 次独立进程）：约 13.65M ops/s，4.55M events/s（整段 100000 mutation + 200000 query 约 22.0 ms）。`max_ns` 只受共享主机抢占影响（个别样本到 10–145 µs），门限使用 p99，不依赖孤立尖峰。
+中位吞吐（5 次独立进程）：约 13.90M ops/s，4.63M events/s（整段 100000 mutation + 200000 query 约 21.6 ms）。`max_ns` 只受共享主机抢占影响（个别样本到 10–145 µs），门限使用 p99，不依赖孤立尖峰。
 
 同一 profile 也被 `pitlane_trading_bench` 的 `feed_apply` 复用：`time_feed()` 不再手写 add/cancel 交替循环，而是把 `equity_mbo_v1` 流经 `MboFeed::apply`（首 256 条预热、200000 条 burst + 2000 条探针样本），输出中包含 `profile=equity_mbo_v1 events=212000 stream_fnv=...`，使逐笔接入压测与订单簿基准共享同一固定事件模式。
 

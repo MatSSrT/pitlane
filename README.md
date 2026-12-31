@@ -255,8 +255,8 @@ Strict-build gates: p99 ≤ 2 µs, p999 ≤ 5 µs; shared/virtualized hosts or s
 
 | Operation (100k events, 200k queries, 5-run median) | p50 ns | p99 ns |
 | --- | ---: | ---: |
-| `mutation_all` (add/modify/cancel/trade) | 29 | 53 |
-| `query_all` (best/depth/metrics/level) | 31 | 106 |
+| `mutation_all` (add/modify/cancel/trade) | 27 | 53 |
+| `query_all` (best/depth/metrics/level) | 29 | 106 |
 
 ```bash
 cmake --build build -j --target pitlane_book_bench
