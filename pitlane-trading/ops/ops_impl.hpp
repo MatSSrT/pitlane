@@ -7342,23 +7342,29 @@ private:
         Out o{json_, kJsonCap, 0};
         o.add("{\"code\":0,\"ring\":{\"lines\":%d,\"seq\":%llu},\"ops\":{\"published\":%llu,\"drained\":%llu,"
               "\"dropped\":%llu,\"high_dropped\":%llu,\"filtered\":%llu,\"write_errors\":%llu,"
-              "\"bytes_written\":%llu,\"batches\":%llu,\"high_water\":%llu,\"queued\":%llu,\"rotations\":%llu},"
+              "\"bytes_written\":%llu,\"batches\":%llu,\"high_water\":%llu,\"queued\":%llu,\"rotations\":%llu,"
+              "\"recovered\":%llu,\"recovery_skipped\":%llu,\"reopens\":%llu,\"fsyncs\":%llu},"
               "\"audit\":{\"published\":%llu,\"drained\":%llu,\"dropped\":%llu,\"high_dropped\":%llu,"
               "\"filtered\":%llu,\"write_errors\":%llu,\"bytes_written\":%llu,\"batches\":%llu,"
-              "\"high_water\":%llu,\"queued\":%llu,\"rotations\":%llu}}",
+              "\"high_water\":%llu,\"queued\":%llu,\"rotations\":%llu,\"recovered\":%llu,"
+              "\"recovery_skipped\":%llu,\"reopens\":%llu,\"fsyncs\":%llu}}",
               logs_.count(), static_cast<unsigned long long>(logs_.seq()),
               static_cast<unsigned long long>(ws.published), static_cast<unsigned long long>(ws.drained),
               static_cast<unsigned long long>(ws.dropped), static_cast<unsigned long long>(ws.high_dropped),
               static_cast<unsigned long long>(ws.filtered), static_cast<unsigned long long>(ws.write_errors),
               static_cast<unsigned long long>(ws.bytes_written), static_cast<unsigned long long>(ws.batches),
               static_cast<unsigned long long>(ws.high_water), static_cast<unsigned long long>(ws.queued),
-              static_cast<unsigned long long>(ws.rotations), static_cast<unsigned long long>(as.published),
+              static_cast<unsigned long long>(ws.rotations), static_cast<unsigned long long>(ws.recovered),
+              static_cast<unsigned long long>(ws.recovery_skipped), static_cast<unsigned long long>(ws.reopens),
+              static_cast<unsigned long long>(ws.fsyncs), static_cast<unsigned long long>(as.published),
               static_cast<unsigned long long>(as.drained), static_cast<unsigned long long>(as.dropped),
               static_cast<unsigned long long>(as.high_dropped), static_cast<unsigned long long>(as.filtered),
               static_cast<unsigned long long>(as.write_errors),
               static_cast<unsigned long long>(as.bytes_written), static_cast<unsigned long long>(as.batches),
               static_cast<unsigned long long>(as.high_water), static_cast<unsigned long long>(as.queued),
-              static_cast<unsigned long long>(as.rotations));
+              static_cast<unsigned long long>(as.rotations), static_cast<unsigned long long>(as.recovered),
+              static_cast<unsigned long long>(as.recovery_skipped), static_cast<unsigned long long>(as.reopens),
+              static_cast<unsigned long long>(as.fsyncs));
         json_len_ = o.n;
     }
 

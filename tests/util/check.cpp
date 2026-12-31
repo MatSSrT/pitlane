@@ -2,8 +2,12 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <pthread.h>
+#include <signal.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static int g_fails = 0;
@@ -868,6 +872,208 @@ static void check_wirelog() {
         ::unlink(rpath);
         ::unlink("pitlane_wire_rot.log.1");
         ::unlink("pitlane_wire_rot.log.2");
+    }
+    {
+        // Crash recovery: a process dies with records still in the ring; the
+        // next logger on the same path replays them from the mmap sidecar.
+        const char* cpath = "pitlane_wire_crash.log";
+        const char* rec = "pitlane_wire_crash.log.rec";
+        ::unlink(cpath);
+        ::unlink(rec);
+        const pid_t pid = ::fork();
+        if (pid == 0) {
+            pitlane::WireLog log(cpath, 3, pitlane::WireLog::kCaller, nullptr, false);
+            (void)log.log_at(1700000000111111111ll, 2, pitlane::lit("recover-me="), 11);
+            (void)log.log_at(1700000000222222222ll, 0, pitlane::lit("recover-err="), 22);
+            ::_exit(0);
+        }
+        int st = 0;
+        expect(pid > 0 && ::waitpid(pid, &st, 0) == pid, "wire recovery child");
+        expect(::access(rec, F_OK) == 0, "wire recovery sidecar");
+        {
+            pitlane::WireLog log(cpath, 3, pitlane::WireLog::kCaller, nullptr, false);
+            const pitlane::WireLogStats s = log.stats();
+            expect(s.recovered == 2 && s.recovery_skipped == 0, "wire recovery count");
+            log.flush();
+        }
+        expect(::access(rec, F_OK) != 0, "wire recovery sidecar removed");
+        bool got_one = false, got_two = false, got_marker = false;
+        if (FILE* g = std::fopen(cpath, "r")) {
+            while (std::fgets(buf, sizeof buf, g)) {
+                if (std::strstr(buf, "recover-me=") && std::strstr(buf, "11")) got_one = true;
+                if (std::strstr(buf, "recover-err=") && std::strstr(buf, "22") &&
+                    std::strstr(buf, " E mod="))
+                    got_two = true;
+                if (std::strstr(buf, "event=log_recovery") && std::strstr(buf, "recovered=2")) got_marker = true;
+            }
+            std::fclose(g);
+        }
+        expect(got_one && got_two && got_marker, "wire recovery output");
+        ::unlink(cpath);
+        ::unlink(rec);
+    }
+    {
+        // Fatal signal flush: kCaller keeps records in memory; SIGABRT must
+        // still get them onto disk with async-signal-safe formatting.
+        const char* spath = "pitlane_wire_signal.log";
+        const char* srec = "pitlane_wire_signal.log.rec";
+        ::unlink(spath);
+        ::unlink(srec);
+        const pid_t pid = ::fork();
+        if (pid == 0) {
+            ::setenv("PITLANE_LOG_CRASH_FLUSH", "1", 1);
+            pitlane::WireLog log(spath, 3, pitlane::WireLog::kCaller, nullptr, false);
+            (void)log.log_at(1700000000333333333ll, 2, pitlane::lit("signal-flush="), 7);
+            (void)log.log_at(1700000000444444444ll, 0, pitlane::lit("signal-err="), 8);
+            ::raise(SIGABRT);
+            ::_exit(0);
+        }
+        int st = 0;
+        expect(pid > 0 && ::waitpid(pid, &st, 0) == pid, "wire signal child");
+        expect(WIFSIGNALED(st) && WTERMSIG(st) == SIGABRT, "wire signal death");
+        bool got_one = false, got_two = false;
+        if (FILE* g = std::fopen(spath, "r")) {
+            while (std::fgets(buf, sizeof buf, g)) {
+                if (std::strstr(buf, "signal-flush=") && std::strstr(buf, "7")) got_one = true;
+                if (std::strstr(buf, "signal-err=") && std::strstr(buf, "8")) got_two = true;
+            }
+            std::fclose(g);
+        }
+        expect(got_one && got_two, "wire signal output");
+        ::unlink(spath);
+        ::unlink(srec);
+    }
+    {
+        // A corrupt/short sidecar is discarded instead of breaking logging.
+        const char* bpath = "pitlane_wire_badrec.log";
+        const char* brec = "pitlane_wire_badrec.log.rec";
+        ::unlink(bpath);
+        ::unlink(brec);
+        if (FILE* g = std::fopen(brec, "wb")) {
+            char junk[256];
+            std::memset(junk, 'x', sizeof junk);
+            (void)std::fwrite(junk, 1, sizeof junk, g);
+            std::fclose(g);
+        }
+        {
+            pitlane::WireLog log(bpath, 3, pitlane::WireLog::kCaller, nullptr, false);
+            expect(log.log_at(1700000000555555555ll, 2, pitlane::lit("badrec-ok")), "wire bad rec push");
+            log.flush();
+            expect(log.stats().drained == 1, "wire bad rec drain");
+        }
+        bool got = false;
+        if (FILE* g = std::fopen(bpath, "r")) {
+            while (std::fgets(buf, sizeof buf, g)) {
+                if (std::strstr(buf, "badrec-ok")) got = true;
+            }
+            std::fclose(g);
+        }
+        expect(got, "wire bad rec output");
+        ::unlink(bpath);
+        ::unlink(brec);
+    }
+    {
+        // Disk failure never blocks the caller; after the directory exists the
+        // writer reopens and drains the retained records in order.
+        const char* dir = "pitlane_wire_missing";
+        const char* sub = "pitlane_wire_missing/sub";
+        const char* mpath = "pitlane_wire_missing/sub/wire.log";
+        ::unlink(mpath);
+        ::rmdir(sub);
+        ::rmdir(dir);
+        {
+            pitlane::WireLog log(mpath, 3, pitlane::WireLog::kCaller, nullptr, false);
+            expect(log.log_at(1700000000666666666ll, 2, pitlane::lit("retry-one="), 1), "wire missing push one");
+            log.pump();
+            expect(log.stats().write_errors > 0 && log.stats().drained == 0, "wire missing error");
+            expect(::mkdir(dir, 0755) == 0 && ::mkdir(sub, 0755) == 0, "wire missing mkdir");
+            timespec ts{0, 30000000};
+            ::nanosleep(&ts, nullptr);
+            expect(log.log_at(1700000000777777777ll, 2, pitlane::lit("retry-two="), 2), "wire missing push two");
+            log.pump();
+            const pitlane::WireLogStats s = log.stats();
+            expect(s.reopens >= 1 && s.drained == 2 && s.queued == 0, "wire reopen drain");
+        }
+        bool got_one = false, got_two = false;
+        if (FILE* g = std::fopen(mpath, "r")) {
+            while (std::fgets(buf, sizeof buf, g)) {
+                if (std::strstr(buf, "retry-one=")) got_one = true;
+                if (std::strstr(buf, "retry-two=")) got_two = true;
+            }
+            std::fclose(g);
+        }
+        expect(got_one && got_two, "wire reopen output");
+        ::unlink(mpath);
+        ::rmdir(sub);
+        ::rmdir(dir);
+    }
+    if (::access("/dev/full", W_OK) == 0) {
+        // Simulated ENOSPC: write errors are counted and the ring keeps the
+        // records without hanging the caller or destructor.
+        pitlane::WireLog log("/dev/full", 3, pitlane::WireLog::kCaller, nullptr, false);
+        expect(log.log(2, pitlane::lit("full-disk")), "wire full push");
+        log.pump();
+        const pitlane::WireLogStats s = log.stats();
+        expect(s.write_errors > 0 && s.drained == 0, "wire full error");
+    }
+    {
+        ::setenv("PITLANE_LOG_FSYNC", "1", 1);
+        const char* fpath = "pitlane_wire_fsync.log";
+        ::unlink(fpath);
+        {
+            pitlane::WireLog log(fpath, 3, pitlane::WireLog::kCaller, nullptr, false);
+            expect(log.log_at(1700000000888888888ll, 2, pitlane::lit("fsync-line")), "wire fsync push");
+            log.flush();
+            expect(log.stats().fsyncs >= 1, "wire fsync count");
+        }
+        ::unsetenv("PITLANE_LOG_FSYNC");
+        ::unlink(fpath);
+        ::unlink("pitlane_wire_fsync.log.rec");
+    }
+    {
+        // Oversized payload is rejected without corrupting the queue.
+        pitlane::WireLog log("pitlane_wire_big.log", 3, pitlane::WireLog::kCaller, nullptr, false);
+        char big[600];
+        std::memset(big, 'z', sizeof big);
+        big[sizeof big - 1] = 0;
+        expect(!log.log(2, pitlane::lit("big="), big), "wire oversized drop");
+        expect(log.dropped() == 1 && log.high_dropped() == 0, "wire oversized stat");
+        expect(log.log(2, pitlane::lit("small-ok")), "wire oversized recover");
+        log.flush();
+        ::unlink("pitlane_wire_big.log");
+        ::unlink("pitlane_wire_big.log.rec");
+    }
+    {
+        // Multi-thread producers share the queue without losing records.
+        const char* mpath = "pitlane_wire_mt.log";
+        ::unlink(mpath);
+        {
+            pitlane::WireLog log(mpath, 3, pitlane::WireLog::kThread, "mt", false);
+            pthread_t threads[4];
+            for (int t = 0; t < 4; ++t) {
+                struct Arg {
+                    pitlane::WireLog* log;
+                    int id;
+                };
+                static Arg args[4];
+                args[t] = Arg{&log, t};
+                pthread_create(&threads[t], nullptr,
+                               [](void* p) -> void* {
+                                   Arg* a = static_cast<Arg*>(p);
+                                   for (int i = 0; i < 500; ++i) {
+                                       (void)a->log->log_at(1700000000900000000ll + i, 2, pitlane::lit("mt="), a->id,
+                                                            pitlane::lit(" i="), i);
+                                   }
+                                   return nullptr;
+                               },
+                               &args[t]);
+            }
+            for (int t = 0; t < 4; ++t) pthread_join(threads[t], nullptr);
+            log.flush();
+            const pitlane::WireLogStats s = log.stats();
+            expect(s.published == 2000 && s.drained == 2000 && s.dropped == 0, "wire mt stats");
+        }
+        ::unlink(mpath);
     }
 }
 

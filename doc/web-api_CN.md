@@ -80,7 +80,7 @@
 | `POST /api/monitor/export` | 风控查看 | 把分桶采样写到 `run/monitor-history.csv`（或请求体里的 `path`），返回写入行数 |
 | `POST /api/app` | 网关 | `{"action":"add"\|"update"\|"remove"\|"reload","name",...,"exec","args","params","node","gw_id","seat","launch"}`：单机/out-of-cluster 编辑 `run/apps.conf` 并写回；`depends` 指向未列出的进程会被拒绝。cluster 模式下带 `exec=`（或 `launch=app`）的行经 `@host` 配置 RPC 写入目标节点 `apps.conf`，无 `exec=` 的原生角色（`launch=role`，可带 `node`/`gw_id`/`seat`）写入目标节点 `<work_dir>/cluster_roles.conf`，由该节点守护进程 fork；`remove` 先查角色清单再查 `apps.conf`。亦可 `{"action":"start"\|"stop"\|"restart","name","node"}`：经共享命令板/集群网格交给所属 `app-host` 代理或 supervisor；带 `exec=` 的行由代理拉起，角色行（md/engine/td/strat/collector-host/app-host）由 supervisor 执行启停与重启；两者都不是时返回 `app has no exec=, not managed by this host`；无共享板时返回明确拒绝 |
 | `GET /api/logs/search?q=...&level=info\|warn\|error&kind=order\|risk\|ops\|market\|perf&since=N&limit=100` | 运维视图 | `{n,lines:[{seq,ts_us,level,kind,text}]}`，`q` 为大小写不敏感的子串，结果按从新到旧排序，`limit` 上限为 200 |
-| `GET /api/logs/stats` | 运维视图 | 内存日志环和 `WireLog` 持久化队列统计（`ring`、`ops`、`audit` 的序列号、已消费/丢弃/过滤/写错误、字节与轮转计数） |
+| `GET /api/logs/stats` | 运维视图 | 内存日志环和 `WireLog` 持久化队列统计（`ring`、`ops`、`audit` 的序列号、已消费/丢弃/过滤/写错误、字节与轮转计数，以及 `recovered`、`recovery_skipped`、`reopens`、`fsyncs`） |
 | `GET /api/canary` | 行情 | `{state,gate_ok,routed,ok,rejects,reject_ppm,avg_slip,plan:{id,version,pct_ppm,min_samples,max_reject_ppm,max_slip}}` |
 | `POST /api/canary?action=plan\|promote\|rollback&pct_ppm=&min_samples=&max_reject_ppm=&max_slip=` | 网关 | 下发计划、全量切换或回滚；按请求序号做稳定哈希分流 |
 | `GET /api/replay?at_us=0&limit=20` | 行情 | `{state,from_us,to_us,cursor_us,speed_ppm,progress_ppm,frames,ticks:[{ts_us,bid,ask,px}]}`；省略 `at_us` 时使用当前游标 |
