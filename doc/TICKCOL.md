@@ -91,6 +91,29 @@ bridge.
   `tickcol_quote_stats` (one pass producing spread, mid_x2, imbalance ppm with the
   same overflow-safe rounding as the order-book metrics).
 
+### 2.3 Dataset snapshots and catalog (`tickcol/catalog.hpp`)
+
+- `tickcol_catalog_build` scans `<root>/<market>/<instrument>/<freq>.tkc` and records
+  each partition's schema digest, committed version, committed prefix bytes and FNV
+  digest, `commit_bytes`, first/last timestamps and rows. Partitions are sorted by key
+  and hashed into a deterministic content digest; the result is an immutable
+  `TickDatasetManifest` (`dataset_id` is the 16-hex content fingerprint and an optional
+  `parent_id` carries release lineage).
+- `tickcol_catalog_save/load` persist a text manifest with a whole-file FNV checksum and
+  atomic replacement (temp file + fsync + rename); truncation, checksum mismatch,
+  malformed rows or a `parts` count mismatch fail closed.
+- `tickcol_catalog_verify` checks partition presence, prefix length/digest, schema and
+  the pinned version row count. Later appends only extend the file tail, so older
+  snapshots remain verifiable against their committed prefix. `tickcol_catalog_diff(prev,
+  cur)` reports added/removed/changed partitions, row delta and the change mask
+  (`Rows/Range/Digest/Schema`).
+- `tickcol_catalog_select` filters partitions overlapping an optional market/instrument/
+  frequency and inclusive time range; `tickcol_catalog_read` reads through
+  `TickStoreReader::read_range(version, ...)` at the snapshot's pinned version, so a
+  grown file still answers with the snapshot rows and projection (snapshot isolation).
+  `TickStoreReader::committed_bytes()` exposes the end offset of the last committed
+  version at open time for recording the prefix boundary.
+
 ## 3. Feature tensors and the AI/GPU boundary
 
 `TickFeatureBuilder` combines `Raw / Spread / Mid / Imbalance / ReturnPpm / Sma /
@@ -241,6 +264,10 @@ Test coverage (`tests/tickcol/check.cpp`, `pitlane-trading/tests/tickcol_researc
 - `TickResearchPipeline` conversion/store/engine parity, bars/stats/features,
   `.npy`, append v2, raw frames, rejection counters, timestamp regression and
   capacity bound.
+- dataset catalog: deterministic manifest build, save/load checksum, old-snapshot
+  verification and pinned-version reads after append, add/remove/change diff masks,
+  dimension/time-range selection, and fail-closed manifest truncation/tamper and
+  committed-prefix tamper rejection.
 
 Current scope notes:
 1. GPU/GDRCopy runtime and CUDA kernels: CPU kernels, contiguous tensors/`.npy`

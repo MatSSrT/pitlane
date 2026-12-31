@@ -39,6 +39,13 @@
 - `TickEngine`：预分配容量，`published_` 原子行数用 release 发布，读者用 acquire 读取稳定前缀并取 `TickFrameView` 切片；`append_decoded` 让原始协议解码器直接写入列槽，写完后才发布。
 - 算子：`tickcol_bars`（OHLCV + 成交额，溢出检查、非法行情跳过/失败策略明确）、`tickcol_sma`/`tickcol_ema`（整数定点、溢出 fail-closed、输出缓冲复用）、`tickcol_quote_stats`（一次遍历输出 spread/mid_x2/imbalance ppm，与订单簿 imbalance 同样的无溢出计算）。
 
+### 2.3 数据集快照与目录（`tickcol/catalog.hpp`）
+
+- `tickcol_catalog_build` 扫描 `<root>/<market>/<instrument>/<freq>.tkc`，为每个分区记录 schema 摘要、已提交版本、已提交前缀字节数、前缀 FNV 摘要、`commit_bytes`、首尾时间戳与行数，按分区键排序后计算确定性内容摘要，输出不可变快照清单 `TickDatasetManifest`（`dataset_id` 为 16 位十六进制内容摘要，可带 `parent_id` 记录父快照来源）。
+- `tickcol_catalog_save/load` 使用带整文件 FNV 校验的文本清单并原子替换（临时文件 + fsync + rename）；截断、校验不符、行格式非法或 `parts` 数量不一致均 fail-closed。
+- `tickcol_catalog_verify` 校验分区存在性、前缀长度/摘要、schema 与钉住版本的行数；后续追加只增长文件尾部，旧快照的前缀摘要仍有效。`tickcol_catalog_diff(prev, cur)` 输出增删改分区、行数增量与修改掩码（`Rows/Range/Digest/Schema`）。
+- `tickcol_catalog_select` 按市场/标的/频率与闭区间时间范围筛选与快照分区重叠的条目；`tickcol_catalog_read` 用快照记录的版本号调用 `TickStoreReader::read_range(version, ...)`，即使文件已追加也返回快照时刻的钉住版本与投影列，实现快照隔离查询。`TickStoreReader::committed_bytes()` 暴露打开时最后提交版本的结束偏移，供清单记录前缀边界。
+
 ## 3. 特征张量与 AI/GPU 边界
 
 `TickFeatureBuilder` 组合特征 `Raw / Spread / Mid / Imbalance / ReturnPpm / Sma / Ema`，`tickcol_build_features` 将列式整数行情转换为 `TickTensor`（float32、行主序、64 字节对齐、带特征名）。预热期不足的返回值使用 quiet NaN，避免把 0 当有效特征；非法列号/非正周期等在构建阶段显式失败，SMA/收益等整数运算溢出 fail-closed。构建支持可选 `scratch/scratch_rows` 复用临时列，基准与交易管线都使用预分配 scratch。`write_npy` 输出标准 `.npy` v1.0，可直接被 NumPy/PyTorch/JAX 读取。
@@ -125,7 +132,8 @@ cmake --build build-no-tickcol -j --target pitlane
 - zstd/None 列存往返、列投影/范围闭区间与读放大计数、v1 不可变追加、表结构校验、截断失败、payload 字节篡改 fail-closed、追加时间戳回退拒绝；
 - `I64x8`/`I32x6`/自定义 16B 布局解码校验和与字段、mmap 自定义读取、未知布局失败、时间戳回退保留前缀；
 - `TickReplicaSet` Async/SemiSync 校验和与查询一致；
-- `TickResearchPipeline` 转换/store/引擎一致、bars/stats/features、`.npy`、append v2、原始帧、拒绝计数、时间戳回退与容量边界。
+- `TickResearchPipeline` 转换/store/引擎一致、bars/stats/features、`.npy`、append v2、原始帧、拒绝计数、时间戳回退与容量边界；
+- 数据集目录：清单构建/确定性内容摘要、保存加载校验、追加后旧快照校验与钉住版本读取、增删改差异掩码、时间范围/维度筛选、清单截断/篡改与数据前缀篡改 fail-closed。
 
 当前范围说明：
 1. GPU/GDRCopy 运行时与 CUDA kernel：当前提供 CPU 内核、连续张量/`.npy` 输出；CUDA/GDRCopy 运行时需要 GPU 环境，在独立可选目标中实现。
@@ -138,4 +146,5 @@ cmake --build build-no-tickcol -j --target pitlane
 | 日期 | 变更 | 备注 |
 | --- | --- | --- |
 | 2026-12-31 | 初始 tickcol 模块：自描述列存 zstd 块压缩/投影/范围/追加版本、64B 对齐内存列引擎与无锁发布、OHLCV/SMA/EMA/quote stats 算子、float32 特征张量与 `.npy`、两种原始布局零拷贝转码、`TickReplicaSet` 异步/半同步语义、`pitlane_tickcol_bench` 固定模式混合基准与 `tickcol_baseline.json` | 50k profile 事件 / 49978 行，zstd ~10.09× |
+| 2026-12-31 | 数据集快照目录：`tickcol/catalog.hpp` 不可变清单/校验/差异/快照隔离查询，`TickStoreReader::committed_bytes()` 记录已提交前缀边界 | 旧快照在追加后仍可校验并按钉住版本读取 |
 | 2026-12-31 | 模块化与完善：`PITLANE_ENABLE_TICKCOL`/`pitlane_tickcol` 可选目标隔离 dl/zstd 依赖、核心无 dl；store 单次块前缀读/整块 payload/缓冲复用与 payload 哈希/追加时间戳拒绝测试；特征 scratch 复用与校验；`TickRawDecoderTable` 自定义布局与 `open_custom/append_raw`；`pitlane-trading/tickcol_research.hpp` 研究管线与 `trading_tickcol_research` 测试；CI 增加 `tickcol_off` job | 与初始提交合并为单一可选模块 |

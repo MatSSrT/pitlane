@@ -150,6 +150,10 @@
 <td>Row-log async/semi-sync replica apply over <code>ReplicaLog</code> (<code>TickReplicaSet</code>)</td>
 </tr>
 <tr>
+<td><code>tickcol/catalog.hpp</code></td>
+<td>Immutable dataset snapshot manifests, verification, diff and pinned-version queries (<code>TickDatasetManifest</code>)</td>
+</tr>
+<tr>
 <td><code>book/venue_book.hpp</code></td>
 <td>Multi-venue L3 merge, touch/depth attribution, and SOR plan (<code>VenueBooks</code>)</td>
 </tr>
@@ -1184,6 +1188,14 @@
 <tr>
 <td><code>study/factor_lab.hpp</code></td>
 <td><code>FactorLab</code> kind/window/horizon sweep, IC/rank IC/ICIR, sort, and pick</td>
+</tr>
+<tr>
+<td><code>study/factor_gate.hpp</code></td>
+<td><code>factor_gate</code> anchored fold/neighbourhood/decay validation gate, pure <code>gate_verdict</code> rule and deterministic checksum</td>
+</tr>
+<tr>
+<td><code>study/research_release.hpp</code></td>
+<td><code>trading_release::release_append/load_recent</code> chained release archive (gate/tape/artifact fingerprints and row hashes)</td>
 </tr>
 <tr>
 <td><code>ops/strategy.hpp</code></td>

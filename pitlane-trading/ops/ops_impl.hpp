@@ -9,6 +9,7 @@
 #include "pitlane/study/parquet.hpp"
 #include "full_flow.hpp"
 #include "jobs.hpp"
+#include "study/research_release.hpp"
 #include "study_conf.hpp"
 #include "pitlane/clear/clearing.hpp"
 #include "pitlane/clear/etf_pr.hpp"
@@ -8542,6 +8543,13 @@ private:
             resp.json(200, json_, static_cast<uint32_t>(json_len_));
             return true;
         }
+        if (std::strcmp(req.path, "/api/releases") == 0) {
+            if (std::strcmp(req.method, "GET") != 0) return method_denied(resp);
+            if (!allow(sess, pitlane::kPermMarket, resp)) return true;
+            render_releases();
+            resp.json(200, json_, static_cast<uint32_t>(json_len_));
+            return true;
+        }
         if (std::strcmp(req.path, "/api/research") == 0) {
             if (std::strcmp(req.method, "POST") == 0) {
                 if (!allow(sess, pitlane::kPermOpsView, resp)) return true;
@@ -8555,7 +8563,7 @@ private:
         if (std::strcmp(req.path, "/api/research/apply") == 0) {
             if (std::strcmp(req.method, "POST") != 0) return method_denied(resp);
             if (!allow(sess, pitlane::kPermGateway, resp)) return true;
-            return apply_research(resp);
+            return apply_research(sess, resp);
         }
         if (std::strcmp(req.path, "/api/backtest") == 0) {
             if (std::strcmp(req.method, "POST") == 0) {
@@ -12809,12 +12817,20 @@ private:
             json_len_ = static_cast<int>(std::strlen(json_));
             return;
         }
+        char reasons_text[128]{};
+        pitlane::gate_reasons_text(r.gate.reasons, reasons_text, sizeof reasons_text);
         Out o{json_, kJsonCap, 0};
         o.add("{\"code\":0,\"id\":%llu,\"param_hash\":%u,\"state\":\"%s\",\"started_us\":%lld,\"done_us\":%lld,"
               "\"rows_n\":%d,\"note\":\"%s\",\"same_fills\":%lld,\"best\":{\"kind\":%u,\"window\":%u,\"horizon\":%d,"
               "\"sign\":%d,\"threshold_ppm\":%lld,\"n\":%lld,\"ic\":%lld,\"rank_ic\":%lld,\"hit\":%lld,"
               "\"turnover\":%lld,\"score\":%lld,\"oos_n\":%lld,\"oos_rank_ic\":%lld,"
-              "\"oos_turnover\":%lld,\"oos_score\":%lld},\"rows\":[",
+              "\"oos_turnover\":%lld,\"oos_score\":%lld},"
+              "\"tape\":{\"bytes\":%llu,\"fnv\":\"%016llx\",\"rows\":%lld,\"first_us\":%lld,\"last_us\":%lld},"
+              "\"gate\":{\"pass\":%u,\"reasons\":%u,\"reason_text\":\"%s\",\"folds\":%u,\"fold_pass\":%u,"
+              "\"neighbor_pass\":%u,\"neighbor_n\":%u,\"train_end\":%d,\"is_n\":%lld,\"is_rank_ic\":%lld,"
+              "\"is_hit\":%lld,\"is_turnover\":%lld,\"oos_n\":%lld,\"oos_ic\":%lld,\"oos_rank_ic\":%lld,"
+              "\"oos_hit\":%lld,\"oos_turnover\":%lld,\"oos_score\":%lld,\"fold_min_rank_ic\":%lld,"
+              "\"fold_med_rank_ic\":%lld,\"checksum\":\"%016llx\",\"fold\":[",
               static_cast<unsigned long long>(r.id), r.param_hash, trading_jobs::job_state_name(r.state),
               static_cast<long long>(r.started_us), static_cast<long long>(r.done_us), r.rows_n, r.note,
               static_cast<long long>(r.same_fills),
@@ -12824,7 +12840,28 @@ private:
               static_cast<long long>(r.best_rank_ic), static_cast<long long>(r.best_hit),
               static_cast<long long>(r.best_turnover), static_cast<long long>(r.best_score),
               static_cast<long long>(r.best_oos_n), static_cast<long long>(r.best_oos_rank_ic),
-              static_cast<long long>(r.best_oos_turnover), static_cast<long long>(r.best_oos_score));
+              static_cast<long long>(r.best_oos_turnover), static_cast<long long>(r.best_oos_score),
+              static_cast<unsigned long long>(r.tape_bytes), static_cast<unsigned long long>(r.tape_fnv),
+              static_cast<long long>(r.tape_rows), static_cast<long long>(r.tape_first_us),
+              static_cast<long long>(r.tape_last_us), static_cast<unsigned>(r.gate.pass), r.gate.reasons,
+              reasons_text, static_cast<unsigned>(r.gate.fold_n), static_cast<unsigned>(r.gate.fold_pass),
+              static_cast<unsigned>(r.gate.neighbor_pass), static_cast<unsigned>(r.gate.neighbor_n), r.gate.train_end,
+              static_cast<long long>(r.gate.is_n), static_cast<long long>(r.gate.is_rank_ic_ppm),
+              static_cast<long long>(r.gate.is_hit_ppm), static_cast<long long>(r.gate.is_turnover_ppm),
+              static_cast<long long>(r.gate.oos_n), static_cast<long long>(r.gate.oos_ic_ppm),
+              static_cast<long long>(r.gate.oos_rank_ic_ppm), static_cast<long long>(r.gate.oos_hit_ppm),
+              static_cast<long long>(r.gate.oos_turnover_ppm), static_cast<long long>(r.gate.oos_score_ppm),
+              static_cast<long long>(r.gate.fold_min_rank_ic_ppm),
+              static_cast<long long>(r.gate.fold_med_rank_ic_ppm),
+              static_cast<unsigned long long>(r.gate.checksum));
+        for (int i = 0; i < r.gate.fold_n && i < pitlane::kGateMaxFolds; ++i) {
+            const pitlane::FactorGateFold& f = r.gate.folds[i];
+            if (i) o.add(",");
+            o.add("{\"i\":%d,\"b\":%d,\"e\":%d,\"n\":%lld,\"rank_ic\":%lld,\"hit\":%lld,\"turnover\":%lld}",
+                  f.index, f.t_begin, f.t_end, static_cast<long long>(f.n), static_cast<long long>(f.rank_ic_ppm),
+                  static_cast<long long>(f.hit_ppm), static_cast<long long>(f.turnover_ppm));
+        }
+        o.add("]},\"rows\":[");
         for (int i = 0; i < r.rows_n; ++i) {
             const trading_jobs::ResearchRowOut& d = r.rows[i];
             if (i) o.add(",");
@@ -12975,6 +13012,61 @@ private:
                   "\"required_fields\":\"%s\",\"desc\":\"%s\"}",
                   static_cast<unsigned>(rows[i].kind), rows[i].name, static_cast<unsigned>(rows[i].min_window),
                   rows[i].frequency, rows[i].fields, rows[i].desc);
+        }
+        o.add("]}");
+        json_len_ = o.n;
+    }
+
+    void release_ledger_path(char* out, std::size_t cap) const noexcept {
+        if (!out || cap == 0) return;
+        if (work_dir_[0]) {
+            std::snprintf(out, cap, "%s/research_releases.tsv", work_dir_);
+            return;
+        }
+        trading_ops::conf_sibling(conf_path_, "research_releases.tsv", out, static_cast<int>(cap));
+    }
+
+    void render_releases() noexcept {
+        char path[640]{};
+        release_ledger_path(path, sizeof path);
+        trading_release::ReleaseRow rows[16]{};
+        int total = 0;
+        char err[160]{};
+        Out o{json_, kJsonCap, 0};
+        if (!trading_release::release_load_recent(path, rows, 16, total, err, sizeof err)) {
+            o.add("{\"code\":1,\"msg\":\"release ledger invalid\",\"total\":0,\"count\":0,\"items\":[]}");
+            json_len_ = o.n;
+            return;
+        }
+        const int n = total < 16 ? total : 16;
+        o.add("{\"code\":0,\"total\":%d,\"count\":%d,\"items\":[", total, n);
+        for (int i = 0; i < n; ++i) {
+            const trading_release::ReleaseRow& r = rows[i];
+            if (i) o.add(",");
+            o.add("{\"id\":%llu,\"created_us\":%llu,\"approver\":\"",
+                  static_cast<unsigned long long>(r.id),
+                  static_cast<unsigned long long>(r.created_us));
+            json_escape(o, r.approver, static_cast<int>(std::strlen(r.approver)));
+            o.add("\",\"tape\":\"");
+            json_escape(o, r.tape_path, static_cast<int>(std::strlen(r.tape_path)));
+            o.add("\",\"tape_rows\":%lld,\"tape_fnv\":\"%016llx\",\"kind\":%u,\"window\":%u,\"horizon\":%d,"
+                  "\"sign\":%d,\"threshold_ppm\":%lld,\"gate_pass\":%u,\"gate_reasons\":%u,"
+                  "\"gate_checksum\":\"%016llx\",\"oos_n\":%lld,\"oos_rank_ic\":%lld,\"oos_hit\":%lld,"
+                  "\"oos_turnover\":%lld,\"oos_score\":%lld,\"artifact\":\"",
+                  static_cast<long long>(r.tape_rows), static_cast<unsigned long long>(r.tape_fnv),
+                  static_cast<unsigned>(r.kind), static_cast<unsigned>(r.window), r.horizon,
+                  static_cast<int>(r.sign), static_cast<long long>(r.threshold_ppm),
+                  static_cast<unsigned>(r.gate_pass), static_cast<unsigned>(r.gate_reasons),
+                  static_cast<unsigned long long>(r.gate_checksum), static_cast<long long>(r.oos_n),
+                  static_cast<long long>(r.oos_rank_ic_ppm), static_cast<long long>(r.oos_hit_ppm),
+                  static_cast<long long>(r.oos_turnover_ppm), static_cast<long long>(r.oos_score_ppm));
+            json_escape(o, r.artifact_path, static_cast<int>(std::strlen(r.artifact_path)));
+            o.add("\",\"artifact_fnv\":\"%016llx\",\"artifact_bytes\":%llu,\"prev_hash\":\"%016llx\","
+                  "\"hash\":\"%016llx\"}",
+                  static_cast<unsigned long long>(r.artifact_fnv),
+                  static_cast<unsigned long long>(r.artifact_bytes),
+                  static_cast<unsigned long long>(r.prev_hash),
+                  static_cast<unsigned long long>(r.row_hash));
         }
         o.add("]}");
         json_len_ = o.n;
@@ -16552,13 +16644,22 @@ private:
         return true;
     }
 
-    bool apply_research(pitlane::HttpResp& resp) noexcept {
+    bool apply_research(const pitlane::OpsSession& sess, pitlane::HttpResp& resp) noexcept {
         trading_jobs::ResearchResult r{};
         if (!jobs_.research(r) || r.state != trading_jobs::kJobDone || r.rows_n <= 0) {
             return bad(resp, "no research result");
         }
         const uint64_t req = jobs_.research_req_id();
         if (req != 0 && r.id != req) return bad(resp, "research still running");
+        // The validation gate is the release approval: a failed candidate is
+        // never written to research.conf and never reaches the archive.
+        if (!r.gate.pass || r.gate.reasons != 0) {
+            char reasons[128]{};
+            pitlane::gate_reasons_text(r.gate.reasons, reasons, sizeof reasons);
+            char msg[256]{};
+            std::snprintf(msg, sizeof msg, "validation gate failed: %s", reasons);
+            return fail(resp, msg);
+        }
         char path[640]{};
         if (work_dir_[0]) std::snprintf(path, sizeof path, "%s/research.conf", work_dir_);
         else trading_ops::conf_sibling(conf_path_, "research.conf", path, sizeof path);
@@ -16572,14 +16673,59 @@ private:
         cfg.ic_ppm = r.best_ic;
         cfg.rank_ic_ppm = r.best_rank_ic;
         cfg.hit_rate_ppm = r.best_hit;
-        cfg.turnover_ppm = r.best_turnover;
-        cfg.score_ppm = r.best_score;
+        cfg.oos_rank_ic_ppm = r.best_oos_rank_ic;
+        cfg.oos_samples = r.best_oos_n;
+        cfg.turnover_ppm = r.gate.oos_turnover_ppm > 0 ? r.gate.oos_turnover_ppm : r.best_turnover;
+        cfg.score_ppm = r.gate.oos_score_ppm != 0 ? r.gate.oos_score_ppm : r.best_score;
         if (!pitlane::study_conf_save(path, cfg)) return bad(resp, "cannot write research.conf");
+        uint64_t artifact_bytes = 0;
+        uint64_t artifact_fnv = 0;
+        if (!trading_release::file_fingerprint64(path, artifact_bytes, artifact_fnv)) {
+            std::remove(path);
+            return fail(resp, "cannot hash research.conf");
+        }
+        trading_release::ReleaseRow row{};
+        std::snprintf(row.approver, sizeof row.approver, "%s", sess.user);
+        std::snprintf(row.tape_path, sizeof row.tape_path, "%s", r.tape);
+        row.tape_bytes = r.tape_bytes;
+        row.tape_fnv = r.tape_fnv;
+        row.tape_rows = r.tape_rows;
+        row.kind = r.best_kind;
+        row.window = r.best_window;
+        row.horizon = r.best_horizon;
+        row.sign = r.best_sign;
+        row.gate_pass = 1;
+        row.gate_reasons = 0;
+        row.threshold_ppm = cfg.signal_ppm;
+        row.oos_n = r.gate.oos_n;
+        row.oos_rank_ic_ppm = r.gate.oos_rank_ic_ppm;
+        row.oos_hit_ppm = r.gate.oos_hit_ppm;
+        row.oos_turnover_ppm = r.gate.oos_turnover_ppm;
+        row.oos_score_ppm = r.gate.oos_score_ppm;
+        row.gate_checksum = r.gate.checksum;
+        std::snprintf(row.artifact_path, sizeof row.artifact_path, "%s", path);
+        row.artifact_fnv = artifact_fnv;
+        row.artifact_bytes = artifact_bytes;
+        char ledger[640]{};
+        release_ledger_path(ledger, sizeof ledger);
+        char rerr[160]{};
+        if (!trading_release::release_append(ledger, row, rerr, sizeof rerr)) {
+            std::remove(path);
+            return fail(resp, "cannot record release");
+        }
         Out o{json_, kJsonCap, 0};
-        o.add("{\"code\":0,\"msg\":\"applied\",\"path\":\"%s\",\"kind\":%u,\"window\":%u,\"sign\":%d,"
-              "\"threshold_ppm\":%lld,\"horizon\":%d}",
-              path, static_cast<unsigned>(cfg.kind), static_cast<unsigned>(cfg.window),
-              static_cast<int>(cfg.sign), static_cast<long long>(cfg.signal_ppm), cfg.horizon_bars);
+        o.add("{\"code\":0,\"msg\":\"applied\",\"path\":\"");
+        json_escape(o, path, static_cast<int>(std::strlen(path)));
+        o.add("\",\"kind\":%u,\"window\":%u,\"sign\":%d,\"threshold_ppm\":%lld,\"horizon\":%d,"
+              "\"release\":{\"id\":%llu,\"hash\":\"%016llx\",\"prev_hash\":\"%016llx\",\"approver\":\"",
+              static_cast<unsigned>(cfg.kind), static_cast<unsigned>(cfg.window),
+              static_cast<int>(cfg.sign), static_cast<long long>(cfg.signal_ppm), cfg.horizon_bars,
+              static_cast<unsigned long long>(row.id), static_cast<unsigned long long>(row.row_hash),
+              static_cast<unsigned long long>(row.prev_hash));
+        json_escape(o, row.approver, static_cast<int>(std::strlen(row.approver)));
+        o.add("\",\"artifact_fnv\":\"%016llx\",\"gate_checksum\":\"%016llx\"}}",
+              static_cast<unsigned long long>(row.artifact_fnv),
+              static_cast<unsigned long long>(row.gate_checksum));
         json_len_ = o.n;
         resp.json(200, json_, static_cast<uint32_t>(json_len_));
         return true;

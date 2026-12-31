@@ -19,7 +19,7 @@
 - 输入是 `MboTapeWriter` 写出的标准 tape（`MboTapeReader` 读取），可按时间顺序混合 `SameKind::Mbo`、首段 `SameKind::Snap` 初始快照和后续周期快照；非 MBO 行、后续快照计入 `initial_snapshot_rows`/跳过统计而不重复写入增量流。
 - 默认自动取第一条 MBO 的 `name` 作为 `--instrument`（可用参数覆盖）；tick 未指定时用所有价格差的最大公约数推导（`--tick` 可覆盖）；价格跨度必须落在 `OrderBook` 的 4096 tick 窗口内，否则直接报错而不是静默裁剪。
 - `--events N` 可截取 tape 前 N 条增量；不传则回放整条 tape。
-- 真实 tape 的指纹是 `stream_checksum`（事件序列 FNV）；`state_checksum` 仅在合成 profile 下与生成器校验，用于确认不同机器/构建下状态一致。
+- 真实 tape 的校验和是 `stream_checksum`（事件序列 FNV）；`state_checksum` 仅在合成 profile 下与生成器校验，用于确认不同机器/构建下状态一致。
 - 首次运行建议先记录该 tape 的基线：`python3 scripts/book_bench.py --mbo-tape /path/to/session.mbo --update-baseline --out doc/benchmarks/book_baseline_real_xxx.json`。之后同一 tape 必须命中相同 `stream_checksum` 且不出现 `rejected`。
 
 ### 1.2 固定事件模式 `equity_mbo_v1`（无 tape 时的确定性基准）
@@ -81,14 +81,14 @@ query 使用独立、确定性的 `ReplayRng(seed ^ 0xa5a5a5a5a5a5a5a5)` 生成 
 | 严格 Release（默认） | ≤ 1000 ns | ≤ 500 ns | 校验和/比例/模式/invariant/roundtrip 全过，rejected=0 |
 | `PITLANE_RELAX_LATENCY=ON` / `PITLANE_SANITIZE=ON` / Debug | ≤ 20 ms | ≤ 10 ms | 同上，仅放宽延迟上限 |
 
-基线脚本 `scripts/book_bench.py` 默认跑 5 次独立进程（`--quick` 1 次），取吞吐与各操作 p50/p99/p999 中位数，并要求 5 次的 `stream_checksum`/`state_checksum`/`sink_checksum` 与 counts 完全一致。与 `doc/benchmarks/book_baseline.json` 比较时：协议参数一致则强制指纹、counts、profile_shape 精确匹配，且吞吐 ≥ 基线 0.5×、`mutation_all`/`query_all` p99 ≤ 基线 2.5×；协议参数不同（例如 `--events 20000` 或换 tape）会显式打印 `baseline_skipped (protocol differs...)`，不会静默当作通过。
+基线脚本 `scripts/book_bench.py` 默认跑 5 次独立进程（`--quick` 1 次），取吞吐与各操作 p50/p99/p999 中位数，并要求 5 次的 `stream_checksum`/`state_checksum`/`sink_checksum` 与 counts 完全一致。与 `doc/benchmarks/book_baseline.json` 比较时：协议参数一致则强制校验和、counts、profile_shape 精确匹配，且吞吐 ≥ 基线 0.5×、`mutation_all`/`query_all` p99 ≤ 基线 2.5×；协议参数不同（例如 `--events 20000` 或换 tape）会显式打印 `baseline_skipped (protocol differs...)`，不会静默当作通过。
 
 ## 4. 当前基线（2026-12-31，Release，单机参考）
 
 - 主机：Linux `5.4.0-216-generic` x86_64，Intel Xeon E5-2667 v2 @ 3.30 GHz，32 逻辑 CPU，governor `powersave`（共享容器环境，未隔离核）；GCC 9.4.0 `Release`，`LTO=ON`、`NATIVE=ON`、`RELAX=OFF`、`SANITIZE=OFF`。
 - 命令：`python3 scripts/book_bench.py --update-baseline --events 100000 --warmup 5000 --runs 5`。
 - 协议：`equity_mbo_v1`，seed `8100133413642462513`，100000 mutation 事件 + 200000 query（1:2），warmup 5000。
-- 指纹：`stream_checksum=9459817545103707044`，`state_checksum=17543242415986953524`，`sink_checksum=1793356679420571484`。
+- 校验和：`stream_checksum=9459817545103707044`，`state_checksum=17543242415986953524`，`sink_checksum=1793356679420571484`。
 - 模式摘要：add 42025 / modify 11972 / cancel 33076 / trade 12927；trade 全成 7702 / 部成 5225；burst 25097 / quiet 5043；add 买 20879 / 卖 21146；`max_spread_ticks=10`；最终 live 1247，bid/ask 档位 20/44。
 
 | 操作 | n | p50 ns | p99 ns | p999 ns |

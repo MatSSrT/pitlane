@@ -254,6 +254,12 @@ const I18N = {
     stIdle: "空闲", stQueued: "排队", stDone: "完成", stStopped: "已停止",
     researchTitle: "研究结果", researchRun: "运行研究", researchApply: "应用到 research.conf",
     researchUse: "用该结果回测", sameFills: "同路径成交",
+    gateVerdict: "发布前校验", gateReasons: "校验结果", gatePass: "通过", gateFail: "未通过",
+    gateFolds: "分段通过", gateNeighbors: "参数邻域通过", gateOos: "样本外样本数/RankIC/命中率/换手率",
+    gateMinFold: "分段最小/中位 RankIC", gateChecksum: "校验和", gateTape: "行情摘要",
+    releaseTitle: "发布档案", relId: "发布 ID", relTime: "时间", relApprover: "发布人",
+    relFactor: "因子", relTape: "行情摘要", relArtifact: "制品摘要", relHash: "记录哈希",
+    relNone: "暂无发布记录",
     rsKindsHint: "研究网格覆盖 12 类因子，包括收益率、动量、波动率、ZScore、EMA、RSI、OFI、盘口不平衡、收益自相关、区间位置、非流动性与订单流压力。",
     sameHint: "选出的因子使用与策略进程相同的策略逻辑重新计算，同路径成交会写入结果。",
     jobHistoryTitle: "最近任务", jobId: "ID", jobKind: "类型", jobState: "状态", jobParams: "参数",
@@ -299,7 +305,7 @@ const I18N = {
     indP75: "P75", indMax: "最大",
     dqRange: "时间范围", dqPreviewTitle: "数据预览", dqPreviewPath: "文件路径", dqPreviewLimit: "行数",
     dqPreviewFields: "字段", dqPreviewRun: "预览",
-    dqCatalogTitle: "数据目录与血缘", dqCatalogDir: "数据目录",
+    dqCatalogTitle: "数据目录与来源", dqCatalogDir: "数据目录",
     dqCatalogAge: "新鲜阈值 s", dqCatalogRefresh: "扫描目录", dqPathCol: "文件", dqKindCol: "类型",
     dqBytes: "大小", dqAgeSec: "年龄 s", dqFresh: "新鲜度", dqSchema: "结构", dqColumns: "列 / 结构",
     dqFreshOk: "新鲜", dqFreshStale: "陈旧", dqSchemaOk: "正常", dqSchemaBad: "异常", dqCatalogEmpty: "无数据文件",
@@ -623,6 +629,12 @@ const I18N = {
     stIdle: "idle", stQueued: "queued", stDone: "done", stStopped: "stopped",
     researchTitle: "research result", researchRun: "Run research", researchApply: "Apply to research.conf",
     researchUse: "Backtest this result", sameFills: "same-path fills",
+    gateVerdict: "Validation gate", gateReasons: "Gate reasons", gatePass: "PASS", gateFail: "FAIL",
+    gateFolds: "Fold pass", gateNeighbors: "Neighbor pass", gateOos: "OOS n/RankIC/hit/turnover",
+    gateMinFold: "Fold min/median RankIC", gateChecksum: "Gate checksum", gateTape: "Tape fingerprint",
+    releaseTitle: "Release archive", relId: "Release", relTime: "Time", relApprover: "Approver",
+    relFactor: "Factor", relTape: "Tape fingerprint", relArtifact: "Artifact", relHash: "Chain hash",
+    relNone: "no releases",
     rsKindsHint: "The research grid covers 12 factor kinds: return, momentum, volatility, z-score, EMA, RSI, OFI, imbalance, autocorr, range position, illiquidity, and flow pressure.",
     sameHint: "The chosen factor is replayed with the same strategy logic as the strategy process, and same-path fills are recorded.",
     jobHistoryTitle: "Recent jobs", jobId: "ID", jobKind: "Kind", jobState: "State", jobParams: "Params",
@@ -6327,7 +6339,31 @@ async function loadResearch() {
     research = await r.json();
     renderResearch();
     loadJobHistory("rs_hist");
+    loadReleases();
     return research;
+  } catch (e) { return null; }
+}
+const shortHash = (h) => {
+  const s = String(h == null ? "" : h);
+  return s ? '<span title="' + esc(s) + '">' + esc(s.slice(-8)) + "</span>" : "-";
+};
+async function loadReleases() {
+  const tb = $("rs_releases");
+  if (!tb) return null;
+  try {
+    const r = await api("/api/releases");
+    if (!r.ok) return null;
+    const j = await r.json();
+    const items = (j && j.items) || [];
+    tb.innerHTML = items.length ? items.map((x) => {
+      const ts = new Date(Number(x.created_us || 0) / 1000).toISOString().replace("T", " ").slice(0, 19);
+      return '<tr><td>' + fmt(x.id) + '</td><td>' + esc(ts) + '</td><td>' + esc(x.approver || "") + '</td><td>' +
+        esc(factorName(x.kind)) + " w" + fmt(x.window) + " h" + fmt(x.horizon) + " " + esc(signName(x.sign)) +
+        " " + pctPpm(x.threshold_ppm, 4) + '</td><td>' + shortHash(x.gate_checksum) + '</td><td>' +
+        shortHash(x.tape_fnv) + " (" + fmt(x.tape_rows) + ")</td><td>" + shortHash(x.artifact_fnv) +
+        '</td><td>' + shortHash(x.hash) + "</td></tr>";
+    }).join("") : '<tr><td colspan="8" class="empty">' + t("relNone") + "</td></tr>";
+    return j;
   } catch (e) { return null; }
 }
 function renderResearch() {
@@ -6355,6 +6391,25 @@ function renderResearch() {
   if (pill) pill.title = j.note || "";
   const note = $("rs_note");
   if (note) note.textContent = j.note || "";
+  const gbox = $("rs_gate"), g = j.gate || {};
+  if (gbox) {
+    if (j.gate && j.state === "done") {
+      const pass = Number(g.pass) > 0;
+      gbox.innerHTML =
+        kpi(t("gateVerdict"), pass ? '<span class="ok-ink">' + esc(t("gatePass")) + "</span>"
+          : '<span class="bad-ink">' + esc(t("gateFail")) + "</span>") +
+        kpi(t("gateReasons"), '<span title="bits ' + esc(g.reasons) + '">' + esc(g.reason_text || "-") + "</span>") +
+        kpi(t("gateFolds"), fmt(g.fold_pass) + " / " + fmt(g.folds)) +
+        kpi(t("gateNeighbors"), fmt(g.neighbor_pass) + " / " + fmt(g.neighbor_n)) +
+        kpi(t("gateOos"), fmt(g.oos_n) + " / " + r6(g.oos_rank_ic, 4) + " / " + pctPpm(g.oos_hit, 2) +
+          " / " + r6(g.oos_turnover, 4)) +
+        kpi(t("gateMinFold"), r6(g.fold_min_rank_ic, 4) + " / " + r6(g.fold_med_rank_ic, 4)) +
+        kpi(t("gateChecksum"), shortHash(g.checksum)) +
+        kpi(t("gateTape"), j.tape ? shortHash(j.tape.fnv) + " (" + fmt(j.tape.rows) + ")" : "-");
+    } else {
+      gbox.innerHTML = kpi(t("gateVerdict"), "-");
+    }
+  }
   const rows = (j.rows || []).slice(0, 20);
   tb.innerHTML = rows.length ? rows.map((r) =>
     '<tr><td>' + esc(factorName(r.kind)) + '</td><td>' + fmt(r.window) + '</td><td>' + fmt(r.horizon) +
@@ -6396,7 +6451,9 @@ async function applyResearch() {
     const res = await call("/api/research/apply", {}, t("researchApply"));
     if (res.ok) {
       const pill = $("rs_status");
-      if (pill) pill.title = res.j.path || "";
+      const rel = res.j.release || {};
+      if (pill) pill.title = (res.j.path || "") + " release #" + (rel.id || "") + " " + (rel.hash || "");
+      loadReleases();
     }
   } finally {
     if (btn) btn.disabled = false;

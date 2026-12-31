@@ -147,11 +147,11 @@ PITLANE_WORK_DIR=run/node-md ./build/pitlane_consensus --cluster run/cluster-md.
 
 每台机器的 `pitlane_consensus` 同时监管本机角色：读取 `<work_dir>/cluster_roles.conf`（`role = engine|md|td|strat|signal|collector|collector-host|app-host [gw=<id>] [seat=N] [name=..] [auto=0|1] [args="..."] [params="k=v;..."]`），以 `--cluster <cluster.conf> --ops-conf <ops.conf> <live.conf>` 启动各角色并在守护进程退出时一并停止（守护进程参数 `--ops-conf`、`--trading-bin` 指定本机配置目录与交易二进制）。运行时修改清单或 `gateways.conf` 会增删/重启/停止对应角色或网关进程；守护进程把本机角色/网关行写入共享板并经网格转发。控制台通过守护进程的 `@host` 配置 RPC（`kHostSys/Gateways/Accounts/Instruments/Apps/Roles`）读写目标主机的配置与角色清单，因此跨机运行中热接入网关对与角色进程、以及单机多进程模式下的同样操作都可在统一控制台完成；`GET /api/cluster` 返回节点号与节点数，运维表单据此显示目标/MD/TD 节点选择。
 
-`engine_hosts` 声明有多少台机器运行交易核心。只有一份交易核心时，它的守护进程可以把委托经任意 leader 转发；有多份时，每份只在自身节点为 leader 时发布，follower 上的守护进程不读取本地委托环，因此两本账不可能同时下单。`account` 只指定控制台默认账户；`accounts.conf` 里的每个资金账户都可按账户下单，分布式交易核心会为每个账户建立独立的现金与持仓门禁。
+`engine_hosts` 声明有多少台机器运行交易核心。只有一份交易核心时，它的守护进程可以把委托经任意 leader 转发；有多份时，每份只在自身节点为 leader 时发布，follower 上的守护进程不读取本地委托环，因此两本账不可能同时下单。`account` 只指定控制台默认账户；`accounts.conf` 里的每个资金账户都可按账户下单，分布式交易核心会为每个账户建立独立的现金与持仓校验。
 
 传输默认走普通 UDP。需要时可加 `-DPITLANE_AERON=ON -DPITLANE_AERON_ROOT=/path/to/aeron` 编入可选 Aeron 客户端；先构建 Aeron C 客户端并保持媒体驱动 `aeronmd` 运行，再在集群配置里写 `transport = aeron`。两种传输承载相同的帧，只有所有机器配置一致时才可混用。
 
-控制台仍在交易核心机。行情、行情板与订阅席位板都会从行情机跨到交易核心机，因此策略、行情面板与手工下单可以跨机使用。合约目录在本版本中仍保留在行情机本地。账户交易门禁也跟随远端网关状态：某个账户的柜台停掉后，该账户的新单会在交易核心侧直接拒绝，其他账户不受影响。
+控制台仍在交易核心机。行情、行情板与订阅席位板都会从行情机跨到交易核心机，因此策略、行情面板与手工下单可以跨机使用。合约目录在本版本中仍保留在行情机本地。账户交易限制也跟随远端网关状态：某个账户的柜台停掉后，该账户的新单会在交易核心侧直接拒绝，其他账户不受影响。
 
 ## 委托、持仓与行情
 
@@ -203,7 +203,7 @@ Parquet 后端由可选 Apache Arrow C++ 提供，CMake 选项 `PITLANE_PARQUET`
 
 `run/gateways.conf` 声明网关与模式，`run/accounts.conf` 把资金绑定到模式与网关，`run/instruments.conf` 描述标的、tick、乘数、费率、做空与 `gw` 绑定；`run/ops.conf` 保存端口、限额、风控阈值、策略/手工容量与风控规则，`run/` 下的 `products.conf`、`traders.conf`、`rates.conf`、`indicators.conf`、`roles.conf`、`blacklist.conf`、`app-versions.conf`、`risk-acct.conf` 等参考数据由运维页统一维护。手工单与策略共用 OMS/EMS/PMS/RMS，执行容量为启动期软容量（`basket_legs`、`basket_slots`、`algo_slots`、`algo_curve`、`cond_slots`、`chase_slots`、`netting_rows`），`reload` 保持容量不变。`strategies.conf` 每行定义 `id/acct/instrument/kind/window/sign/threshold_ppm/qty/cooldown_ms` 及模式；其余字段与配置语义见 `doc/API_CN.md` 与 `pitlane-trading/README_CN.md`。
 
-HTTP 服务使用单 `poll` 线程，每连接一请求，上限 8 KB；多系统外壳含登录页、系统胶囊与 17 个页签，系统页为统一运维墙，其余页签嵌入统一视图。核心接口：`/api/health`、`/api/login`、`/api/status`、`/api/system`、`/api/instruments`、`/api/accounts`、`/api/gateways`、`/api/gateway`、`/api/site`、`/api/order`、`/api/basket`、`/api/algo`、`/api/control`、`/api/strategy`、`/api/research`、`/api/backtest`、`/api/ledger`、`/api/clearing`（含 `pipeline`/`history`/`period`）、`/api/ah`、`/api/host/health`、`/api/alarms`、`/api/events`、`/api/series`、`/api/ticks`、`/api/history`、`/api/tape/*`、`/api/users`、`/api/user`；完整字段见 `doc/web-api_CN.md`。返回码：0 接受、1 格式错误、2 被阻断、3 被拒、4 环满、5 未知命令。
+HTTP 服务使用单 `poll` 线程，每连接一请求，上限 8 KB；多系统外壳含登录页、系统胶囊与 17 个页签，系统页为统一运维墙，其余页签嵌入统一视图。核心接口：`/api/health`、`/api/login`、`/api/status`、`/api/system`、`/api/instruments`、`/api/accounts`、`/api/gateways`、`/api/gateway`、`/api/site`、`/api/order`、`/api/basket`、`/api/algo`、`/api/control`、`/api/strategy`、`/api/research`、`/api/releases`、`/api/backtest`、`/api/ledger`、`/api/clearing`（含 `pipeline`/`history`/`period`）、`/api/ah`、`/api/host/health`、`/api/alarms`、`/api/events`、`/api/series`、`/api/ticks`、`/api/history`、`/api/tape/*`、`/api/users`、`/api/user`；完整字段见 `doc/web-api_CN.md`。返回码：0 接受、1 格式错误、2 被阻断、3 被拒、4 环满、5 未知命令。
 
 纸面回放，并在 tape 结束后保持页面打开：
 
@@ -292,7 +292,7 @@ python3 scripts/t2t_bench.py --build build-perf --runs 5 --out doc/benchmarks/t2
 
 ### 订单簿回放与 mutation/query 基准
 
-`pitlane_book_bench` 用真实 `.mbo` tape 回放（`--mbo-tape`）或固定版本化 `equity_mbo_v1` profile（`ReplayProfile`/`replay_generate`）测 L3 订单簿：固定种子、42/33/12/13 的 add/cancel/modify/trade 比例、burst/normal/quiet 到达间隔、近 touch 几何档位、全成/部成成交，以及 FNV stream/state/sink 指纹。基准同时度量写操作 mutation（`add`/`cancel`/`modify`/`trade`）和读操作 query（`best`/`depth`/`metrics`/`level`；默认每次 mutation 后 2 次 query，即 1:2），使用新增的一次遍历 `OrderBook::metrics`（`BookMetrics`：最优盘口、双边深度/档位数、价差、mid、买卖失衡 ppm），并对 invariant、零拒绝、事件/query 比例、tape roundtrip 与 p99 设门限（严格构建 mutation 1000 ns / query 500 ns；relax/sanitize 20 ms / 10 ms）。`pitlane_trading_bench` 的 `feed_apply` 也已改为同一 profile 流经 `MboFeed::apply`，替代原先的手工 add/cancel 循环。定义、协议、基线与历史见 [doc/BOOK_BENCHMARK_CN.md](doc/BOOK_BENCHMARK_CN.md)，机器可读基线在 [doc/benchmarks/book_baseline.json](doc/benchmarks/book_baseline.json)。
+`pitlane_book_bench` 用真实 `.mbo` tape 回放（`--mbo-tape`）或固定版本化 `equity_mbo_v1` profile（`ReplayProfile`/`replay_generate`）测 L3 订单簿：固定种子、42/33/12/13 的 add/cancel/modify/trade 比例、burst/normal/quiet 到达间隔、近 touch 几何档位、全成/部成成交，以及 FNV stream/state/sink 校验和。基准同时度量写操作 mutation（`add`/`cancel`/`modify`/`trade`）和读操作 query（`best`/`depth`/`metrics`/`level`；默认每次 mutation 后 2 次 query，即 1:2），使用新增的一次遍历 `OrderBook::metrics`（`BookMetrics`：最优盘口、双边深度/档位数、价差、mid、买卖失衡 ppm），并对 invariant、零拒绝、事件/query 比例、tape roundtrip 与 p99 设门限（严格构建 mutation 1000 ns / query 500 ns；relax/sanitize 20 ms / 10 ms）。`pitlane_trading_bench` 的 `feed_apply` 也已改为同一 profile 流经 `MboFeed::apply`，替代原先的手工 add/cancel 循环。定义、协议、基线与历史见 [doc/BOOK_BENCHMARK_CN.md](doc/BOOK_BENCHMARK_CN.md)，机器可读基线在 [doc/benchmarks/book_baseline.json](doc/benchmarks/book_baseline.json)。
 
 | 操作（10 万事件 + 20 万 query，5 次运行中位数） | p50 ns | p99 ns |
 | --- | ---: | ---: |
@@ -306,7 +306,7 @@ python3 scripts/book_bench.py --build build --runs 5
 
 ### 行情列式数据层（tickcol）
 
-`tickcol/` 提供可选的行情列式数据层（详见 [doc/TICKCOL_CN.md](doc/TICKCOL_CN.md)）：自描述 zstd 块压缩列存（`TickStoreWriter/Reader`，按市场/标的/频率分区、追加版本、列投影与时间范围跳块、payload 哈希/损坏/截断 fail-closed、块前缀单次读与整块 payload 缓冲复用）、64 字节对齐的 `TickFrame`/`TickFrameView` 与无锁发布前缀 `TickEngine`、库内算子（`tickcol_bars`、`tickcol_sma`、`tickcol_ema`、`tickcol_quote_stats`）、标准化特征张量（`TickFeatureBuilder`/`TickTensor`，可写 `.npy`，支持复用 scratch）、mmap 原始行情严格原始时间戳零拷贝转码（`I64x8`/`I32x6`，并可通过 `TickRawDecoderTable` 注册自定义交易所布局）以及基于既有 `ReplicaLog` 的 `TickReplicaSet` 异步/半同步复制语义。`PITLANE_ENABLE_TICKCOL`（默认 ON）创建携带 zstd `dl` 依赖的 `pitlane_tickcol` 接口目标；核心 `pitlane` 不再链接 `dl`，`-DPITLANE_ENABLE_TICKCOL=OFF` 可在不构建该模块时编译核心/交易项目。`pitlane-trading/tickcol_research.hpp` 提供可选的 `TickResearchPipeline`（`DepthSnap`/`RawFrame` 转 canonical quote、写引擎/列存、bars/盘口统计/特征张量），由 `trading_tickcol_research` 覆盖。`pitlane_tickcol_bench` 使用固定 `equity_mbo_v1` 投影行情（或 `--raw-file`）验证 1 写:2 查混合负载、zstd 列存读/投影/范围与原始转码；`scripts/tickcol_bench.py` 记录并门禁 [doc/benchmarks/tickcol_baseline.json](doc/benchmarks/tickcol_baseline.json)。当前包含 CPU 内核与连续张量/`.npy` 输出；CUDA/GDRCopy 运行时作为独立可选目标面向 GPU 主机。
+`tickcol/` 提供可选的行情列式数据层（详见 [doc/TICKCOL_CN.md](doc/TICKCOL_CN.md)）：自描述 zstd 块压缩列存（`TickStoreWriter/Reader`，按市场/标的/频率分区、追加版本、列投影与时间范围跳块、payload 哈希/损坏/截断 fail-closed、块前缀单次读与整块 payload 缓冲复用）、64 字节对齐的 `TickFrame`/`TickFrameView` 与无锁发布前缀 `TickEngine`、库内算子（`tickcol_bars`、`tickcol_sma`、`tickcol_ema`、`tickcol_quote_stats`）、标准化特征张量（`TickFeatureBuilder`/`TickTensor`，可写 `.npy`，支持复用 scratch）、mmap 原始行情严格原始时间戳零拷贝转码（`I64x8`/`I32x6`，并可通过 `TickRawDecoderTable` 注册自定义交易所布局）以及基于既有 `ReplicaLog` 的 `TickReplicaSet` 异步/半同步复制语义。`PITLANE_ENABLE_TICKCOL`（默认 ON）创建携带 zstd `dl` 依赖的 `pitlane_tickcol` 接口目标；核心 `pitlane` 不再链接 `dl`，`-DPITLANE_ENABLE_TICKCOL=OFF` 可在不构建该模块时编译核心/交易项目。`tickcol/catalog.hpp` 提供不可变数据集快照清单（内容/前缀/schema 摘要、父快照来源、原子保存加载、完整性校验、增删改差异与按钉住版本/时间范围的快照隔离读取）。`pitlane-trading/tickcol_research.hpp` 提供可选的 `TickResearchPipeline`（`DepthSnap`/`RawFrame` 转 canonical quote、写引擎/列存、bars/盘口统计/特征张量），由 `trading_tickcol_research` 覆盖。`pitlane_tickcol_bench` 使用固定 `equity_mbo_v1` 投影行情（或 `--raw-file`）验证 1 写:2 查混合负载、zstd 列存读/投影/范围与原始转码；`scripts/tickcol_bench.py` 记录并发布前校验 [doc/benchmarks/tickcol_baseline.json](doc/benchmarks/tickcol_baseline.json)。当前包含 CPU 内核与连续张量/`.npy` 输出；CUDA/GDRCopy 运行时作为独立可选目标面向 GPU 主机。
 
 ```bash
 cmake --build build -j --target pitlane_test_tickcol pitlane_trading_test_tickcol_research pitlane_tickcol_bench

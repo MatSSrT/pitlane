@@ -111,7 +111,7 @@
 </tr>
 <tr>
 <td><code>book/replay_profile.hpp</code></td>
-<td>固定确定性 <code>equity_mbo_v1</code> 逐单事件模式、生成器与 FNV 指纹（<code>ReplayProfile</code>、<code>replay_generate</code>）</td>
+<td>固定确定性 <code>equity_mbo_v1</code> 逐单事件模式、生成器与 FNV 校验值（<code>ReplayProfile</code>、<code>replay_generate</code>）</td>
 </tr>
 <tr>
 <td><code>tickcol/schema.hpp</code></td>
@@ -148,6 +148,10 @@
 <tr>
 <td><code>tickcol/replica.hpp</code></td>
 <td>基于 <code>ReplicaLog</code> 的行日志异步/半同步副本应用（<code>TickReplicaSet</code>）</td>
+</tr>
+<tr>
+<td><code>tickcol/catalog.hpp</code></td>
+<td>不可变数据集快照清单、校验、差异与钉住版本查询（<code>TickDatasetManifest</code>）</td>
 </tr>
 <tr>
 <td><code>book/venue_book.hpp</code></td>
@@ -1184,6 +1188,14 @@
 <tr>
 <td><code>study/factor_lab.hpp</code></td>
 <td><code>FactorLab</code> kind/window/horizon 扫描、IC/rank IC/ICIR、排序与选取</td>
+</tr>
+<tr>
+<td><code>study/factor_gate.hpp</code></td>
+<td><code>factor_gate</code> 锚定滚动分段、邻域稳健与衰减检查的发布前校验、纯函数规则 <code>gate_verdict</code> 与确定性校验和</td>
+</tr>
+<tr>
+<td><code>study/research_release.hpp</code></td>
+<td><code>trading_release::release_append/load_recent</code> 链式发布档案（校验和/行情摘要/制品摘要与前后哈希）</td>
 </tr>
 <tr>
 <td><code>ops/strategy.hpp</code></td>

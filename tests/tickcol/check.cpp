@@ -1,3 +1,4 @@
+#include "pitlane/tickcol/catalog.hpp"
 #include "pitlane/tickcol/engine.hpp"
 #include "pitlane/tickcol/ops.hpp"
 #include "pitlane/tickcol/raw_ingest.hpp"
@@ -559,6 +560,205 @@ void check_engine_replica() {
     expect(!rs.append_row(nullptr), "replica rejects null");
 }
 
+void check_catalog() {
+    const TickSchema s = tickcol_quote_schema();
+    char root[160];
+    std::snprintf(root, sizeof root, "/tmp/pitlane_tickcol_cat_%d", static_cast<int>(::getpid()));
+    char dir_m[200], dir_i1[220], dir_i2[220], dir_i3[220];
+    std::snprintf(dir_m, sizeof dir_m, "%s/SH", root);
+    std::snprintf(dir_i1, sizeof dir_i1, "%s/600000", dir_m);
+    std::snprintf(dir_i2, sizeof dir_i2, "%s/600010", dir_m);
+    std::snprintf(dir_i3, sizeof dir_i3, "%s/600020", dir_m);
+    (void)::mkdir(root, 0755);
+    (void)::mkdir(dir_m, 0755);
+    (void)::mkdir(dir_i1, 0755);
+    (void)::mkdir(dir_i2, 0755);
+    (void)::mkdir(dir_i3, 0755);
+    char p1[260], p2[260], p3[260], m1_path[220], m2_path[220];
+    std::snprintf(p1, sizeof p1, "%s/1m.tkc", dir_i1);
+    std::snprintf(p2, sizeof p2, "%s/1m.tkc", dir_i2);
+    std::snprintf(p3, sizeof p3, "%s/1m.tkc", dir_i3);
+    std::snprintf(m1_path, sizeof m1_path, "%s.m1", root);
+    std::snprintf(m2_path, sizeof m2_path, "%s.m2", root);
+    cleanup(p1);
+    cleanup(p2);
+    cleanup(p3);
+    cleanup(m1_path);
+    cleanup(m2_path);
+
+    auto write_rows = [&](const char* path, int begin, int count, bool append) {
+        TickStoreWriter w;
+        TickStoreOptions opt;
+        opt.compression = TickCompression::Zstd;
+        opt.append = append;
+        if (!w.open(path, s, opt)) return false;
+        for (int i = 0; i < count; ++i) {
+            QuoteRow q = fixed_quote(begin + i);
+            if (!w.append_row(q.v)) return false;
+        }
+        const bool ok = w.commit();
+        w.close();
+        return ok;
+    };
+    expect(write_rows(p1, 0, 10, false), "catalog p1 initial");
+    expect(write_rows(p2, 100, 6, false), "catalog p2 initial");
+
+    char err[192]{};
+    TickDatasetManifest m1{};
+    expect(tickcol_catalog_build(root, m1, err, sizeof err, 123456000), "catalog build");
+    expect(m1.partition_count == 2 && m1.created_us == 123456000, "catalog build count/time");
+    expect(std::strcmp(m1.parts[0].instrument, "600000") == 0 && std::strcmp(m1.parts[1].instrument, "600010") == 0,
+           "catalog sorted partitions");
+    expect(m1.parts[0].rows == 10 && m1.parts[1].rows == 6 && m1.parts[0].versions == 1, "catalog partition rows");
+    expect(std::strcmp(m1.parts[0].market, "SH") == 0 && std::strcmp(m1.parts[0].freq, "1m") == 0, "catalog keys");
+    expect(m1.content_hash != 0 && std::strlen(m1.dataset_id) == 16 && m1.parent_id[0] == '\0', "catalog id");
+
+    TickDatasetManifest m1b{};
+    expect(tickcol_catalog_build(root, m1b, err, sizeof err, 999) && m1b.content_hash == m1.content_hash &&
+               std::strcmp(m1b.dataset_id, m1.dataset_id) == 0 && m1b.created_us == 999,
+           "catalog deterministic content hash");
+
+    expect(tickcol_catalog_save(m1_path, m1, err, sizeof err), "catalog save");
+    TickDatasetManifest loaded{};
+    expect(tickcol_catalog_load(m1_path, loaded, err, sizeof err), "catalog load");
+    expect(loaded.content_hash == m1.content_hash && loaded.created_us == m1.created_us &&
+               loaded.partition_count == 2 && std::strcmp(loaded.dataset_id, m1.dataset_id) == 0,
+           "catalog load identity");
+    expect(loaded.parts[0].prefix_hash == m1.parts[0].prefix_hash && loaded.parts[0].commit_bytes == m1.parts[0].commit_bytes &&
+               loaded.parts[1].rows == 6,
+           "catalog load partitions");
+
+    uint16_t sel[4]{};
+    expect(tickcol_catalog_select(m1, "SH", "600010", nullptr, INT64_MIN, INT64_MAX, sel, 4) == 1 && sel[0] == 1,
+           "catalog select instrument");
+    expect(tickcol_catalog_select(m1, nullptr, nullptr, "1m", INT64_MIN, INT64_MAX, sel, 4) == 2 && sel[0] == 0 &&
+               sel[1] == 1,
+           "catalog select cap truncation count");
+    expect(tickcol_catalog_select(m1, "SH", nullptr, "1m", INT64_MIN, INT64_MAX, nullptr, 0) == 2,
+           "catalog select zero cap");
+    expect(tickcol_catalog_select(m1, nullptr, nullptr, nullptr, 1, 0, sel, 4) == -1, "catalog select bad range");
+    const int64_t p1_first = fixed_quote(0).v[kTickQuoteExch];
+    const int64_t p1_last = fixed_quote(9).v[kTickQuoteExch];
+    expect(tickcol_catalog_select(m1, nullptr, nullptr, nullptr, p1_first, p1_last, sel, 4) == 1 && sel[0] == 0,
+           "catalog select time overlap");
+
+    TickCatalogVerifyReport rep{};
+    expect(tickcol_catalog_verify(root, m1, rep, err, sizeof err) && rep.ok && rep.checked == 2,
+           "catalog verify initial");
+
+    // Append to one partition: the new snapshot records more rows while the
+    // older snapshot stays verifiable and readable at its pinned version.
+    expect(write_rows(p1, 10, 10, true), "catalog p1 append");
+    TickDatasetManifest m2{};
+    expect(tickcol_catalog_build(root, m2, err, sizeof err, 123457000, m1.dataset_id), "catalog build v2");
+    expect(m2.partition_count == 2 && m2.parts[0].rows == 20 && m2.parts[0].versions == 2 &&
+               m2.content_hash != m1.content_hash && std::strcmp(m2.parent_id, m1.dataset_id) == 0,
+           "catalog v2 lineage");
+    TickCatalogDiff diff{};
+    tickcol_catalog_diff(m1, m2, diff);
+    expect(diff.changed == 1 && diff.added == 0 && diff.removed == 0 && diff.delta_rows == 10, "catalog diff counts");
+    expect(diff.rows[0].mask & kTickCatalogRows && diff.rows[0].mask & kTickCatalogRange &&
+               diff.rows[0].mask & kTickCatalogDigest && !(diff.rows[0].mask & kTickCatalogSchema),
+           "catalog diff mask");
+    expect(tickcol_catalog_verify(root, m1, rep, err, sizeof err) && rep.ok, "catalog v1 verify after append");
+    expect(tickcol_catalog_verify(root, m2, rep, err, sizeof err) && rep.ok, "catalog v2 verify");
+
+    TickFrame oldf{}, newf{};
+    expect(tickcol_catalog_read(root, m1, 0, INT64_MIN, INT64_MAX, oldf, nullptr, 0, err, sizeof err) &&
+               oldf.rows == 10,
+           "catalog pinned v1 read");
+    expect(tickcol_catalog_read(root, m2, 0, INT64_MIN, INT64_MAX, newf, nullptr, 0, err, sizeof err) &&
+               newf.rows == 20,
+           "catalog pinned v2 read");
+    TickFrame ref_old{};
+    expect(ref_old.init(s), "catalog ref init");
+    for (int i = 0; i < 10; ++i) {
+        QuoteRow q = fixed_quote(i);
+        expect(ref_old.push_row(q.v), "catalog ref row");
+    }
+    expect(tickcol_frame_checksum(oldf.view()) == tickcol_frame_checksum(ref_old.view()), "catalog v1 content");
+    TickFrame slicef{};
+    const uint32_t proj[2] = {0, 4};
+    expect(tickcol_catalog_read(root, m1, 0, p1_first, p1_first + 4000, slicef, proj, 2, err, sizeof err) &&
+               slicef.rows == 5 && slicef.schema.ncols == 2,
+           "catalog pinned range/projection");
+
+    // New partition appears: old snapshots still verify, diff reports an add.
+    expect(write_rows(p3, 200, 4, false), "catalog p3 initial");
+    TickDatasetManifest m3{};
+    expect(tickcol_catalog_build(root, m3, err, sizeof err, 123458000, m2.dataset_id), "catalog build v3");
+    expect(m3.partition_count == 3, "catalog v3 count");
+    tickcol_catalog_diff(m2, m3, diff);
+    expect(diff.added == 1 && diff.changed == 0 && diff.delta_rows == 4, "catalog diff added");
+    expect(tickcol_catalog_verify(root, m1, rep, err, sizeof err) && rep.ok, "catalog v1 verify with extra partition");
+
+    // Tampered manifest checksum and truncated manifest fail closed.
+    {
+        std::FILE* f = std::fopen(m1_path, "rb");
+        expect(f != nullptr, "catalog manifest reopen");
+        std::string text;
+        char buf[512];
+        if (f) {
+            std::size_t got = 0;
+            while ((got = std::fread(buf, 1, sizeof buf, f)) > 0) text.append(buf, got);
+            std::fclose(f);
+        }
+        if (text.size() > 20) text[15] = text[15] == 'a' ? 'b' : (text[15] == 'b' ? 'c' : 'a');
+        std::FILE* w = std::fopen(m2_path, "wb");
+        if (w) {
+            std::fwrite(text.data(), 1, text.size(), w);
+            std::fclose(w);
+        }
+        TickDatasetManifest bad{};
+        expect(!tickcol_catalog_load(m2_path, bad, err, sizeof err), "catalog rejects tampered manifest");
+        std::FILE* w2 = std::fopen(m2_path, "wb");
+        if (w2) {
+            std::fwrite(text.data(), 1, text.size() > 8 ? text.size() - 8 : 0, w2);
+            std::fclose(w2);
+        }
+        expect(!tickcol_catalog_load(m2_path, bad, err, sizeof err), "catalog rejects truncated manifest");
+    }
+
+    // Tampered committed prefix fails verification; missing file reported.
+    {
+        std::FILE* f = std::fopen(p1, "r+b");
+        expect(f != nullptr, "catalog data reopen for tamper");
+        if (f) {
+            int byte = 0;
+            (void)std::fseek(f, 300, SEEK_SET);
+            const std::size_t r1 = std::fread(&byte, 1, 1, f);
+            (void)std::fseek(f, 300, SEEK_SET);
+            byte ^= 0x5A;
+            const std::size_t w1 = std::fwrite(&byte, 1, 1, f);
+            std::fclose(f);
+            expect(r1 == 1 && w1 == 1, "catalog tamper write");
+        }
+        expect(!tickcol_catalog_verify(root, m1, rep, err, sizeof err) && rep.digest_bad == 1, "catalog rejects tamper");
+        std::FILE* f2 = std::fopen(p1, "r+b");
+        if (f2) {
+            int byte = 0;
+            (void)std::fseek(f2, 300, SEEK_SET);
+            const std::size_t r2 = std::fread(&byte, 1, 1, f2);
+            (void)std::fseek(f2, 300, SEEK_SET);
+            byte ^= 0x5A;
+            const std::size_t w2 = std::fwrite(&byte, 1, 1, f2);
+            std::fclose(f2);
+            expect(r2 == 1 && w2 == 1, "catalog restore write");
+        }
+        expect(tickcol_catalog_verify(root, m1, rep, err, sizeof err) && rep.ok, "catalog verify restored");
+    }
+    cleanup(m1_path);
+    cleanup(m2_path);
+    cleanup(p1);
+    cleanup(p2);
+    cleanup(p3);
+    (void)::rmdir(dir_i1);
+    (void)::rmdir(dir_i2);
+    (void)::rmdir(dir_i3);
+    (void)::rmdir(dir_m);
+    (void)::rmdir(root);
+}
+
 } // namespace
 
 int main() {
@@ -566,6 +766,7 @@ int main() {
     check_store();
     check_raw_ingest();
     check_engine_replica();
+    check_catalog();
     if (g_fails) {
         std::fprintf(stderr, "%d ts check(s) failed\n", g_fails);
         return 1;

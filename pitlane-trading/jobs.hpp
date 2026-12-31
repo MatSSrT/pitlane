@@ -13,6 +13,7 @@
 #include "research.hpp"
 #include "study/backtest_report.hpp"
 #include "study/portfolio_backtest.hpp"
+#include "pitlane/study/factor_gate.hpp"
 #include "study/reference_data.hpp"
 #include "tape_io.hpp"
 
@@ -117,6 +118,14 @@ struct ResearchResult {
     // Fills from replaying the chosen factor on FactorStrategy. -1 means that
     // replay did not finish; the research grid itself can still succeed.
     int64_t same_fills{-1};
+    // Tape provenance and deterministic walk-forward validation gate.
+    char tape[256]{};
+    uint64_t tape_bytes{0};
+    uint64_t tape_fnv{0};
+    int64_t tape_rows{0};
+    int64_t tape_first_us{0};
+    int64_t tape_last_us{0};
+    pitlane::FactorGateResult gate{};
     char note[96]{};
 };
 
@@ -586,6 +595,12 @@ private:
             research_.publish(out);
             return;
         }
+        out.tape_rows = n;
+        out.tape_first_us = tape.front().exch_us;
+        out.tape_last_us = tape.back().exch_us;
+        std::snprintf(out.tape, sizeof out.tape, "%.*s", static_cast<int>(sizeof out.tape) - 1,
+                      r.tape[0] ? r.tape : "synthetic");
+        file_fingerprint(r.tape, out.tape_bytes, out.tape_fnv);
 
         int stride = n / 4096;
         if (stride < 1) stride = 1;
@@ -654,6 +669,13 @@ private:
                 out.best_oos_turnover = to;
                 out.best_oos_score = trading_study::turnover_adjusted(oos.rank_ic_ppm, to);
             }
+        }
+        {
+            pitlane::FactorGateCfg gcfg{};
+            gcfg.stride = stride;
+            (void)pitlane::factor_gate(tape.data(), n, out.best_kind, out.best_window, out.best_horizon,
+                                       out.best_sign, out.best_threshold_ppm > 0 ? out.best_threshold_ppm : 1,
+                                       gcfg, out.gate);
         }
         trading_same::FactorSpecIn spec{};
         spec.name = r.name;
@@ -1201,6 +1223,29 @@ private:
         synth_tape(tape);
         std::snprintf(note, static_cast<std::size_t>(cap), "synthetic");
         return true;
+    }
+
+    // Streaming FNV-64 over a tape file for provenance/lineage. Missing or
+    // unreadable files leave the fingerprint at zero.
+    static void file_fingerprint(const char* path, uint64_t& bytes, uint64_t& fnv) noexcept {
+        bytes = 0;
+        fnv = 0;
+        if (!path || !path[0]) return;
+        std::FILE* f = std::fopen(path, "rb");
+        if (!f) return;
+        uint64_t h = 1469598103934665603ull;
+        unsigned char buf[65536];
+        while (true) {
+            const std::size_t n = std::fread(buf, 1, sizeof buf, f);
+            for (std::size_t i = 0; i < n; ++i) {
+                h ^= buf[i];
+                h *= 1099511628211ull;
+            }
+            bytes += n;
+            if (n < sizeof buf) break;
+        }
+        std::fclose(f);
+        fnv = h;
     }
 
     // Deterministic tape used when no file is configured.

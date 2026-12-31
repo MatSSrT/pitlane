@@ -211,6 +211,15 @@
       <div class="hint" id="rs_note"></div>
     </div>
     <div class="kpis" id="rs_best"></div>
+    <div class="kpis" id="rs_gate"></div>
+    <div class="card span12">
+      <h2 data-t="releaseTitle">发布档案</h2>
+      <table><thead><tr><th data-t="relId">发布 ID</th><th data-t="relTime">时间</th>
+        <th data-t="relApprover">发布人</th><th data-t="relFactor">因子</th>
+        <th data-t="gateChecksum">校验和</th><th data-t="relTape">行情摘要</th>
+        <th data-t="relArtifact">制品摘要</th><th data-t="relHash">记录哈希</th></tr></thead>
+        <tbody id="rs_releases"></tbody></table>
+    </div>
     <div class="card span12">
       <h2 data-t="researchTitle">研究结果</h2>
       <table><thead><tr><th data-t="kind">类型</th><th data-t="window">窗口</th><th data-t="horizon">持有</th>
@@ -408,7 +417,7 @@
   <!-- ================= data ================= -->
   <section id="p-data" class="hidden">
     <div class="card span12">
-      <h2><span data-t="dqCatalogTitle">数据目录与血缘</span> <span class="hint" id="dq_cat_meta"></span></h2>
+      <h2><span data-t="dqCatalogTitle">数据目录与来源</span> <span class="hint" id="dq_cat_meta"></span></h2>
       <div class="toolbar" style="margin:0 0 8px">
         <label style="width:320px"><span data-t="dqCatalogDir">数据目录</span><input id="dq_cat_dir" value="run/data" placeholder="run/data"></label>
         <label><span data-t="dqCatalogAge">新鲜阈值 s</span><input id="dq_cat_age" type="number" min="0" value="86400"></label>

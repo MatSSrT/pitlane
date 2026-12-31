@@ -677,6 +677,7 @@ public:
             return false;
         }
         bytes_ = size_;
+        commit_bytes_ = pos;
         touched_blocks_ = 0;
         touched_cols_ = 0;
         return true;
@@ -688,6 +689,7 @@ public:
         zstd_.close();
         size_ = 0;
         bytes_ = 0;
+        commit_bytes_ = 0;
         schema_ = TickSchema{};
         blocks_.clear();
         commits_.clear();
@@ -700,6 +702,9 @@ public:
     const TickSchema& schema() const noexcept { return schema_; }
     uint32_t versions() const noexcept { return static_cast<uint32_t>(commits_.size()); }
     uint32_t blocks() const noexcept { return static_cast<uint32_t>(blocks_.size()); }
+    // End offset of the last committed version at open time. A snapshot pins
+    // this prefix so later appends leave the recorded version readable.
+    uint64_t committed_bytes() const noexcept { return commit_bytes_; }
     uint32_t blocks_read() const noexcept { return touched_blocks_; }
     uint32_t columns_read() const noexcept { return touched_cols_; }
     void reset_counters() noexcept {
@@ -925,6 +930,7 @@ private:
     int fd_{-1};
     uint64_t size_{0};
     uint64_t bytes_{0};
+    uint64_t commit_bytes_{0};
     uint32_t level_{0};
     TickSchema schema_{};
     TickCompression compression_{TickCompression::None};

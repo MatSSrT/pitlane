@@ -11,7 +11,9 @@
 #include "pitlane/order/oms.hpp"
 #include "pitlane/order/rms.hpp"
 #include "pitlane/study/factor.hpp"
+#include "pitlane/study/factor_gate.hpp"
 #include "study/backtest_report.hpp"
+#include "study/research_release.hpp"
 #include "ops/config_history.hpp"
 #include "ops/federation_clearing.hpp"
 #include "study/option_analytics.hpp"
@@ -2743,6 +2745,216 @@ void check_clearing_state_model() {
     std::printf("[formal] clearing state save/load + backup rotate + corrupt reject\n");
 }
 
+void check_factor_gate_model() {
+    using namespace pitlane;
+    // Exhaustive verdict model: enumerate every threshold boundary combination
+    // and compare with an independently written reference predicate.
+    FactorGateCfg cfg{};
+    cfg.min_oos_samples = 10;
+    cfg.min_rank_ic_ppm = 200;
+    cfg.min_hit_ppm = 520;
+    cfg.max_turnover_ppm = 800;
+    cfg.min_fold_pass = 3;
+    cfg.min_neighbors = 5;
+    cfg.max_decay_ppm = 300;
+    cfg.min_score_ppm = 100;
+    const int64_t ns[3] = {9, 10, 11};
+    const int64_t rks[3] = {199, 200, 201};
+    const int64_t hits[3] = {519, 520, 521};
+    const int64_t tos[3] = {799, 800, 801};
+    const int64_t fps[3] = {2, 3, 4};
+    const int64_t nbs[3] = {4, 5, 6};
+    const int64_t deltas[3] = {299, 300, 301};
+    const int64_t scores[3] = {99, 100, 101};
+    int combos = 0;
+    for (int a = 0; a < 3; ++a) {
+        for (int b = 0; b < 3; ++b) {
+            for (int c = 0; c < 3; ++c) {
+                for (int d = 0; d < 3; ++d) {
+                    for (int e = 0; e < 3; ++e) {
+                        for (int f = 0; f < 3; ++f) {
+                            for (int g = 0; g < 3; ++g) {
+                                for (int h = 0; h < 3; ++h) {
+                                    FactorGateMetrics m{};
+                                    m.oos_n = ns[a];
+                                    m.oos_rank_ic_ppm = rks[b];
+                                    m.oos_hit_ppm = hits[c];
+                                    m.oos_turnover_ppm = tos[d];
+                                    m.fold_pass = static_cast<int>(fps[e]);
+                                    m.neighbor_pass = static_cast<int>(nbs[f]);
+                                    m.is_rank_ic_ppm = rks[b] + deltas[g];
+                                    m.oos_score_ppm = scores[h];
+                                    m.oos_ic_ppm = 0;
+                                    m.fold_n = 4;
+                                    m.neighbor_n = 9;
+                                    const uint32_t got = gate_verdict(cfg, m);
+                                    uint32_t want = 0;
+                                    if (m.oos_n < cfg.min_oos_samples) want |= kGateLowSamples;
+                                    if (m.oos_rank_ic_ppm < cfg.min_rank_ic_ppm) want |= kGateLowRankIc;
+                                    if (m.oos_hit_ppm < cfg.min_hit_ppm) want |= kGateLowHit;
+                                    if (m.oos_turnover_ppm > cfg.max_turnover_ppm) want |= kGateHighTurnover;
+                                    if (m.fold_pass < cfg.min_fold_pass) want |= kGateFoldUnstable;
+                                    if (m.neighbor_pass < cfg.min_neighbors) want |= kGateNeighborWeak;
+                                    if (m.is_rank_ic_ppm - m.oos_rank_ic_ppm > cfg.max_decay_ppm) want |= kGateOverfitDecay;
+                                    if (m.oos_score_ppm < cfg.min_score_ppm) want |= kGateLowScore;
+                                    expect(got == want, "gate verdict model");
+                                    expect((got == 0) == (want == 0), "gate verdict pass iff empty");
+                                    ++combos;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Loosening every threshold can never turn a pass into a fail.
+    FactorGateCfg loose = cfg;
+    loose.min_oos_samples = 0;
+    loose.min_rank_ic_ppm = 0;
+    loose.min_hit_ppm = 0;
+    loose.max_turnover_ppm = 1000000;
+    loose.min_fold_pass = 0;
+    loose.min_neighbors = 0;
+    loose.max_decay_ppm = INT64_MAX / 4;
+    loose.min_score_ppm = 0;
+    FactorGateMetrics probe{};
+    probe.oos_n = 10;
+    probe.oos_rank_ic_ppm = 200;
+    probe.oos_hit_ppm = 520;
+    probe.oos_turnover_ppm = 800;
+    probe.fold_pass = 3;
+    probe.neighbor_pass = 5;
+    probe.is_rank_ic_ppm = 500;
+    probe.oos_score_ppm = 100;
+    expect(gate_verdict(cfg, probe) == 0 && gate_verdict(loose, probe) == 0, "gate verdict loosening monotonic");
+    char rtext[128]{};
+    gate_reasons_text(0, rtext, sizeof rtext);
+    expect(std::strcmp(rtext, "pass") == 0, "gate reason text pass");
+    gate_reasons_text(kGateLowRankIc | kGateFoldUnstable, rtext, sizeof rtext);
+    expect(std::strcmp(rtext, "low_rank_ic,fold_unstable") == 0, "gate reason text bits");
+
+    // Tape replay determinism and sign antisymmetry.
+    std::vector<Quote> tape(400);
+    for (int i = 0; i < 400; ++i) {
+        Quote& q = tape[static_cast<std::size_t>(i)];
+        q = Quote{};
+        q.name = 1;
+        q.exch_us = static_cast<int64_t>(i) * 1000;
+        q.local_us = q.exch_us;
+        const int64_t px = 1000000 + static_cast<int64_t>(i) * static_cast<int64_t>(i) * 10 + i * 100;
+        q.bid_px = px - 100;
+        q.ask_px = px + 100;
+        q.last_px = px;
+        q.bid_qty = 100;
+        q.ask_qty = 100;
+    }
+    FactorGateCfg gcfg{};
+    gcfg.min_oos_samples = 10;
+    gcfg.min_fold_samples = 5;
+    gcfg.min_neighbors = 0;
+    gcfg.min_fold_pass = 0;
+    gcfg.min_rank_ic_ppm = 0;
+    gcfg.min_hit_ppm = 0;
+    gcfg.max_turnover_ppm = 1000000;
+    gcfg.max_decay_ppm = INT64_MAX / 4;
+    gcfg.min_score_ppm = 0;
+    FactorGateResult r1{}, r2{}, rs{};
+    expect(factor_gate(tape.data(), static_cast<int>(tape.size()), 2, 16, 4, 1, 50000, gcfg, r1),
+           "gate replay run");
+    expect(factor_gate(tape.data(), static_cast<int>(tape.size()), 2, 16, 4, 1, 50000, gcfg, r2),
+           "gate replay run twice");
+    expect(r1.checksum == r2.checksum && r1.reasons == r2.reasons && r1.pass == r2.pass &&
+               r1.oos_rank_ic_ppm == r2.oos_rank_ic_ppm && r1.fold_min_rank_ic_ppm == r2.fold_min_rank_ic_ppm &&
+               r1.fold_med_rank_ic_ppm == r2.fold_med_rank_ic_ppm,
+           "gate deterministic");
+    expect((r1.pass != 0) == (r1.reasons == 0) && r1.fold_n == 4 && r1.train_end == 200, "gate fields");
+    expect(factor_gate(tape.data(), static_cast<int>(tape.size()), 2, 16, 4, -1, 50000, gcfg, rs),
+           "gate sign flip");
+        const int64_t flip_sum = rs.oos_rank_ic_ppm + r1.oos_rank_ic_ppm;
+    expect(r1.oos_rank_ic_ppm > 0 && rs.oos_rank_ic_ppm < 0 && flip_sum > -5000 && flip_sum < 5000 &&
+               rs.checksum != r1.checksum,
+           "gate sign antisymmetry");
+    FactorGateResult bad{};
+    FactorGateCfg badcfg = gcfg;
+    badcfg.folds = 1;
+    expect(!factor_gate(tape.data(), static_cast<int>(tape.size()), 2, 16, 4, 1, 50000, badcfg, bad) &&
+               bad.reasons == kGateBadInput && bad.pass == 0,
+           "gate bad cfg");
+    expect(!factor_gate(nullptr, 0, 2, 16, 4, 1, 50000, gcfg, bad) && bad.reasons == kGateBadInput,
+           "gate null tape");
+
+    // Release archive: chained append, newest-first load, approve-only rule and
+    // fail-closed tamper detection.
+    char path[160];
+    std::snprintf(path, sizeof path, "/tmp/pitlane_release_formal_%d.tsv", static_cast<int>(::getpid()));
+    ::unlink(path);
+    trading_release::ReleaseRow row{};
+    std::snprintf(row.approver, sizeof row.approver, "alice");
+    std::snprintf(row.tape_path, sizeof row.tape_path, "run/data/t.csv");
+    row.tape_rows = 400;
+    row.tape_fnv = 0x1234;
+    row.kind = 2;
+    row.window = 16;
+    row.horizon = 4;
+    row.sign = 1;
+    row.gate_pass = 1;
+    row.gate_reasons = 0;
+    row.threshold_ppm = 50000;
+    row.oos_n = 100;
+    row.oos_rank_ic_ppm = 100000;
+    row.oos_hit_ppm = 550000;
+    row.oos_turnover_ppm = 400000;
+    row.oos_score_ppm = 20000;
+    row.gate_checksum = 0xabc;
+    std::snprintf(row.artifact_path, sizeof row.artifact_path, "/tmp/research.conf");
+    row.artifact_fnv = 0xdef;
+    row.artifact_bytes = 512;
+    char err[128]{};
+    trading_release::ReleaseRow a1 = row;
+    expect(trading_release::release_append(path, a1, err, sizeof err), "release append one");
+    expect(a1.id == 1 && a1.prev_hash == 0 && a1.row_hash != 0, "release row one chain");
+    trading_release::ReleaseRow a2 = row;
+    std::snprintf(a2.approver, sizeof a2.approver, "bob");
+    expect(trading_release::release_append(path, a2, err, sizeof err), "release append two");
+    expect(a2.id == 2 && a2.prev_hash == a1.row_hash && a2.row_hash != a1.row_hash, "release row two chain");
+    trading_release::ReleaseRow recent[4]{};
+    int total = 0;
+    expect(trading_release::release_load_recent(path, recent, 4, total, err, sizeof err) && total == 2,
+           "release load recent");
+    expect(recent[0].id == 2 && std::strcmp(recent[0].approver, "bob") == 0 && recent[1].id == 1 &&
+               recent[1].prev_hash == 0 && recent[1].row_hash == a1.row_hash,
+           "release load order");
+    trading_release::ReleaseRow no1 = row;
+    no1.gate_pass = 0;
+    expect(!trading_release::release_append(path, no1, err, sizeof err), "release rejects unapproved");
+    trading_release::ReleaseRow no2 = row;
+    no2.gate_reasons = kGateLowRankIc;
+    expect(!trading_release::release_append(path, no2, err, sizeof err), "release rejects failed gate");
+    trading_release::ReleaseRow no3 = row;
+    no3.approver[0] = 0;
+    expect(!trading_release::release_append(path, no3, err, sizeof err), "release rejects empty approver");
+    // Corrupt one byte: both load and append must fail closed.
+    std::FILE* f = std::fopen(path, "r+b");
+    expect(f != nullptr, "release open tamper");
+    if (f) {
+        int byte = 0;
+        (void)std::fseek(f, 8, SEEK_SET);
+        const std::size_t rbytes = std::fread(&byte, 1, 1, f);
+        (void)std::fseek(f, 8, SEEK_SET);
+        byte ^= 0x11;
+        const std::size_t wbytes = std::fwrite(&byte, 1, 1, f);
+        std::fclose(f);
+        expect(rbytes == 1 && wbytes == 1, "release tamper bytes");
+    }
+    trading_release::ReleaseRow badrow = row;
+    expect(!trading_release::release_load_recent(path, recent, 4, total, err, sizeof err),
+           "release rejects tamper load");
+    expect(!trading_release::release_append(path, badrow, err, sizeof err), "release rejects tamper append");
+    ::unlink(path);
+    std::printf("[formal] factor gate combos=%d replay + release chain\n", combos);
+}
+
 }  // namespace
 
 int main() {
@@ -2760,6 +2972,7 @@ int main() {
     check_federation_clearing_model();
     check_clearing_model();
     check_clearing_state_model();
+    check_factor_gate_model();
     if (g_fails != 0) {
         std::fprintf(stderr, "formal verification checks failed: %d\n", g_fails);
         return 1;

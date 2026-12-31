@@ -1,6 +1,7 @@
 #include "pitlane/pitlane.hpp"
 #include "pitlane/study/backtest.hpp"
 #include "pitlane/study/block_tape.hpp"
+#include "pitlane/study/factor_gate.hpp"
 #include "pitlane/study/factor_lab.hpp"
 
 #include <cmath>
@@ -1218,6 +1219,65 @@ static void check_portfolio() {
     expect(sim.book(1) && sim.book(1)->invariant() && sim.book(2) && sim.book(2)->invariant(), "portfolio books");
 }
 
+static void check_factor_gate() {
+    pitlane::Quote tape[kTapeN];
+    make_tape(tape, kTapeN);
+    pitlane::FactorGateCfg cfg{};
+    pitlane::FactorGateResult r{};
+    expect(pitlane::factor_gate(tape, kTapeN, 2, 16, 8, 1, 1, cfg, r), "gate runs");
+    expect(r.fold_n == 4 && r.train_end == kTapeN / 2 && r.checksum != 0, "gate shape");
+    expect((r.pass != 0) == (r.reasons == 0), "gate pass iff reasons empty");
+    pitlane::FactorGateResult r2{};
+    expect(pitlane::factor_gate(tape, kTapeN, 2, 16, 8, 1, 1, cfg, r2) && r2.checksum == r.checksum &&
+               r2.reasons == r.reasons && r2.pass == r.pass,
+           "gate deterministic");
+
+    pitlane::FactorGateCfg strict = cfg;
+    strict.min_rank_ic_ppm = 1000000;
+    pitlane::FactorGateResult rs{};
+    expect(pitlane::factor_gate(tape, kTapeN, 2, 16, 8, 1, 1, strict, rs) &&
+               (rs.reasons & pitlane::kGateLowRankIc) != 0 && rs.pass == 0,
+           "gate rejects low rank ic");
+
+    pitlane::FactorGateCfg lenient{};
+    lenient.min_oos_samples = 1;
+    lenient.min_fold_samples = 1;
+    lenient.min_rank_ic_ppm = 0;
+    lenient.min_hit_ppm = 0;
+    lenient.max_turnover_ppm = 1000000;
+    lenient.min_fold_pass = 0;
+    lenient.fold_rank_ic_ppm = 0;
+    lenient.min_neighbors = 0;
+    lenient.neighbor_rank_ic_ppm = 0;
+    lenient.max_decay_ppm = 1000000;
+    lenient.min_score_ppm = 0;
+    bool found_pass = false;
+    for (int sign = -1; sign <= 1 && !found_pass; sign += 2) {
+        for (int64_t th : {1, 100000, 500000}) {
+            pitlane::FactorGateResult rl{};
+            if (pitlane::factor_gate(tape, kTapeN, 2, 16, 8, static_cast<int8_t>(sign), th, lenient, rl) &&
+                rl.pass && rl.reasons == 0) {
+                found_pass = true;
+                break;
+            }
+        }
+    }
+    expect(found_pass, "gate accepts a passing candidate");
+
+    pitlane::FactorGateCfg bad = cfg;
+    bad.folds = 1;
+    pitlane::FactorGateResult rb{};
+    expect(!pitlane::factor_gate(tape, kTapeN, 2, 16, 8, 1, 1, bad, rb) && rb.reasons == pitlane::kGateBadInput &&
+               rb.pass == 0,
+           "gate rejects bad config");
+    expect(!pitlane::factor_gate(nullptr, 0, 2, 16, 8, 1, 1, cfg, rb), "gate rejects null tape");
+    char text[96]{};
+    pitlane::gate_reasons_text(0, text, sizeof text);
+    expect(std::strcmp(text, "pass") == 0, "gate reason text pass");
+    pitlane::gate_reasons_text(pitlane::kGateLowHit | pitlane::kGateHighTurnover, text, sizeof text);
+    expect(std::strcmp(text, "low_hit,high_turnover") == 0, "gate reason text bits");
+}
+
 int main() {
     check_feat_and_mark();
     check_tables();
@@ -1242,6 +1302,7 @@ int main() {
     check_samepath();
     check_mbo_tape();
     check_portfolio();
+    check_factor_gate();
     if (g_fails) {
         std::fprintf(stderr, "%d study check(s) failed\n", g_fails);
         return 1;

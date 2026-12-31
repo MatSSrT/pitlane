@@ -439,7 +439,7 @@ book.apply(edits, 1);
 
 `book/replay_profile.hpp` 定义固定且确定性的 `equity_mbo_v1` 事件模式：`ReplayProfile`（种子、事件数、42/33/12/13 的 add/cancel/modify/trade 比例、burst/normal/quiet 到达间隔、全成/部成与价格/数量范围）、SplitMix64 `ReplayRng`、`replay_next_gap_us`，以及 `replay_generate(profile, events, summary)`；生成时用 shadow `OrderBook` 校验每个事件合法，输出 `ReplaySummary` 和 FNV `stream_checksum`/`final_state_checksum`。`pitlane_book_bench` 回放真实 `.mbo` tape（`--mbo-tape`）或该 profile，分别统计 mutation（`add`/`cancel`/`modify`/`trade`）和 query（`best`/`depth`/`metrics`/`level`，默认每次 mutation 后两次 query），校验 invariant、零拒绝、比例、校验和、tape roundtrip 与 p99 门限；`scripts/book_bench.py` 采集并比较 [doc/benchmarks/book_baseline.json](benchmarks/book_baseline.json)。协议与实测数据见 [BOOK_BENCHMARK_CN.md](BOOK_BENCHMARK_CN.md)。
 
-`tickcol/` 头文件实现可选的行情列式数据层（详见 [TICKCOL_CN.md](TICKCOL_CN.md)，`PITLANE_ENABLE_TICKCOL=ON` 时提供 `pitlane_tickcol` 目标）：`tickcol/schema.hpp`（整数定点 schema 与 quote/bar/统计 schema）、`tickcol/columnar.hpp`（64 字节对齐的 `TickBuffer`/`TickFrame`/`TickFrameView`）、`tickcol/store.hpp`（`TickStoreWriter`/`TickStoreReader`：自描述列式 `.tkc` 文件，每块每列 zstd 压缩并从 `libzstd.so.1` 动态加载、缺失即显式失败，不可变 commit 版本、追加重开并拒绝时间戳回退、列投影与闭区间时间范围跳块、payload FNV 读取校验 fail-closed 与读写缓冲复用，`tickcol_store_path` 分区路径）、`tickcol/ops.hpp`（`tickcol_slice_bounds`、`tickcol_bars`、`tickcol_sma`、`tickcol_ema`、`tickcol_quote_stats`）、`tickcol/tensor.hpp`（`TickFeatureBuilder`/`TickTensor` float32 行主序特征、可复用 `scratch` 构建缓冲及 NumPy `.npy` 导出）、`tickcol/raw_ingest.hpp`（mmap 原始 quote `I64x8`/`I32x6` 布局、`TickRawDecoderTable` 自定义布局注册、`open_custom`/`append_raw`、严格非递减交易所时间戳、零拷贝列槽写入）、`tickcol/engine.hpp`（`TickEngine` 无锁发布前缀表，`append_row`/`append_frame`/`append_decoded`）以及 `tickcol/replica.hpp`（基于 `ReplicaLog` 的 `TickReplicaSet` 异步/半同步行日志复制）。`pitlane-trading/tickcol_research.hpp` 为控制台可选桥接（`TickResearchPipeline`，`PITLANE_TRADING_TICKCOL=ON`，测试 `trading_tickcol_research`）。`pitlane_tickcol_bench` 与 `scripts/tickcol_bench.py` 对固定模式混合负载做度量与基线门禁，基线见 [doc/benchmarks/tickcol_baseline.json](benchmarks/tickcol_baseline.json)。
+`tickcol/` 头文件实现可选的行情列式数据层（详见 [TICKCOL_CN.md](TICKCOL_CN.md)，`PITLANE_ENABLE_TICKCOL=ON` 时提供 `pitlane_tickcol` 目标）：`tickcol/schema.hpp`（整数定点 schema 与 quote/bar/统计 schema）、`tickcol/columnar.hpp`（64 字节对齐的 `TickBuffer`/`TickFrame`/`TickFrameView`）、`tickcol/store.hpp`（`TickStoreWriter`/`TickStoreReader`：自描述列式 `.tkc` 文件，每块每列 zstd 压缩并从 `libzstd.so.1` 动态加载、缺失即显式失败，不可变 commit 版本、追加重开并拒绝时间戳回退、列投影与闭区间时间范围跳块、payload FNV 读取校验 fail-closed 与读写缓冲复用，`tickcol_store_path` 分区路径）、`tickcol/ops.hpp`（`tickcol_slice_bounds`、`tickcol_bars`、`tickcol_sma`、`tickcol_ema`、`tickcol_quote_stats`）、`tickcol/tensor.hpp`（`TickFeatureBuilder`/`TickTensor` float32 行主序特征、可复用 `scratch` 构建缓冲及 NumPy `.npy` 导出）、`tickcol/raw_ingest.hpp`（mmap 原始 quote `I64x8`/`I32x6` 布局、`TickRawDecoderTable` 自定义布局注册、`open_custom`/`append_raw`、严格非递减交易所时间戳、零拷贝列槽写入）、`tickcol/engine.hpp`（`TickEngine` 无锁发布前缀表，`append_row`/`append_frame`/`append_decoded`）、`tickcol/replica.hpp`（基于 `ReplicaLog` 的 `TickReplicaSet` 异步/半同步行日志复制）以及 `tickcol/catalog.hpp`（不可变数据集快照清单 `TickDatasetManifest`：确定性内容/前缀/schema 摘要、父快照来源、原子保存/加载、完整性校验与增删改差异、按快照版本/时间范围筛选与钉住版本读取）。`pitlane-trading/tickcol_research.hpp` 为控制台可选桥接（`TickResearchPipeline`，`PITLANE_TRADING_TICKCOL=ON`，测试 `trading_tickcol_research`）。`pitlane_tickcol_bench` 与 `scripts/tickcol_bench.py` 对固定模式混合负载做度量与基线校验，基线见 [doc/benchmarks/tickcol_baseline.json](benchmarks/tickcol_baseline.json)。
 
 `QueueCfg` / `queue_plan` 是队列感知的被动单决策：给定前方数量、剩余量和双边最优价，返回持有、向盘口改价或撤单；改价不会穿过对手价，也不会低于最小边际。传入 `OrderBook` 和本地方案编号时，`queue_plan` 用 `ahead` 读取真实队位。`VenueBooks` 为每个柜台保存一本 `OrderBook`，汇总最优价与合并深度，并把每个在线柜台转成 `VenueTop` 交给 SOR；`attach` 可同时给出费率与延迟惩罚（bps），停机柜台用一个标志跳过，恢复后无需重建书。`VenueBooks::Caps`（venues、ticks、orders、levels、depth）在第一次 `attach` 前为所有柜台簿统一设定软容量；已有柜台挂接后 `set_caps` 拒绝修改，`caps()` 返回当前值。
 
@@ -531,11 +531,11 @@ book.apply(edits, 1);
 
 ## 因子网格、回测和策略实例
 
-`FactorLab` 在行情 tape 上扫描因子 kind、window 和 horizon 的固定网格。`sweep` 覆盖 kind 2、4、5、6、7、8，window 4/8/16/32/64，horizon 1/4/16，共 90 行；缓冲至少提供 `kMaxRows`（96）个位置，并返回行数。`eval_combo` 只计算一个组合。每个 `LabRow` 带 `n`、`ic_ppm`、`rank_ic_ppm`、`hit_ppm`、`top_ppm`、`bottom_ppm`、`turnover_ppm`、`icir_milli` 和 `score_ppm`；ICIR 将 `[t_begin,t_end)` 均分为 8 段，用各段 rank IC 的均值除以标准差。`sort` 先按 score、再按 rank IC 绝对值降序。`pick` 取 `|factor|` 的 75 分位（至少 1）作为阈值，符号取自 rank IC，并回填 `LabPick` 的 `sign`、`threshold_ppm`、`trigger` 和 `ready`。
+`FactorLab` 在行情 tape 上扫描因子 kind、window 和 horizon 的固定网格。`sweep` 覆盖 kind 2、4、5、6、7、8、10、11、12、13，window 4/8/16/32/64，horizon 1/4/16，共 150 行；缓冲至少提供 `kMaxRows`（160）个位置，并返回行数。`eval_combo` 只计算一个组合。每个 `LabRow` 带 `n`、`ic_ppm`、`rank_ic_ppm`、`hit_ppm`、`top_ppm`、`bottom_ppm`、`turnover_ppm`、`icir_milli` 和 `score_ppm`；ICIR 将 `[t_begin,t_end)` 均分为 8 段，用各段 rank IC 的均值除以标准差。`sort` 先按 score、再按 rank IC 绝对值降序。`pick` 取 `|factor|` 的 75 分位（至少 1）作为阈值，符号取自 rank IC，并回填 `LabPick` 的 `sign`、`threshold_ppm`、`trigger` 和 `ready`。
 
 `Backtester<Cap>` 对单一合约按 tick 回放。`run(tape, n, cfg, out)` 将每个 tick 输入因子引擎，每 `stride` 个 tick 评估一次。目标仓为 `sign * factor`：达到 `threshold_ppm` 时为 `+qty`，低到相反数以下时为 `-qty`，其余为空仓。买入支付 `ask + slip_ticks * tick`，卖出获得 `bid - slip_ticks * tick`；一侧没有有效盘口时跳过本次调仓。费用为 `名义 * fee_ppm / 1e6`，向上取整并取 `min_fee`。`BtMetrics` 给出 `points`、`trades`、`round_trips`、`wins`、`gross_pnl`、`fees`、`net_pnl`、`turnover`、`return_ppm`、`annual_ppm`、`sharpe_ppm`、`max_dd_ppm`、`win_ppm`、`exposure_ppm`、`final_equity`、`peak_equity` 和 `span_us`。`curve` 按时间顺序复制采样后的权益与回撤点，最多 `Cap` 个。参数不合法（window 不在 2..256、`qty <= 0`、`cash <= 0`）或可用样本不足两个时返回 false。
 
-`StrategyRegistry` 管理 8 个策略实例。`StratSpec` 记录 id、账户、合约、因子 kind 与 window、符号、阈值、数量、冷却和模式；槽位在 `Idle -> Running -> Paused -> Running` 与 `Stopped` 之间迁移，出错时进入 `Failed`。HTTP 侧用 `submit` 将 `StratCmd` 推入定长 32 槽 SPSC 环，交易侧用 `take` 取出；`apply` 返回槽位，失败时返回 -1 并将原因写入行备注。Add 拒绝重复 id 或已满的表；命令若携带另一模式的 `env` 会被拒绝。`publish` / `read` 通过 seqlock 读写 `StratRow`，读者不会看到写了一半的行。`save` 供 worker 或退出路径写配置，交易线程不碰文件。kind 9 为配对：`instrument_b` 与 `ratio_ppm` 扩展规格，行快照额外带 B 腿持仓、价差、均值、标准差、轮次、胜、负、超时、止损次数与就绪标志。控制台将冷路径放在 `pitlane-trading/jobs.hpp`：单 worker 线程、8 槽请求环、seqlock 发布结果；tape 文件不存在时使用内置的确定性合成 tape。
+`StrategyRegistry` 管理 8 个策略实例。`StratSpec` 记录 id、账户、合约、因子 kind 与 window、符号、阈值、数量、冷却和模式；槽位在 `Idle -> Running -> Paused -> Running` 与 `Stopped` 之间迁移，出错时进入 `Failed`。HTTP 侧用 `submit` 将 `StratCmd` 推入定长 32 槽 SPSC 环，交易侧用 `take` 取出；`apply` 返回槽位，失败时返回 -1 并将原因写入行备注。Add 拒绝重复 id 或已满的表；命令若携带另一模式的 `env` 会被拒绝。`publish` / `read` 通过 seqlock 读写 `StratRow`，读者不会看到写了一半的行。`save` 供 worker 或退出路径写配置，交易线程不碰文件。kind 9 为配对：`instrument_b` 与 `ratio_ppm` 扩展规格，行快照额外带 B 腿持仓、价差、均值、标准差、轮次、胜、负、超时、止损次数与就绪标志。`study/factor_gate.hpp` 的 `factor_gate` 在锚定样本内/样本外分段（默认 4 折）上评估选中因子，并要求各折方向一致、window/horizon 邻域稳健、样本外衰减不超过阈值，输出 `pass`、原因位 `reasons`、折/邻域统计与确定性 `checksum`；`gate_verdict` 为不依赖 tape 的纯规则，可穷举比对。`pitlane-trading/study/research_release.hpp` 提供链式发布档案，仅归档发布前校验通过的候选并记录发布人、校验和、行情/制品摘要与前后行哈希，加载时逐行验证链条，截断/篡改 fail-closed。控制台将冷路径放在 `pitlane-trading/jobs.hpp`：单 worker 线程、8 槽请求环、seqlock 发布结果；tape 文件不存在时使用内置的确定性合成 tape。
 
 ## 块存储 tape 与 C ABI
 
@@ -719,7 +719,7 @@ tape = lib.pl_tape_open(b"run/tape.plt")
 | `book/ladder.hpp` | 固定价格窗口和有量的最优价 |
 | `book/mbo.hpp` | 逐单盘口构建器（`MboBook`） |
 | `book/orderbook.hpp` | 逐笔重建的满深度价格-时间优先订单簿（`OrderBook`、`BookMetrics`） |
-| `book/replay_profile.hpp` | 固定确定性 `equity_mbo_v1` 逐单事件模式、生成器与 FNV 指纹（`ReplayProfile`、`replay_generate`） |
+| `book/replay_profile.hpp` | 固定确定性 `equity_mbo_v1` 逐单事件模式、生成器与 FNV 校验值（`ReplayProfile`、`replay_generate`） |
 | `tickcol/schema.hpp` | 整数定点列 schema 及 quote/bar/统计 schema（`TickSchema`、`tickcol_quote_schema`） |
 | `tickcol/columnar.hpp` | 64 字节对齐列式帧、视图与 FNV 校验和（`TickFrame`、`TickFrameView`） |
 | `tickcol/store.hpp` | 自描述 zstd 块压缩列存，追加版本/列投影/时间范围读取（`TickStoreWriter`、`TickStoreReader`） |
@@ -729,6 +729,7 @@ tape = lib.pl_tape_open(b"run/tape.plt")
 | `tickcol/raw_ingest.hpp` | mmap 原始行情转码、自定义布局（`TickRawDecoderTable`）、严格时间戳与零拷贝写入引擎（`TickRawQuoteReader`） |
 | `tickcol/engine.hpp` | 无锁发布前缀内存列引擎（`TickEngine`） |
 | `tickcol/replica.hpp` | 基于 `ReplicaLog` 的行日志异步/半同步副本应用（`TickReplicaSet`） |
+| `tickcol/catalog.hpp` | 不可变数据集快照清单、校验、差异与钉住版本查询（`TickDatasetManifest`） |
 | `book/venue_book.hpp` | 多柜台 L3 簿合并、最优价/深度归属与 SOR 计划（`VenueBooks`） |
 | `book/kernel_lane.hpp` | 由 `MatchingKernel` 驱动的回测通道：行情注入合成当日单，策略意图进入撮合，成交以 desk 回报发布（`KernelLane`） |
 | `order/queue_policy.hpp` | 被动单队位决策：持有、改价或撤单（`QueueCfg` / `queue_plan`） |
@@ -988,5 +989,7 @@ tape = lib.pl_tape_open(b"run/tape.plt")
 | `study/block_tape.hpp` | `BlockTapeWriter` / `BlockTapeReader` 只追加的列式逐笔 tape |
 | `study/tape_source.hpp` | `TapeSourceApi` 适配器，把块存储 tape 或其尾部读成 `Quote` 行 |
 | `study/factor_lab.hpp` | `FactorLab` kind/window/horizon 扫描、IC/rank IC/ICIR、排序与选取 |
+| `study/factor_gate.hpp` | `factor_gate` 锚定滚动分段、邻域稳健与衰减检查的发布前校验、纯函数规则 `gate_verdict` 与确定性校验和 |
+| `study/research_release.hpp` | `trading_release::release_append/load_recent` 链式发布档案（校验和/行情摘要/制品摘要与前后哈希） |
 | `ops/strategy.hpp` | `StrategyRegistry` 8 个策略槽、状态机、命令环、seqlock 行快照 |
 | `strat/pair.hpp` | `PairEngine` 双腿价差策略：滚动 z 值、开/持/平状态机、比例下单、主动腿吃价、被动腿在盘内挂价、被动腿改价与撤单阈值、未回报窗口、顺序双腿、单腿批量上限、组合入场校验、暂停/恢复/停止、单腿超时、行情偏斜防护、已实现盈亏 |

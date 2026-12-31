@@ -498,6 +498,75 @@ def main():
             best = res.get("best", {})
             check(int(best.get("n", 0)) > 0 and int(best.get("kind", 0)) in
                   (1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13), "research best combo: %s" % best)
+            gate0 = res.get("gate", {})
+            check(isinstance(gate0, dict) and "reason_text" in gate0 and len(str(gate0.get("checksum", ""))) == 16,
+                  "research gate fields: %s" % gate0)
+            check(int(res.get("tape", {}).get("rows", 0)) == 180 and
+                  len(str(res.get("tape", {}).get("fnv", ""))) == 16, "research tape provenance: %s" % res.get("tape"))
+
+            # A deterministic multi-row tape that passes the validation gate can
+            # be applied: research.conf is written and archived with lineage.
+            gate_lines = ["# pitlane tape v2 exch_us,name,bid_px,ask_px,last_px,bid_qty,ask_qty,last_qty,phase"]
+            for i in range(2000):
+                mid = 1000000 + i * 300 + int(1500 * math.sin(i / 5.0))
+                t = 1767578400000000 + i * 1000000
+                gate_lines.append("%d,1,%d,%d,%d,10,20,5,0" % (t, mid - 10, mid + 10, mid))
+            write(os.path.join(tmp, "run", "data", "gate_tape.csv"), "\n".join(gate_lines) + "\n")
+            st, j = cl.req("POST", "/api/research",
+                           {"tape": "run/data/gate_tape.csv", "name": 1})
+            check(st == 202 and j.get("code") == 0, "gate research queued: %s %s" % (st, j))
+            gres = {}
+            for _ in range(400):
+                st, gres = cl.req("GET", "/api/research")
+                if gres.get("state") in ("done", "failed") and int(gres.get("tape", {}).get("rows", 0)) == 2000:
+                    break
+                time.sleep(0.05)
+            gg = gres.get("gate", {})
+            check(gres.get("state") == "done" and int(gg.get("pass", 0)) == 1 and int(gg.get("reasons", -1)) == 0 and
+                  gg.get("reason_text") == "pass", "gate accepts stable tape: %s" % gg)
+            check(int(gg.get("folds", 0)) == 4 and int(gg.get("fold_pass", 0)) >= 3 and
+                  int(gg.get("neighbor_pass", 0)) >= 5 and int(gg.get("oos_n", 0)) > 0,
+                  "gate fold/neighbor metrics: %s" % gg)
+            st, ap = cl.req("POST", "/api/research/apply", {})
+            rel = ap.get("release", {}) if isinstance(ap, dict) else {}
+            check(st == 200 and ap.get("code") == 0 and int(rel.get("id", 0)) >= 1 and
+                  len(str(rel.get("hash", ""))) == 16 and len(str(rel.get("artifact_fnv", ""))) == 16,
+                  "gate apply release: %s %s" % (st, ap))
+            conf_path = os.path.join(tmp, "run", "research.conf")
+            conf_body = open(conf_path, "r", encoding="utf-8").read() if os.path.exists(conf_path) else ""
+            check("factor_kind" in conf_body and "oos_rank_ic_ppm" in conf_body, "applied research.conf: %s" % conf_body[:120])
+            st, rl = cl.req("GET", "/api/releases")
+            items = rl.get("items", []) if isinstance(rl, dict) else []
+            check(st == 200 and rl.get("code") == 0 and int(rl.get("total", 0)) == 1 and len(items) == 1,
+                  "release archive load: %s" % rl)
+            if items:
+                it = items[0]
+                check(int(it.get("id", 0)) == int(rel.get("id", 0)) and it.get("hash") == rel.get("hash") and
+                      it.get("approver") == "admin" and str(it.get("tape", "")).endswith("gate_tape.csv") and
+                      int(it.get("gate_pass", 0)) == 1 and it.get("gate_checksum") == gg.get("checksum"),
+                      "release archive lineage: %s" % it)
+
+            # A candidate that fails the gate is refused by apply and leaves the
+            # published product and release archive untouched.
+            st, j = cl.req("POST", "/api/research",
+                           {"tape": "run/data/research_tape.csv", "name": 1})
+            check(st == 202 and j.get("code") == 0, "failing gate research queued: %s %s" % (st, j))
+            fres = {}
+            for _ in range(200):
+                st, fres = cl.req("GET", "/api/research")
+                if fres.get("state") in ("done", "failed") and int(fres.get("tape", {}).get("rows", 0)) == 180:
+                    break
+                time.sleep(0.05)
+            fg = fres.get("gate", {})
+            check(fres.get("state") == "done" and int(fg.get("pass", 1)) == 0 and int(fg.get("reasons", 0)) != 0,
+                  "gate rejects short tape: %s" % fg)
+            before_conf = open(conf_path, "rb").read() if os.path.exists(conf_path) else b""
+            st, fa = cl.req("POST", "/api/research/apply", {})
+            after_conf = open(conf_path, "rb").read() if os.path.exists(conf_path) else b""
+            check(st == 400 and fa.get("code") == 1 and "validation gate failed" in str(fa.get("msg", "")) and
+                  before_conf == after_conf and len(before_conf) > 0, "gate apply refuses failed candidate: %s %s" % (st, fa))
+            st, rl2 = cl.req("GET", "/api/releases")
+            check(st == 200 and int(rl2.get("total", 0)) == 1, "failed apply keeps release archive: %s" % rl2)
 
             # Invalid factor kind 9 (pair strategy code) is rejected.
             st, j = cl.req("POST", "/api/backtest",

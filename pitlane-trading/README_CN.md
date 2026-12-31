@@ -39,7 +39,7 @@
 
 ## 数据治理、清算任务与策略跟随面板
 
-数据页提供行情/成交/委托质量检查（`GET /api/data/quality?kind=quote|trade|order`，可用 `session=` 去掉会场时段外的逐笔）、清洗导出（`POST /api/data/clean`）、分钟线（`GET /api/data/minbar`，同样支持会场时段）、收盘后分钟完整度（`GET /api/data/complete`）、日频相对参照打分（`GET /api/data/score`，字段相对误差均方根，阈值 10000 ppm，不少于 5% 的品种超阈值则记为低质量）、多源融合（`GET /api/data/fuse`，行情/成交按相对参照的最低分选取，委托按行数）、文件检查（`GET /api/data/checks`，读取 `run/data_checks.conf`）以及数据目录与血缘（`GET /api/data/catalog?dir=run/data&max_age_sec=86400`，按扩展名/文件头识别 CSV、行情/逐笔 tape、块式 `.plt`、`.mbo`、Parquet 与配置，校验字段结构、行数、大小、年龄与新鲜度；命令行 `--data-catalog DIR` 输出同一份清单）。样例文件位于 `run/data/`。核心实现位于 `ops/data_quality.hpp`、`ops/data_fuse.hpp` 与 `ops/data_catalog.hpp`。
+数据页提供行情/成交/委托质量检查（`GET /api/data/quality?kind=quote|trade|order`，可用 `session=` 去掉会场时段外的逐笔）、清洗导出（`POST /api/data/clean`）、分钟线（`GET /api/data/minbar`，同样支持会场时段）、收盘后分钟完整度（`GET /api/data/complete`）、日频相对参照打分（`GET /api/data/score`，字段相对误差均方根，阈值 10000 ppm，不少于 5% 的品种超阈值则记为低质量）、多源融合（`GET /api/data/fuse`，行情/成交按相对参照的最低分选取，委托按行数）、文件检查（`GET /api/data/checks`，读取 `run/data_checks.conf`）以及数据目录与来源（`GET /api/data/catalog?dir=run/data&max_age_sec=86400`，按扩展名/文件头识别 CSV、行情/逐笔 tape、块式 `.plt`、`.mbo`、Parquet 与配置，校验字段结构、行数、大小、年龄与新鲜度；命令行 `--data-catalog DIR` 输出同一份清单）。样例文件位于 `run/data/`。核心实现位于 `ops/data_quality.hpp`、`ops/data_fuse.hpp` 与 `ops/data_catalog.hpp`。
 
 清算页包含清算任务、终表、结算明细/托管对账、ETF 申赎展开与账户日费用拆分：`GET/POST /api/clearing/task` 管理日终/实时子任务（五步 `import/clear/eval/verify/report` 状态机、步骤位与日期/交易员/产品/策略/账号/标的过滤、失败掩码、取消与固定 16 槽淘汰）；`GET /api/clearing/report` 由已结算日序列生成终表（净值变化、YTD、当日结算/收盘盈亏、累计盈亏、累计净值、当前/历史最大回撤、产品规模、距预警/止损线，可导出 CSV）；`POST /api/clearing/statement` 解析多券商结算明细与托管估值，含 A/B 类份额与单位净值；`POST /api/clearing/etf` 按申赎清单展开（`cash_sub` 0 禁止 / 1 允许 / 2 必须 / 3 退补，T 日预估现金、次日现金差额、同市场缺口记为 T 日现金替代与 T+2 补券、跨市场按成分市价加减溢价/折价、过户费为交付数量的 250 ppm）；`POST /api/clearing/fee-split` 把账户日总费用按成交额、否则按数量拆到品种。核心实现位于 `clear/task.hpp`、`clear/report_pack.hpp`、`clear/statement_detail.hpp`、`clear/etf_pr.hpp` 与 `clear/fee_split.hpp`。
 
@@ -191,7 +191,7 @@ instrument = 3 future CNY 200 1000 120000 23 close_today_fee_ppm=46 short=0 gw=c
 instrument = 4 future CNY 10000 15 120000 23 close_today_fee_ppm=46 short=0 gw=ctp-td close_style=split
 ```
 
-策略进程可用 `../build/pitlane_trading --role strat --seat 2 --name 3 --acct 2 --qty 1 conf/live.conf`（C++ 接口）或 `python3 ../python/examples/desk_strategy.py --desk run/multi_test/work/desk.bin --seat 1 --name 1 --acct 1 --order`（Python 接口）单独启动；每个进程只写自己的 `seat_intents[seat]` 环，执行回报从 `strat_reports` 镜像读取，仍经过与手工单相同的 RMS/OMS/Risk 门禁。
+策略进程可用 `../build/pitlane_trading --role strat --seat 2 --name 3 --acct 2 --qty 1 conf/live.conf`（C++ 接口）或 `python3 ../python/examples/desk_strategy.py --desk run/multi_test/work/desk.bin --seat 1 --name 1 --acct 1 --order`（Python 接口）单独启动；每个进程只写自己的 `seat_intents[seat]` 环，执行回报从 `strat_reports` 镜像读取，仍经过与手工单相同的 RMS/OMS/Risk 校验。
 角色也可以由外部监管进程运行：
 
 ```bash
@@ -321,6 +321,8 @@ tape quotes -> FactorStrategy (SameSession / SameEngine) -> Intent
 
 研究/回测任务（研究、因子回测、做市、可实现组合）完成后追加到 `work_dir/study_ledger.tsv` 持久化实验账本，重启后自动恢复最近 16 条；`GET /api/research/factors` 补充 `frequency` 与 `required_fields` 依赖声明。数据页新增有界预览（`GET /api/data/preview`、CLI `--data-preview PATH --data-preview-limit N --data-preview-offset N --data-preview-fields a,b`）与归一化字段字典（`GET /api/data/dictionary`、CLI `--data-dict`，含 `option_greeks`/`synthetic_future`/`atm_iv`/`margin` 数据集与 reference flags 8 禁止买入/16 禁止卖出），数据目录增加 CSV/tape 首末时间戳并细分期权/两融 CSV 类型，在列表行提供一键预览。新增 `tests/option_models_check.cpp`（CTest `trading_option_models`）、`trading_option_calc`/`trading_option_calc_american` CLI 回环测试、`tests/bar_indicators_check.cpp`（CTest `trading_bar_indicators`）与 `trading_bar_indicators_cli`，以及形式化期权模型校验（欧式/美式 put-call parity、边界、IV 反推、平价远期/隐含 carry）和日线指标公式/波动率锥/CSV 加载/换手与盈亏比模型校验。
 
+研究结果新增确定性的滚动发布前校验与发布档案：研究任务在保持样本外验证的同时，对选中候选执行锚定样本内/样本外分段（默认 4 折）Rolling 验证、参数邻域稳健性（window/horizon 邻域）与衰减检查，输出 pass/fail、未通过项位掩码、分段通过数、参数邻域通过数、分段最小/中位 RankIC、样本外指标与确定性 `checksum`；`GET /api/research` 增加 `tape{bytes,fnv,rows,first_us,last_us}` 与 `gate{...}`。`POST /api/research/apply` 仅在发布前校验通过（`pass=1` 且无原因位）时写入 `research.conf`（同时补充样本外字段）并追加一条链式发布记录到 `work_dir/research_releases.tsv`（记录发布人、候选参数、校验和、行情摘要、制品摘要、上一行哈希与本行哈希），发布前校验未通过时返回 400 且不改动现有产品与档案；`GET /api/releases` 返回最近 16 条已校验的发布记录，研究页显示校验指标与发布档案表。发布前校验与台账为纯冷路径，不进入下单/撮合热路径。
+
 研究网格覆盖 12 类因子：除原有 8 类外新增 `kind=10` 收益自相关（Autocorr）、`kind=11` 区间位置（RangePos）、`kind=12` 非流动性（Illiquidity）与 `kind=13` 订单流压力（FlowPressure）；`kind=9` 保留给配对策略。`GET /api/research/factors` 返回类型/名称/最小窗口/说明，`GET /api/jobs/history` 返回最近 16 条研究/因子回测/做市/组合回测历史与确定性 `param_hash`，所有异步结果都携带 `param_hash`；控制台研究/回测页显示最近任务表。以上均为冷路径工具，不改变下单与撮合关键路径。
 
 显式传入的 `--tape` 无法打开时会直接失败，不再回退到演示 tape；只有完全不传 `--tape` 才使用内置 synthetic tape。控制台的 tape 接口先按进程目录、再按 `work_dir` 解析路径，二者都找不到时返回 `missing tape`，回测作业返回 `tape not found`。
@@ -355,7 +357,7 @@ tape quotes -> FactorPipeline (Momentum / OFI / ZScore) -> signal
 - `MboNote.venue` 携带柜台号，`VenueHub::on_note` 据此把事件路由到对应柜台簿；`venue=0` 表示主柜台。
 - `--mbo-venue` 和 `--mbo-tick` 指定没有显式柜台号时的默认路由与最小变动价位。
 - `summary` 输出 `feed events= quotes= gaps= resyncs= dropped= dups= reordered= snapshots= p50_ns= p99_ns= max_ns=`。延迟口径是 feed 收到事件的单调纳秒时钟到发布行情；tape 回放也取当前时钟，而不是事件时间，因此不会出现秒级的“假延迟”。
-- `pitlane_trading_bench` 额外输出 `feed_apply` 的吞吐（200k 事件，来自固定 `equity_mbo_v1` 回放模式，带 `profile=` 与 `stream_fnv=` 指纹字段）与 `feed_apply_lat_ns` 的 p50/p99；`trading_mbo_feed` 覆盖 100 万事件压力、双路去重/重排、快照序号恢复、错误帧和半包断线。
+- `pitlane_trading_bench` 额外输出 `feed_apply` 的吞吐（200k 事件，来自固定 `equity_mbo_v1` 回放模式，带 `profile=` 与 `stream_fnv=` 校验和字段）与 `feed_apply_lat_ns` 的 p50/p99；`trading_mbo_feed` 覆盖 100 万事件压力、双路去重/重排、快照序号恢复、错误帧和半包断线。
 - `sor_aggressive_buy/sell` 在有效价里同时计入 `taker_fee_bps` 和 `latency_bps`，`VenueBooks::attach` 可把柜台延迟惩罚一起配置，慢柜台不会因为一档更优价格而排到快柜台前面。
 
 只有第一个订阅的合约被用作因子序列；其他合约仍会连接并接收行情。
