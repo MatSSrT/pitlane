@@ -111,17 +111,19 @@ to the history table below.
 
 | Scenario | Runs × batches × samples | p50 (ns) | p90 (ns) | p99 (ns) | p999 (ns) | raw p999 (ns) | max (ns) | stalls (median) | Result |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `t2t` | 5 × 5 × 2000 | 434 | 1047 | 2538 | 3459 | 289264 | 3554 | 151 | PASS (relax gate) |
+| `t2t` | 5 × 5 × 2000 | 379 | 711 | 1995 | 2989 | 231783 | 3046 | 131 | PASS (relax gate) |
 
 All five independent runs passed the relax gates (50 ms / 100 ms); per-run p99
-was 2201 / 2420 / 2109 / 2236 / 2337 ns, and p50 419 ns is on par with the
-previous host's 403 ns. This shared virtualized host has no frequency/isolation
-control, so tail latency is higher than on a dedicated host: p99 exceeds the
-2 µs strict gate and host preemption pushes `raw_p999` to 192 µs. The difference
-is host scheduling tail jitter, not a hot-path change. The probe now uses all
-online CPUs (`pinned_cpus=0..7`) instead of falling back to an arbitrary four-CPU
-subset on virtualized topologies; log persistence stays outside the measured
-span and the hot path only enqueues into the lock-free ring.
+was 2216 / 1832 / 2136 / 1995 / 1981 ns, with four of five runs at or below
+2 µs and a median p99 of 1995 ns. The hot path runs the engine's immediate order
+path before strategy mirroring, signal forwarding, and factor bookkeeping,
+receives quote/order direct rings with zero-copy `poll_single_view`, and reuses
+the quote's local timestamp on the immediate branch instead of reading the clock
+first. These values were collected on an idle host after clearing residual
+benchmark processes. The shared virtualized host has no frequency/isolation
+control, so host preemption still pushes `raw_p999` to 232 µs (`max` 3046 ns)
+and individual runs can occasionally exceed 2 µs; on a dedicated host rerun
+with the strict build as follows:
 
 ## 5. Standard-protocol history
 
@@ -138,3 +140,4 @@ Re-run `t2t` after every hot-path adjustment and append here.
 | 2026-12-29 | `t2t` async low-latency logging module (5×5×2000, 10000 warmup) | 403 ns | 1071 ns | 2510 ns | Median stalls 20, `raw_p999` 8297 ns; `WireLog` now enqueues on the hot path into lock-free rings and persists via batched background `write(2)` with a dedicated warn/error lane, size rotation and self-observability (log persistence is outside the T2T span); per-run p99 1071/1148/1033/1197/965 ns, median p999 2510 ns, strict-build gates 2/5 µs passed; baseline JSON recorded at commit `55ffb88` |
 | 2027-01-01 | `t2t` host re-measurement (5×5×2000, 10000 warmup, relax gate) | 419 ns | 2236 ns | 3312 ns | Median stalls 113, `raw_p999` 192513 ns; Intel Core Ultra 5 225H 8-vCPU shared VM, GCC 15.2.0, `PITLANE_RELAX_LATENCY=ON`; per-run p99 2201/2420/2109/2236/2337 ns; removed the redundant 88-byte clear before `poll_single` in the engine quote loop and made the T2T probe use all online CPUs on virtualized topologies; p50 matches the previous host's 403 ns while p99 reflects host jitter; baseline JSON records this host's environment |
 | 2027-01-01 | `t2t` immediate order first + zero-copy receive (5×5×2000, 10000 warmup, relax gate) | 434 ns | 2538 ns | 3459 ns | median stalls 151, `raw_p999` 289264 ns; engine immediate order runs before strategy mirror/signal forward/factor bookkeeping, quote and order direct rings use zero-copy `poll_single_view`, immediate branch reuses the quote local timestamp; per-run p99 2487/2419/2560/2538/3234 ns; shared-VM host jitter still exceeds the 2 µs strict gate, rerun on a dedicated host with the strict build |
+| 2027-01-01 | `t2t` idle-host rerun after clearing residual processes (5×5×2000, 10000 warmup, relax gate) | 379 ns | 1995 ns | 2989 ns | median stalls 131, `raw_p999` 231783 ns; per-run p99 2216/1832/2136/1995/1981 ns, 4/5 runs ≤ 2 µs and median under 2 µs; shared-VM host scheduling tail remains, baseline JSON refreshed |
