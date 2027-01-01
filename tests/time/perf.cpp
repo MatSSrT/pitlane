@@ -91,7 +91,7 @@ int main() {
     expect(pitlane::scale_set(scale, 1000, 500), "scale");
     uint64_t runs[5] = {};
     for (int i = 0; i < 5; ++i) {
-        char name[16];
+        char name[32];
         std::snprintf(name, sizeof(name), "scale_ns_%d", i);
         const bool ok = sample(
             name,

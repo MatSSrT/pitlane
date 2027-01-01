@@ -196,33 +196,35 @@ r.pump(engine);         // decode writes engine column slots directly
   baseline, `write`/`query_all` p99 <= 2.5x baseline; differing protocol prints
   `baseline_skipped` explicitly.
 
-### 5.2 Current baseline (2026-12-31, Release, single reference host)
+### 5.2 Current baseline (2027-01-01, Release, single reference host)
 
-- Host: Linux 5.4.0-216-generic x86_64, Intel Xeon E5-2667 v2 @ 3.30GHz, 32
-  logical CPUs, `powersave`; GCC 9.4.0 Release, LTO/NATIVE on, RELAX/SANITIZE
-  off.
+- Host: Ubuntu 26.04.1 LTS, kernel `7.0.0-56-generic` x86_64, Intel Core
+  Ultra 5 225H, 8 logical CPUs (shared VM), no cpufreq governor interface;
+  GCC 15.2.0 Release, LTO/NATIVE on, RELAX/SANITIZE off.
 - Command: `python3 scripts/tickcol_bench.py --update-baseline --events 50000 --query-per-write 2 --window 512 --runs 5`
 - Data: 50000 `equity_mbo_v1` events -> 49978 quote rows; mixed 24989 writes /
   49978 queries (333333/666666 ppm, four query classes ~25% each);
   stream=`12888065886235325396`, frame=`165564043809377602`,
   sink=`17289487230935900747`.
-- Median throughput: ~**77.8K ops/s** (~963 ms for 24989 writes + 49978
+- Median throughput: ~**217.6K ops/s** (~344 ms for 24989 writes + 49978
   queries including measurement overhead; shared-host load varies, see baseline JSON).
-- zstd store: raw 3,198,592 -> compressed 322,833 bytes (~10.09x,
-  ratio_ppm=100929); write+commit ~11.15 ms, full read ~6.68 ms, 6-column
-  projection ~3.61 ms, second-half range (24989 rows) ~2.77 ms with block skip.
+- zstd store: raw 3,198,592 -> compressed 320,467 bytes (~10.02x,
+  ratio_ppm=100190; the zstd library version on this host differs from the old
+  host so compressed bytes differ slightly, while checksums and data match);
+  write+commit ~11.88 ms, full read ~11.25 ms, 6-column projection ~7.27 ms,
+  second-half range (24989 rows) ~5.89 ms with block skip.
 - Raw ingest: 10000 `I64x8` frames transcoded directly into engine slots in
-  ~119 us (~84M frames/s decode-path).
+  ~135 us (~74M frames/s decode-path).
 - Latency (median of 5 independent processes, ns):
 
 | Operation | n | p50 | p99 | p999 |
 | --- | ---: | ---: | ---: | ---: |
-| `write` | 24989 | 22 | 3403 | 11136 |
-| `query_bars` | 12493 | 7426 | 24753 | 39627 |
-| `query_sma` | 12495 | 2475 | 12390 | 19814 |
-| `query_quote_stats` | 12494 | 8045 | 27244 | 44542 |
-| `query_features` | 12494 | 27228 | 89161 | 108911 |
-| `query_all` | 49976 | 8045 | 89109 | 99068 |
+| `write` | 24989 | 19 | 1799 | 9959 |
+| `query_bars` | 12492 | 1937 | 5534 | 30991 |
+| `query_sma` | 12493 | 761 | 2075 | 8856 |
+| `query_quote_stats` | 12491 | 1796 | 4980 | 26568 |
+| `query_features` | 12477 | 17709 | 53117 | 97415 |
+| `query_all` | 49953 | 1937 | 35411 | 70823 |
 
 The baseline was recorded on the final module code tree (the JSON `git`
 fields capture the recording snapshot before it was folded into one module
@@ -288,3 +290,4 @@ History:
 | --- | --- | --- |
 | 2026-12-31 | Initial tickcol module: self-describing zstd columnar store with projection/range/append versions, 64B-aligned lock-free in-memory column engine, OHLCV/SMA/EMA/quote stat operators, float32 feature tensor + `.npy`, two raw layouts with zero-copy transcode, `TickReplicaSet` async/semi-sync semantics, fixed-pattern mixed `pitlane_tickcol_bench` and `tickcol_baseline.json` | 50k profile events / 49978 rows, zstd ~10.09x |
 | 2026-12-31 | Module hardening: `PITLANE_ENABLE_TICKCOL`/`pitlane_tickcol` optional target isolating dl/zstd from core; store single-prefix scan/whole-payload read/buffer reuse plus payload hash and append regression tests; feature scratch reuse and validation; `TickRawDecoderTable` custom layouts with `open_custom/append_raw`; `pitlane-trading/tickcol_research.hpp` pipeline and `trading_tickcol_research` test; CI `tickcol_off` job | Folded with the initial commit into one optional module commit |
+| 2027-01-01 | Host re-measurement (Intel Core Ultra 5 225H 8 vCPU, GCC 15.2.0, `equity_mbo_v1` 50k events / 49978 rows, 5-run median) | 217.6K ops/s (~2.8× over the old host's 77.8K); write p99 1799 ns, query_all p99 35411 ns; zstd 10.02×; `tickcol_baseline.json` updated to this host |

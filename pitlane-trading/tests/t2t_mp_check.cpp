@@ -97,9 +97,13 @@ std::string pin_to_one_package() {
         ++added;
     }
     if (added < 3) {
+        // Virtualized hosts often expose each vCPU as its own fake package, so
+        // the package filter above finds fewer than three cores. Use every
+        // online CPU in that case instead of an arbitrary four-CPU subset, so
+        // busy roles and background work are not forced onto the same vCPUs.
         CPU_ZERO(&set);
         picked.clear();
-        const int limit = ncpu < 4 ? static_cast<int>(ncpu) : 4;
+        const int limit = ncpu < 16 ? static_cast<int>(ncpu) : 16;
         for (int cpu = 0; cpu < limit; ++cpu) {
             CPU_SET(static_cast<size_t>(cpu), &set);
             if (!picked.empty())

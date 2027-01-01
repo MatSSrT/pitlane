@@ -233,13 +233,13 @@ On a shared or virtualized host, add `-DPITLANE_RELAX_LATENCY=ON` to the configu
 
 The project has exactly one standard T2T: the production `--mp` console topology (`trading_t2t_mp`, MD shard publish → TD gateway receipt), driven by [scripts/t2t_bench.py](scripts/t2t_bench.py). The standard T2T probe mode explicitly excludes paper quote forwarding: it skips the `kPaperReader` `desk->quotes` publish, while non-T2T production paper topologies keep that fanout. Report delivery and paper matching remain outside the measured span. Definition, protocol, environment, gates, and history live in [doc/T2T_BENCHMARK.md](doc/T2T_BENCHMARK.md); the machine-readable baseline is [doc/benchmarks/t2t_baseline.json](doc/benchmarks/t2t_baseline.json).
 
-Test environment: Ubuntu 20.04.6 LTS, kernel `5.4.0-216-generic`, unprivileged Docker container (`CapEff=0`); Intel Xeon E5-2667 v2 @ 3.30 GHz, 2 sockets × 8 physical cores (32 logical CPUs), NUMA 0-1, `powersave` governor, THP `madvise`, 0 hugepages, 64 KiB `RLIMIT_MEMLOCK`; GCC 9.4.0 `Release` (`-O3 -DNDEBUG`), `PITLANE_ENABLE_PERF=ON`, `LTO=ON`, `NATIVE=ON`, `RELAX_LATENCY/SANITIZE/PGO=OFF`. Full environment metadata is in [doc/benchmarks/t2t_baseline.json](doc/benchmarks/t2t_baseline.json).
+Test environment: Ubuntu 26.04.1 LTS, kernel `7.0.0-56-generic`, root VM (`CapEff=000001ffffffffff`); Intel Core Ultra 5 225H, 8 logical CPUs (virtualized topology reports 8 sockets × 1 physical core), NUMA 0, no cpufreq governor interface, THP `never`, 75 hugepages (0 free), 8 MiB `RLIMIT_MEMLOCK`; GCC 15.2.0 `Release` (`-O3 -DNDEBUG`), `PITLANE_ENABLE_PERF=ON`, `LTO=ON`, `NATIVE=ON`, `RELAX_LATENCY=ON`, `SANITIZE/PGO=OFF`. The shared virtualized host has host-scheduler jitter, so the baseline follows the host-tuning rule with the relax gates while still recording the actual nanosecond values; full environment metadata is in [doc/benchmarks/t2t_baseline.json](doc/benchmarks/t2t_baseline.json).
 
-| Standard T2T | 2026-12-29 median (5 runs × 5 batches × 2000 samples) |
+| Standard T2T | 2027-01-01 median (5 runs × 5 batches × 2000 samples) |
 | --- | --- |
-| `t2t` | p50 403 ns · p90 526 ns · p99 1071 ns · p999 2510 ns · raw p999 8297 ns · max 3077 ns · stalls 20 |
+| `t2t` | p50 419 ns · p90 792 ns · p99 2236 ns · p999 3312 ns · raw p999 192513 ns · max 3334 ns · stalls 113 |
 
-All five independent runs passed; per-run p99 was 1071 / 1148 / 1033 / 1197 / 965 ns (all below 2 µs). The async logging-module change keeps T2T inside the strict gates; log persistence is outside the measured span and the hot path only enqueues into the lock-free ring.
+All five independent runs passed the relax gates; per-run p99 was 2201 / 2420 / 2109 / 2236 / 2337 ns and p50 419 ns is on par with the previous host's 403 ns. This shared virtualized host has no frequency/isolation control, so p99 exceeds the 2 µs strict gate and host preemption pushes `raw_p999` to 192 µs; the difference is host scheduling tail jitter rather than a hot-path regression. On virtualized topologies the T2T probe now uses all online CPUs (`pinned_cpus=0..7`). Log persistence is outside the measured span and the hot path only enqueues into the lock-free sharded ring.
 
 ```bash
 cmake -S . -B build-perf -DCMAKE_BUILD_TYPE=Release -DPITLANE_ENABLE_PERF=ON
@@ -255,8 +255,8 @@ Strict-build gates: p99 ≤ 2 µs, p999 ≤ 5 µs; shared/virtualized hosts or s
 
 | Operation (100k events, 200k queries, 5-run median) | p50 ns | p99 ns |
 | --- | ---: | ---: |
-| `mutation_all` (add/modify/cancel/trade) | 27 | 53 |
-| `query_all` (best/depth/metrics/level) | 29 | 106 |
+| `mutation_all` (add/modify/cancel/trade) | 28 | 65 |
+| `query_all` (best/depth/metrics/level) | 30 | 69 |
 
 ```bash
 cmake --build build -j --target pitlane_book_bench

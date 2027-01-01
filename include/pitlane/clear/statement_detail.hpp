@@ -180,6 +180,15 @@ inline int64_t abs64(int64_t v) noexcept { return v < 0 ? -v : v; }
 
 }  // namespace stmt_detail
 
+inline void copy_field(char* dst, std::size_t cap, const char* src) noexcept {
+    if (!dst || cap == 0) return;
+    std::size_t i = 0;
+    if (src) {
+        for (; i + 1 < cap && src[i] != '\0'; ++i) dst[i] = src[i];
+    }
+    dst[i] = '\0';
+}
+
 struct StmtDetailRow {
     char acct[24]{};
     char trader[24]{};
@@ -513,11 +522,11 @@ private:
                 if (n_sym_ >= kStmtDetailMaxSymbols) continue;
                 a = &syms_[n_sym_++];
                 *a = StmtSymbolAgg{};
-                std::snprintf(a->symbol, sizeof a->symbol, "%s", r.symbol);
-                std::snprintf(a->acct, sizeof a->acct, "%s", r.acct);
-                std::snprintf(a->trader, sizeof a->trader, "%s", r.trader);
-                std::snprintf(a->product, sizeof a->product, "%s", r.product);
-                std::snprintf(a->strategy, sizeof a->strategy, "%s", r.strategy);
+                copy_field(a->symbol, sizeof a->symbol, r.symbol);
+                copy_field(a->acct, sizeof a->acct, r.acct);
+                copy_field(a->trader, sizeof a->trader, r.trader);
+                copy_field(a->product, sizeof a->product, r.product);
+                copy_field(a->strategy, sizeof a->strategy, r.strategy);
             }
             if (a->name == 0) a->name = r.name;
             ++a->rows;

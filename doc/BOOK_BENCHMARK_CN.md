@@ -83,9 +83,9 @@ query 使用独立、确定性的 `ReplayRng(seed ^ 0xa5a5a5a5a5a5a5a5)` 生成 
 
 基线脚本 `scripts/book_bench.py` 默认跑 5 次独立进程（`--quick` 1 次），取吞吐与各操作 p50/p99/p999 中位数，并要求 5 次的 `stream_checksum`/`state_checksum`/`sink_checksum` 与 counts 完全一致。与 `doc/benchmarks/book_baseline.json` 比较时：协议参数一致则强制校验和、counts、profile_shape 精确匹配，且吞吐 ≥ 基线 0.5×、`mutation_all`/`query_all` p99 ≤ 基线 2.5×；协议参数不同（例如 `--events 20000` 或换 tape）会显式打印 `baseline_skipped (protocol differs...)`，不会静默当作通过。
 
-## 4. 当前基线（2026-12-31，Release，单机参考）
+## 4. 当前基线（2027-01-01，Release，单机参考）
 
-- 主机：Linux `5.4.0-216-generic` x86_64，Intel Xeon E5-2667 v2 @ 3.30 GHz，32 逻辑 CPU，governor `powersave`（共享容器环境，未隔离核）；GCC 9.4.0 `Release`，`LTO=ON`、`NATIVE=ON`、`RELAX=OFF`、`SANITIZE=OFF`。
+- 主机：Ubuntu 26.04.1 LTS，内核 `7.0.0-56-generic` x86_64，Intel Core Ultra 5 225H，8 逻辑 CPU（共享虚拟机，未隔离核），无 cpufreq governor 接口，THP `never`；GCC 15.2.0 `Release`，`LTO=ON`、`NATIVE=ON`、`RELAX=OFF`、`SANITIZE=OFF`。
 - 命令：`python3 scripts/book_bench.py --update-baseline --events 100000 --warmup 5000 --runs 5`。
 - 协议：`equity_mbo_v1`，seed `8100133413642462513`，100000 mutation 事件 + 200000 query（1:2），warmup 5000。
 - 校验和：`stream_checksum=9459817545103707044`，`state_checksum=17543242415986953524`，`sink_checksum=1793356679420571484`。
@@ -93,18 +93,18 @@ query 使用独立、确定性的 `ReplayRng(seed ^ 0xa5a5a5a5a5a5a5a5)` 生成 
 
 | 操作 | n | p50 ns | p99 ns | p999 ns |
 | --- | ---: | ---: | ---: | ---: |
-| `mutation_add` | 42025 | 22 | 39 | 53 |
-| `mutation_modify` | 11972 | 31 | 63 | 87 |
-| `mutation_cancel` | 33076 | 29 | 48 | 68 |
-| `mutation_trade` | 12927 | 31 | 53 | 77 |
-| `query_best` | 80004 | 18 | 22 | 24 |
-| `query_depth` | 60027 | 58 | 87 | 97 |
-| `query_metrics` | 39980 | 73 | 106 | 126 |
-| `query_level` | 19989 | 18 | 24 | 31 |
-| `mutation_all` | 100000 | 27 | 53 | 73 |
-| `query_all` | 200000 | 29 | 106 | 116 |
+| `mutation_add` | 42025 | 24 | 56 | 225 |
+| `mutation_modify` | 11972 | 32 | 78 | 242 |
+| `mutation_cancel` | 33076 | 30 | 69 | 225 |
+| `mutation_trade` | 12927 | 32 | 78 | 242 |
+| `query_best` | 80003 | 22 | 32 | 48 |
+| `query_depth` | 60027 | 43 | 78 | 113 |
+| `query_metrics` | 39980 | 56 | 87 | 139 |
+| `query_level` | 19989 | 22 | 32 | 56 |
+| `mutation_all` | 100000 | 28 | 65 | 225 |
+| `query_all` | 199999 | 30 | 69 | 112 |
 
-中位吞吐（5 次独立进程）：约 13.90M ops/s，4.63M events/s（整段 100000 mutation + 200000 query 约 21.6 ms）。`max_ns` 只受共享主机抢占影响（个别样本到 10–145 µs），门限使用 p99，不依赖孤立尖峰。
+中位吞吐（5 次独立进程）：约 16.49M ops/s，5.50M events/s（整段 100000 mutation + 200000 query 约 18.2 ms）。`max_ns` 只受共享主机抢占影响（个别样本到 10–145 µs），门限使用 p99，不依赖孤立尖峰。
 
 同一 profile 也被 `pitlane_trading_bench` 的 `feed_apply` 复用：`time_feed()` 不再手写 add/cancel 交替循环，而是把 `equity_mbo_v1` 流经 `MboFeed::apply`（首 256 条预热、200000 条 burst + 2000 条探针样本），输出中包含 `profile=equity_mbo_v1 events=212000 stream_fnv=...`，使逐笔接入压测与订单簿基准共享同一固定事件模式。
 
@@ -131,3 +131,4 @@ python3 scripts/book_bench.py --build build --runs 5 --update-baseline
 | 日期 | 变更 | 备注 |
 | --- | --- | --- |
 | 2026-12-31 | 初始标准：`equity_mbo_v1` 固定模式 + 真实 `.mbo` tape 回放 + mutation/query 混合基准 + `BookMetrics::metrics`/tick=1 快路径 + `pitlane_trading_bench` feed replay | 100k events / 200k queries，5 次独立运行中位 p99：mutation_all 53 ns、query_all 106 ns，通过严格门限 |
+| 2027-01-01 | 本机复测（Intel Core Ultra 5 225H 8 vCPU、GCC 15.2.0，`equity_mbo_v1` 100k events / 200k queries，5 次中位数） | mutation_all p50 28 / p99 65 / p999 225 ns，query_all p50 30 / p99 69 / p999 112 ns，吞吐约 16.49M ops/s；`book_baseline.json` 更新为本机环境 |

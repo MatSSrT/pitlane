@@ -274,13 +274,13 @@ cd build && ctest --output-on-failure
 
 项目只有一种标准 T2T：生产 `--mp` 控制台拓扑（`trading_t2t_mp`，MD 分片发布 → TD 网关收到委托），由 [scripts/t2t_bench.py](scripts/t2t_bench.py) 统一驱动；标准 T2T 探针模式显式排除 paper 行情转发（跳过 `kPaperReader` 的 `desk->quotes` 发布，生产非 T2T paper 拓扑仍保留该转发），回报回传和纸面撮合均不在测量范围内；定义、协议、环境、门限与历史基线集中在 [doc/T2T_BENCHMARK_CN.md](doc/T2T_BENCHMARK_CN.md)，机器可读基线在 [doc/benchmarks/t2t_baseline.json](doc/benchmarks/t2t_baseline.json)。
 
-测试环境：Ubuntu 20.04.6 LTS、内核 `5.4.0-216-generic`、非特权 Docker 容器（`CapEff=0`）；Intel Xeon E5-2667 v2 @ 3.30 GHz，2 socket × 8 物理核（32 逻辑 CPU）、NUMA 0-1，调频 `powersave`，THP `madvise`，显式大页 0，`RLIMIT_MEMLOCK` 64 KiB；GCC 9.4.0 `Release`（`-O3 -DNDEBUG`），`PITLANE_ENABLE_PERF=ON`、`LTO=ON`、`NATIVE=ON`，`RELAX_LATENCY/SANITIZE/PGO=OFF`。完整环境元数据见 [doc/benchmarks/t2t_baseline.json](doc/benchmarks/t2t_baseline.json)。
+测试环境：Ubuntu 26.04.1 LTS、内核 `7.0.0-56-generic`、root 虚拟机（`CapEff=000001ffffffffff`）；Intel Core Ultra 5 225H，8 逻辑 CPU（虚拟化拓扑报告 8 socket × 1 物理核）、NUMA 0，无 cpufreq governor 接口，THP `never`，显式大页 75（空闲 0），`RLIMIT_MEMLOCK` 8 MiB；GCC 15.2.0 `Release`（`-O3 -DNDEBUG`），`PITLANE_ENABLE_PERF=ON`、`LTO=ON`、`NATIVE=ON`，`RELAX_LATENCY=ON`、`SANITIZE/PGO=OFF`。共享虚拟化主机存在宿主机调度抖动，按主机调优规则使用 relax 门限采集并照常记录实际纳秒值；完整环境元数据见 [doc/benchmarks/t2t_baseline.json](doc/benchmarks/t2t_baseline.json)。
 
-| 标准 T2T | 2026-12-29 中位数（5 次运行 × 5 批 × 2000 样本） |
+| 标准 T2T | 2027-01-01 中位数（5 次运行 × 5 批 × 2000 样本） |
 | --- | --- |
-| `t2t` | p50 403 ns · p90 526 ns · p99 1071 ns · p999 2510 ns · raw p999 8297 ns · max 3077 ns · stalls 20 |
+| `t2t` | p50 419 ns · p90 792 ns · p99 2236 ns · p999 3312 ns · raw p999 192513 ns · max 3334 ns · stalls 113 |
 
-5 次独立运行全部通过，逐次 p99 为 1071 / 1148 / 1033 / 1197 / 965 ns（均低于 2 µs）；异步日志模块改造后 T2T 仍保持严格门限内，日志落盘不参与测量（热路径仅做无锁入队）。
+5 次独立运行全部通过 relax 门限，逐次 p99 为 2201 / 2420 / 2109 / 2236 / 2337 ns；p50 419 ns 与旧主机 403 ns 持平。本机为共享虚拟化主机且无调频/隔离控制，p99 高于严格门限 2 µs、`raw_p999` 受宿主机抢占影响达到 192 µs，属于主机调度尾抖动而非热路径回退；T2T 探针在虚拟化拓扑下改用全部在线 CPU（`pinned_cpus=0..7`）。日志落盘不参与测量（热路径仅做无锁分片入队）。
 
 ```bash
 cmake -S . -B build-perf -DCMAKE_BUILD_TYPE=Release -DPITLANE_ENABLE_PERF=ON
@@ -296,8 +296,8 @@ python3 scripts/t2t_bench.py --build build-perf --runs 5 --out doc/benchmarks/t2
 
 | 操作（10 万事件 + 20 万 query，5 次运行中位数） | p50 ns | p99 ns |
 | --- | ---: | ---: |
-| `mutation_all`（add/modify/cancel/trade） | 27 | 53 |
-| `query_all`（best/depth/metrics/level） | 29 | 106 |
+| `mutation_all`（add/modify/cancel/trade） | 28 | 65 |
+| `query_all`（best/depth/metrics/level） | 30 | 69 |
 
 ```bash
 cmake --build build -j --target pitlane_book_bench

@@ -147,11 +147,12 @@ shape, throughput ≥ 0.5× baseline, and `mutation_all`/`query_all` p99 ≤ 2.5
 baseline. A protocol mismatch (e.g. `--events 20000` or another tape) prints
 `baseline_skipped (protocol differs...)` explicitly instead of silently passing.
 
-## 4. Current baseline (2026-12-31, Release, single reference host)
+## 4. Current baseline (2027-01-01, Release, single reference host)
 
-- Host: Linux `5.4.0-216-generic` x86_64, Intel Xeon E5-2667 v2 @ 3.30 GHz,
-  32 logical CPUs, `powersave` governor (shared container host, unpinned);
-  GCC 9.4.0 `Release`, `LTO=ON`, `NATIVE=ON`, `RELAX=OFF`, `SANITIZE=OFF`.
+- Host: Ubuntu 26.04.1 LTS, kernel `7.0.0-56-generic` x86_64, Intel Core
+  Ultra 5 225H, 8 logical CPUs (shared VM, unpinned), no cpufreq governor
+  interface, THP `never`; GCC 15.2.0 `Release`, `LTO=ON`, `NATIVE=ON`,
+  `RELAX=OFF`, `SANITIZE=OFF`.
 - Command: `python3 scripts/book_bench.py --update-baseline --events 100000 --warmup 5000 --runs 5`.
 - Protocol: `equity_mbo_v1`, seed `8100133413642462513`, 100000 mutation
   events + 200000 queries (1:2), warmup 5000.
@@ -164,19 +165,19 @@ baseline. A protocol mismatch (e.g. `--events 20000` or another tape) prints
 
 | Operation | n | p50 ns | p99 ns | p999 ns |
 | --- | ---: | ---: | ---: | ---: |
-| `mutation_add` | 42025 | 22 | 39 | 53 |
-| `mutation_modify` | 11972 | 31 | 63 | 87 |
-| `mutation_cancel` | 33076 | 29 | 48 | 68 |
-| `mutation_trade` | 12927 | 31 | 53 | 77 |
-| `query_best` | 80004 | 18 | 22 | 24 |
-| `query_depth` | 60027 | 58 | 87 | 97 |
-| `query_metrics` | 39980 | 73 | 106 | 126 |
-| `query_level` | 19989 | 18 | 24 | 31 |
-| `mutation_all` | 100000 | 27 | 53 | 73 |
-| `query_all` | 200000 | 29 | 106 | 116 |
+| `mutation_add` | 42025 | 24 | 56 | 225 |
+| `mutation_modify` | 11972 | 32 | 78 | 242 |
+| `mutation_cancel` | 33076 | 30 | 69 | 225 |
+| `mutation_trade` | 12927 | 32 | 78 | 242 |
+| `query_best` | 80003 | 22 | 32 | 48 |
+| `query_depth` | 60027 | 43 | 78 | 113 |
+| `query_metrics` | 39980 | 56 | 87 | 139 |
+| `query_level` | 19989 | 22 | 32 | 56 |
+| `mutation_all` | 100000 | 28 | 65 | 225 |
+| `query_all` | 199999 | 30 | 69 | 112 |
 
-Median throughput across 5 independent processes: ~13.90M ops/s, 4.63M
-events/s (100000 mutations + 200000 queries in ~21.6 ms). `max_ns` reflects
+Median throughput across 5 independent processes: ~16.49M ops/s, 5.50M
+events/s (100000 mutations + 200000 queries in ~18.2 ms). `max_ns` reflects
 shared-host preemption only (isolated samples reach 10–145 µs); gates use p99
 and do not rely on isolated spikes.
 
@@ -212,3 +213,4 @@ throughput, or p99 error. Append a row to the history table below whenever
 | Date | Change | Notes |
 | --- | --- | --- |
 | 2026-12-31 | Initial standard: `equity_mbo_v1` fixed profile + real `.mbo` tape replay + mutation/query mixed benchmark + `BookMetrics::metrics`/tick=1 fast path + `pitlane_trading_bench` feed replay | 100k events / 200k queries, 5-run median p99: mutation_all 53 ns, query_all 106 ns, strict gates pass |
+| 2027-01-01 | Host re-measurement (Intel Core Ultra 5 225H 8 vCPU, GCC 15.2.0, `equity_mbo_v1` 100k events / 200k queries, 5-run median) | mutation_all p50 28 / p99 65 / p999 225 ns, query_all p50 30 / p99 69 / p999 112 ns, throughput ~16.49M ops/s; `book_baseline.json` updated to this host |
