@@ -973,15 +973,27 @@ void* thread_entry(void* arg) {
             continue;
         }
         const uint64_t spin_deadline = now_us + im->spin_us;
+        const uint64_t busy_deadline = now_us + (im->spin_us < 10 ? im->spin_us : 10);
         bool sleep_now = false;
         for (;;) {
             if (im->running.load(std::memory_order_acquire) == 0) break;
             if (has_pending(im)) break;
-            if (now_us_fast() >= spin_deadline) {
+            const uint64_t loop_us = now_us_fast();
+            if (loop_us >= spin_deadline) {
                 sleep_now = true;
                 break;
             }
-            for (uint32_t i = 0; i < im->poll_pauses; ++i) cpu_relax();
+            if (loop_us < busy_deadline) {
+                for (uint32_t i = 0; i < im->poll_pauses; ++i) cpu_relax();
+            } else {
+                // After a short busy window poll in small sleeps instead of
+                // burning a core: sleeping stays 0 so producers keep the
+                // syscall-free fast path, while constrained hosts keep CPU for
+                // the trading roles instead of one spinning thread per logger.
+                struct timespec ts {};
+                ts.tv_nsec = 50000;
+                (void)::nanosleep(&ts, nullptr);
+            }
         }
         if (im->running.load(std::memory_order_acquire) == 0) {
             drain_all(im, true);
