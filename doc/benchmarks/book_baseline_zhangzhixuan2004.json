@@ -1,0 +1,888 @@
+{
+  "schema": "pitlane-book-bench-record/1",
+  "generated": {
+    "utc": "2027-01-01T13:35:11Z"
+  },
+  "environment": {
+    "hostname": "zhangzhixuan2004",
+    "os": "Ubuntu 20.04.6 LTS",
+    "kernel": "5.4.0-216-generic",
+    "machine": "x86_64",
+    "cpu_model": "Intel(R) Xeon(R) CPU E5-2667 v2 @ 3.30GHz",
+    "online_cpus": 32,
+    "sockets": 2,
+    "physical_cores_per_socket": 8,
+    "governor": [
+      "powersave"
+    ]
+  },
+  "build": {
+    "directory": "/home/zlt/Rnd/cts_gateway/pitlane/build-perf",
+    "CMAKE_BUILD_TYPE": "Release",
+    "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+    "compiler_version": "c++ (Ubuntu 9.4.0-1ubuntu1~20.04.1) 9.4.0",
+    "PITLANE_RELAX_LATENCY": "ON",
+    "PITLANE_SANITIZE": "OFF",
+    "PITLANE_NATIVE": "ON",
+    "PITLANE_LTO": "ON"
+  },
+  "git": {
+    "commit": "67dc3463ff46cdc64b6625a0284ac7cd3cb62cd6",
+    "branch": "main",
+    "dirty": false
+  },
+  "protocol": {
+    "profile": "equity_mbo_v1",
+    "source": "profile",
+    "events": 100000,
+    "warmup": 5000,
+    "query_per_mutation": 2,
+    "seed": 8100133413642462513,
+    "tick": 1,
+    "instrument": 1,
+    "tape_path": ""
+  },
+  "result": {
+    "passed": true,
+    "runs": 5,
+    "aggregate": {
+      "profile": "equity_mbo_v1",
+      "source": "profile",
+      "tape_path": "",
+      "events": 100000,
+      "applied": 100000,
+      "rejected": 0,
+      "query_per_mutation": 2,
+      "warmup": 5000,
+      "seed": 8100133413642462513,
+      "tick": 1,
+      "instrument": 1,
+      "fingerprints": {
+        "stream_checksum": 9459817545103707044,
+        "state_checksum": 17543242415986953524,
+        "sink_checksum": 1793356679420571484
+      },
+      "invariant": true,
+      "tape_roundtrip": true,
+      "initial_snapshot_rows": 0,
+      "counts": {
+        "mutation": {
+          "add": 42025,
+          "modify": 11972,
+          "cancel": 33076,
+          "trade": 12927,
+          "total": 100000
+        },
+        "query": {
+          "best": 80004,
+          "depth": 60027,
+          "metrics": 39980,
+          "level": 19989,
+          "total": 200000
+        }
+      },
+      "mix": {
+        "mutation_ppm": 333333,
+        "query_ppm": 666667
+      },
+      "profile_shape": {
+        "add_bid": 20879,
+        "add_ask": 21146,
+        "trade_full": 7702,
+        "trade_partial": 5225,
+        "burst_gaps": 25097,
+        "quiet_gaps": 5043,
+        "max_spread_ticks": 10,
+        "final_live": 1247,
+        "final_bid_levels": 20,
+        "final_ask_levels": 44
+      },
+      "stream": {
+        "first_ts_us": 1700000000000159,
+        "last_ts_us": 1700000024623227,
+        "duration_us": 24623068,
+        "avg_events_per_sec": 4061.23
+      },
+      "throughput": {
+        "duration_ns": 21645966,
+        "events_per_sec": 4619798.44,
+        "ops_per_sec": 13859395.33
+      },
+      "latency_ns": {
+        "mutation_add": {
+          "n": 42025,
+          "p50": 22,
+          "p99": 39,
+          "p999": 53,
+          "max": 18663
+        },
+        "mutation_modify": {
+          "n": 11972,
+          "p50": 31,
+          "p99": 63,
+          "p999": 87,
+          "max": 16178
+        },
+        "mutation_cancel": {
+          "n": 33076,
+          "p50": 29,
+          "p99": 48,
+          "p999": 72,
+          "max": 15862
+        },
+        "mutation_trade": {
+          "n": 12927,
+          "p50": 31,
+          "p99": 53,
+          "p999": 77,
+          "max": 12508
+        },
+        "query_best": {
+          "n": 80004,
+          "p50": 18,
+          "p99": 22,
+          "p999": 24,
+          "max": 18685
+        },
+        "query_depth": {
+          "n": 60027,
+          "p50": 58,
+          "p99": 87,
+          "p999": 106,
+          "max": 15970
+        },
+        "query_metrics": {
+          "n": 39980,
+          "p50": 73,
+          "p99": 106,
+          "p999": 135,
+          "max": 61318
+        },
+        "query_level": {
+          "n": 19989,
+          "p50": 18,
+          "p99": 24,
+          "p999": 31,
+          "max": 12689
+        },
+        "mutation_all": {
+          "n": 100000,
+          "p50": 27,
+          "p99": 53,
+          "p999": 77,
+          "max": 18663
+        },
+        "query_all": {
+          "n": 200000,
+          "p50": 31,
+          "p99": 106,
+          "p999": 116,
+          "max": 61318
+        }
+      }
+    },
+    "runs_data": [
+      {
+        "schema": "pitlane-book-bench/1",
+        "profile": "equity_mbo_v1",
+        "source": "profile",
+        "tape_path": "",
+        "instrument": 1,
+        "tick": 1,
+        "seed": 8100133413642462513,
+        "events": 100000,
+        "applied": 100000,
+        "rejected": 0,
+        "query_per_mutation": 2,
+        "warmup": 5000,
+        "stream_checksum": 9459817545103707044,
+        "state_checksum": 17543242415986953524,
+        "sink_checksum": 1793356679420571484,
+        "invariant": true,
+        "tape_roundtrip": true,
+        "initial_snapshot_rows": 0,
+        "counts": {
+          "mutation": {
+            "add": 42025,
+            "modify": 11972,
+            "cancel": 33076,
+            "trade": 12927,
+            "total": 100000
+          },
+          "query": {
+            "best": 80004,
+            "depth": 60027,
+            "metrics": 39980,
+            "level": 19989,
+            "total": 200000
+          }
+        },
+        "mix": {
+          "mutation_ppm": 333333,
+          "query_ppm": 666667
+        },
+        "profile_shape": {
+          "add_bid": 20879,
+          "add_ask": 21146,
+          "trade_full": 7702,
+          "trade_partial": 5225,
+          "burst_gaps": 25097,
+          "quiet_gaps": 5043,
+          "max_spread_ticks": 10,
+          "final_live": 1247,
+          "final_bid_levels": 20,
+          "final_ask_levels": 44
+        },
+        "stream": {
+          "first_ts_us": 1700000000000159,
+          "last_ts_us": 1700000024623227,
+          "duration_us": 24623068,
+          "avg_events_per_sec": 4061.23
+        },
+        "throughput": {
+          "duration_ns": 21572365,
+          "events_per_sec": 4635560.36,
+          "ops_per_sec": 13906681.07
+        },
+        "latency_ns": {
+          "mutation_add": {
+            "n": 42025,
+            "p50": 22,
+            "p99": 44,
+            "p999": 58,
+            "max": 12499
+          },
+          "mutation_modify": {
+            "n": 11972,
+            "p50": 31,
+            "p99": 63,
+            "p999": 87,
+            "max": 217
+          },
+          "mutation_cancel": {
+            "n": 33076,
+            "p50": 29,
+            "p99": 48,
+            "p999": 73,
+            "max": 15862
+          },
+          "mutation_trade": {
+            "n": 12927,
+            "p50": 31,
+            "p99": 53,
+            "p999": 77,
+            "max": 11375
+          },
+          "query_best": {
+            "n": 80004,
+            "p50": 18,
+            "p99": 22,
+            "p999": 24,
+            "max": 12641
+          },
+          "query_depth": {
+            "n": 60027,
+            "p50": 58,
+            "p99": 87,
+            "p999": 106,
+            "max": 12440
+          },
+          "query_metrics": {
+            "n": 39980,
+            "p50": 73,
+            "p99": 106,
+            "p999": 135,
+            "max": 16307
+          },
+          "query_level": {
+            "n": 19989,
+            "p50": 18,
+            "p99": 24,
+            "p999": 31,
+            "max": 4272
+          },
+          "mutation_all": {
+            "n": 100000,
+            "p50": 27,
+            "p99": 53,
+            "p999": 77,
+            "max": 15862
+          },
+          "query_all": {
+            "n": 200000,
+            "p50": 31,
+            "p99": 97,
+            "p999": 116,
+            "max": 16307
+          }
+        },
+        "gate": {
+          "ok": true,
+          "reasons": ""
+        }
+      },
+      {
+        "schema": "pitlane-book-bench/1",
+        "profile": "equity_mbo_v1",
+        "source": "profile",
+        "tape_path": "",
+        "instrument": 1,
+        "tick": 1,
+        "seed": 8100133413642462513,
+        "events": 100000,
+        "applied": 100000,
+        "rejected": 0,
+        "query_per_mutation": 2,
+        "warmup": 5000,
+        "stream_checksum": 9459817545103707044,
+        "state_checksum": 17543242415986953524,
+        "sink_checksum": 1793356679420571484,
+        "invariant": true,
+        "tape_roundtrip": true,
+        "initial_snapshot_rows": 0,
+        "counts": {
+          "mutation": {
+            "add": 42025,
+            "modify": 11972,
+            "cancel": 33076,
+            "trade": 12927,
+            "total": 100000
+          },
+          "query": {
+            "best": 80004,
+            "depth": 60027,
+            "metrics": 39980,
+            "level": 19989,
+            "total": 200000
+          }
+        },
+        "mix": {
+          "mutation_ppm": 333333,
+          "query_ppm": 666667
+        },
+        "profile_shape": {
+          "add_bid": 20879,
+          "add_ask": 21146,
+          "trade_full": 7702,
+          "trade_partial": 5225,
+          "burst_gaps": 25097,
+          "quiet_gaps": 5043,
+          "max_spread_ticks": 10,
+          "final_live": 1247,
+          "final_bid_levels": 20,
+          "final_ask_levels": 44
+        },
+        "stream": {
+          "first_ts_us": 1700000000000159,
+          "last_ts_us": 1700000024623227,
+          "duration_us": 24623068,
+          "avg_events_per_sec": 4061.23
+        },
+        "throughput": {
+          "duration_ns": 21687089,
+          "events_per_sec": 4611038.39,
+          "ops_per_sec": 13833115.18
+        },
+        "latency_ns": {
+          "mutation_add": {
+            "n": 42025,
+            "p50": 22,
+            "p99": 39,
+            "p999": 53,
+            "max": 12498
+          },
+          "mutation_modify": {
+            "n": 11972,
+            "p50": 31,
+            "p99": 63,
+            "p999": 87,
+            "max": 12203
+          },
+          "mutation_cancel": {
+            "n": 33076,
+            "p50": 29,
+            "p99": 48,
+            "p999": 72,
+            "max": 12356
+          },
+          "mutation_trade": {
+            "n": 12927,
+            "p50": 31,
+            "p99": 53,
+            "p999": 87,
+            "max": 12508
+          },
+          "query_best": {
+            "n": 80004,
+            "p50": 18,
+            "p99": 22,
+            "p999": 24,
+            "max": 12326
+          },
+          "query_depth": {
+            "n": 60027,
+            "p50": 58,
+            "p99": 87,
+            "p999": 106,
+            "max": 15970
+          },
+          "query_metrics": {
+            "n": 39980,
+            "p50": 72,
+            "p99": 106,
+            "p999": 135,
+            "max": 12444
+          },
+          "query_level": {
+            "n": 19989,
+            "p50": 18,
+            "p99": 24,
+            "p999": 29,
+            "max": 211
+          },
+          "mutation_all": {
+            "n": 100000,
+            "p50": 27,
+            "p99": 53,
+            "p999": 77,
+            "max": 12508
+          },
+          "query_all": {
+            "n": 200000,
+            "p50": 29,
+            "p99": 106,
+            "p999": 116,
+            "max": 15970
+          }
+        },
+        "gate": {
+          "ok": true,
+          "reasons": ""
+        }
+      },
+      {
+        "schema": "pitlane-book-bench/1",
+        "profile": "equity_mbo_v1",
+        "source": "profile",
+        "tape_path": "",
+        "instrument": 1,
+        "tick": 1,
+        "seed": 8100133413642462513,
+        "events": 100000,
+        "applied": 100000,
+        "rejected": 0,
+        "query_per_mutation": 2,
+        "warmup": 5000,
+        "stream_checksum": 9459817545103707044,
+        "state_checksum": 17543242415986953524,
+        "sink_checksum": 1793356679420571484,
+        "invariant": true,
+        "tape_roundtrip": true,
+        "initial_snapshot_rows": 0,
+        "counts": {
+          "mutation": {
+            "add": 42025,
+            "modify": 11972,
+            "cancel": 33076,
+            "trade": 12927,
+            "total": 100000
+          },
+          "query": {
+            "best": 80004,
+            "depth": 60027,
+            "metrics": 39980,
+            "level": 19989,
+            "total": 200000
+          }
+        },
+        "mix": {
+          "mutation_ppm": 333333,
+          "query_ppm": 666667
+        },
+        "profile_shape": {
+          "add_bid": 20879,
+          "add_ask": 21146,
+          "trade_full": 7702,
+          "trade_partial": 5225,
+          "burst_gaps": 25097,
+          "quiet_gaps": 5043,
+          "max_spread_ticks": 10,
+          "final_live": 1247,
+          "final_bid_levels": 20,
+          "final_ask_levels": 44
+        },
+        "stream": {
+          "first_ts_us": 1700000000000159,
+          "last_ts_us": 1700000024623227,
+          "duration_us": 24623068,
+          "avg_events_per_sec": 4061.23
+        },
+        "throughput": {
+          "duration_ns": 21532394,
+          "events_per_sec": 4644165.44,
+          "ops_per_sec": 13932496.31
+        },
+        "latency_ns": {
+          "mutation_add": {
+            "n": 42025,
+            "p50": 22,
+            "p99": 39,
+            "p999": 53,
+            "max": 12379
+          },
+          "mutation_modify": {
+            "n": 11972,
+            "p50": 31,
+            "p99": 63,
+            "p999": 87,
+            "max": 12203
+          },
+          "mutation_cancel": {
+            "n": 33076,
+            "p50": 29,
+            "p99": 48,
+            "p999": 63,
+            "max": 11881
+          },
+          "mutation_trade": {
+            "n": 12927,
+            "p50": 31,
+            "p99": 53,
+            "p999": 77,
+            "max": 11541
+          },
+          "query_best": {
+            "n": 80004,
+            "p50": 17,
+            "p99": 22,
+            "p999": 24,
+            "max": 12610
+          },
+          "query_depth": {
+            "n": 60027,
+            "p50": 53,
+            "p99": 77,
+            "p999": 97,
+            "max": 12629
+          },
+          "query_metrics": {
+            "n": 39980,
+            "p50": 73,
+            "p99": 106,
+            "p999": 126,
+            "max": 14980
+          },
+          "query_level": {
+            "n": 19989,
+            "p50": 18,
+            "p99": 24,
+            "p999": 29,
+            "max": 12492
+          },
+          "mutation_all": {
+            "n": 100000,
+            "p50": 27,
+            "p99": 53,
+            "p999": 73,
+            "max": 12379
+          },
+          "query_all": {
+            "n": 200000,
+            "p50": 29,
+            "p99": 106,
+            "p999": 106,
+            "max": 14980
+          }
+        },
+        "gate": {
+          "ok": true,
+          "reasons": ""
+        }
+      },
+      {
+        "schema": "pitlane-book-bench/1",
+        "profile": "equity_mbo_v1",
+        "source": "profile",
+        "tape_path": "",
+        "instrument": 1,
+        "tick": 1,
+        "seed": 8100133413642462513,
+        "events": 100000,
+        "applied": 100000,
+        "rejected": 0,
+        "query_per_mutation": 2,
+        "warmup": 5000,
+        "stream_checksum": 9459817545103707044,
+        "state_checksum": 17543242415986953524,
+        "sink_checksum": 1793356679420571484,
+        "invariant": true,
+        "tape_roundtrip": true,
+        "initial_snapshot_rows": 0,
+        "counts": {
+          "mutation": {
+            "add": 42025,
+            "modify": 11972,
+            "cancel": 33076,
+            "trade": 12927,
+            "total": 100000
+          },
+          "query": {
+            "best": 80004,
+            "depth": 60027,
+            "metrics": 39980,
+            "level": 19989,
+            "total": 200000
+          }
+        },
+        "mix": {
+          "mutation_ppm": 333333,
+          "query_ppm": 666667
+        },
+        "profile_shape": {
+          "add_bid": 20879,
+          "add_ask": 21146,
+          "trade_full": 7702,
+          "trade_partial": 5225,
+          "burst_gaps": 25097,
+          "quiet_gaps": 5043,
+          "max_spread_ticks": 10,
+          "final_live": 1247,
+          "final_bid_levels": 20,
+          "final_ask_levels": 44
+        },
+        "stream": {
+          "first_ts_us": 1700000000000159,
+          "last_ts_us": 1700000024623227,
+          "duration_us": 24623068,
+          "avg_events_per_sec": 4061.23
+        },
+        "throughput": {
+          "duration_ns": 21645966,
+          "events_per_sec": 4619798.44,
+          "ops_per_sec": 13859395.33
+        },
+        "latency_ns": {
+          "mutation_add": {
+            "n": 42025,
+            "p50": 22,
+            "p99": 39,
+            "p999": 53,
+            "max": 12274
+          },
+          "mutation_modify": {
+            "n": 11972,
+            "p50": 31,
+            "p99": 63,
+            "p999": 87,
+            "max": 12393
+          },
+          "mutation_cancel": {
+            "n": 33076,
+            "p50": 29,
+            "p99": 48,
+            "p999": 63,
+            "max": 12362
+          },
+          "mutation_trade": {
+            "n": 12927,
+            "p50": 31,
+            "p99": 53,
+            "p999": 77,
+            "max": 11746
+          },
+          "query_best": {
+            "n": 80004,
+            "p50": 17,
+            "p99": 22,
+            "p999": 24,
+            "max": 12718
+          },
+          "query_depth": {
+            "n": 60027,
+            "p50": 53,
+            "p99": 87,
+            "p999": 107,
+            "max": 12761
+          },
+          "query_metrics": {
+            "n": 39980,
+            "p50": 73,
+            "p99": 107,
+            "p999": 136,
+            "max": 12778
+          },
+          "query_level": {
+            "n": 19989,
+            "p50": 18,
+            "p99": 24,
+            "p999": 31,
+            "max": 12689
+          },
+          "mutation_all": {
+            "n": 100000,
+            "p50": 27,
+            "p99": 53,
+            "p999": 73,
+            "max": 12393
+          },
+          "query_all": {
+            "n": 200000,
+            "p50": 31,
+            "p99": 107,
+            "p999": 116,
+            "max": 12778
+          }
+        },
+        "gate": {
+          "ok": true,
+          "reasons": ""
+        }
+      },
+      {
+        "schema": "pitlane-book-bench/1",
+        "profile": "equity_mbo_v1",
+        "source": "profile",
+        "tape_path": "",
+        "instrument": 1,
+        "tick": 1,
+        "seed": 8100133413642462513,
+        "events": 100000,
+        "applied": 100000,
+        "rejected": 0,
+        "query_per_mutation": 2,
+        "warmup": 5000,
+        "stream_checksum": 9459817545103707044,
+        "state_checksum": 17543242415986953524,
+        "sink_checksum": 1793356679420571484,
+        "invariant": true,
+        "tape_roundtrip": true,
+        "initial_snapshot_rows": 0,
+        "counts": {
+          "mutation": {
+            "add": 42025,
+            "modify": 11972,
+            "cancel": 33076,
+            "trade": 12927,
+            "total": 100000
+          },
+          "query": {
+            "best": 80004,
+            "depth": 60027,
+            "metrics": 39980,
+            "level": 19989,
+            "total": 200000
+          }
+        },
+        "mix": {
+          "mutation_ppm": 333333,
+          "query_ppm": 666667
+        },
+        "profile_shape": {
+          "add_bid": 20879,
+          "add_ask": 21146,
+          "trade_full": 7702,
+          "trade_partial": 5225,
+          "burst_gaps": 25097,
+          "quiet_gaps": 5043,
+          "max_spread_ticks": 10,
+          "final_live": 1247,
+          "final_bid_levels": 20,
+          "final_ask_levels": 44
+        },
+        "stream": {
+          "first_ts_us": 1700000000000159,
+          "last_ts_us": 1700000024623227,
+          "duration_us": 24623068,
+          "avg_events_per_sec": 4061.23
+        },
+        "throughput": {
+          "duration_ns": 67407551,
+          "events_per_sec": 1483513.32,
+          "ops_per_sec": 4450539.97
+        },
+        "latency_ns": {
+          "mutation_add": {
+            "n": 42025,
+            "p50": 68,
+            "p99": 135,
+            "p999": 174,
+            "max": 18663
+          },
+          "mutation_modify": {
+            "n": 11972,
+            "p50": 97,
+            "p99": 212,
+            "p999": 425,
+            "max": 16178
+          },
+          "mutation_cancel": {
+            "n": 33076,
+            "p50": 87,
+            "p99": 155,
+            "p999": 212,
+            "max": 14521
+          },
+          "mutation_trade": {
+            "n": 12927,
+            "p50": 97,
+            "p99": 174,
+            "p999": 270,
+            "max": 785
+          },
+          "query_best": {
+            "n": 80004,
+            "p50": 53,
+            "p99": 63,
+            "p999": 77,
+            "max": 18685
+          },
+          "query_depth": {
+            "n": 60027,
+            "p50": 155,
+            "p99": 270,
+            "p999": 348,
+            "max": 14848
+          },
+          "query_metrics": {
+            "n": 39980,
+            "p50": 212,
+            "p99": 348,
+            "p999": 425,
+            "max": 61318
+          },
+          "query_level": {
+            "n": 19989,
+            "p50": 48,
+            "p99": 72,
+            "p999": 97,
+            "max": 294
+          },
+          "mutation_all": {
+            "n": 100000,
+            "p50": 87,
+            "p99": 174,
+            "p999": 251,
+            "max": 18663
+          },
+          "query_all": {
+            "n": 200000,
+            "p50": 77,
+            "p99": 309,
+            "p999": 348,
+            "max": 61318
+          }
+        },
+        "gate": {
+          "ok": true,
+          "reasons": ""
+        }
+      }
+    ]
+  },
+  "baseline_check": {
+    "compared": true,
+    "ok": true,
+    "errors": [],
+    "notes": []
+  }
+}

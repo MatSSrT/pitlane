@@ -1,6 +1,6 @@
 # pitlane T2T 标准基准（唯一标准）
 
-本文是 pitlane 行情到委托（tick-to-trade，T2T）延迟的唯一标准与基准记录。项目只有 **一种标准 T2T**：生产 `--mp` 控制台拓扑（`trading_t2t_mp`，`scenario=t2t`），由 `scripts/t2t_bench.py` 统一驱动，机器可读基线与环境保存在 [doc/benchmarks/t2t_baseline.json](benchmarks/t2t_baseline.json)。后续任何热路径调整都必须用同一协议采集新结果，并与本文当前基线比较。
+本文是 pitlane 行情到委托（tick-to-trade，T2T）延迟的唯一标准与基准记录。项目只有 **一种标准 T2T**：生产 `--mp` 控制台拓扑（`trading_t2t_mp`，`scenario=t2t`），由 `scripts/t2t_bench.py` 统一驱动；机器可读基线按环境保存，共享 VM 基线为 [doc/benchmarks/t2t_baseline.json](benchmarks/t2t_baseline.json)，本机 `zhangzhixuan2004` 记录为 [doc/benchmarks/t2t_baseline_zhangzhixuan2004.json](benchmarks/t2t_baseline_zhangzhixuan2004.json)，双环境对比见第 4 节。后续任何热路径调整都必须用同一协议采集新结果，并与本文当前基线比较。
 
 ## 1. 标准场景与端点
 
@@ -59,7 +59,16 @@ t2t_meta scenario=t2t pinned_cpus=<csv>
 
 JSON schema 为 `pitlane-t2t-benchmark/2`，包含 `generated`、`git`（commit/branch/dirty）、`environment`（CPU 型号、逻辑 CPU、socket/物理核、NUMA、调频、THP/大页、`RLIMIT_MEMLOCK`、容器与 `CapEff`）、`build`（编译器、构建类型、PERF/RELAX/SANITIZE/NATIVE/LTO/PGO）、`standard`（分位/停顿/聚合定义）以及唯一 `result`（`passed`、逐运行逐批、`summary`、`worst_run`、`protocol`）。更新基线时重新运行同一命令写入 `doc/benchmarks/t2t_baseline.json`，并在下方记录表追加一行。
 
-## 4. 当前基线（2027-01-01，唯一标准 `t2t`）
+## 4. 当前基线与多环境对比（2027-01-01，唯一标准 `t2t`）
+
+### 4.1 多环境基线对比
+
+| 环境 / 主机标识 | CPU / 虚拟化 / 构建 | p50 (ns) | p90 (ns) | p99 (ns) | p999 (ns) | raw p999 (ns) | max (ns) | stalls（中位） | 逐次 p99 (ns) | 结论 / 提交 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| 环境 A：共享 VM `ubuntu-260401-dev`（[t2t_baseline.json](benchmarks/t2t_baseline.json)） | Intel Core Ultra 5 225H，8 逻辑 CPU，共享虚拟机；Ubuntu 26.04.1 / 7.0.0-56-generic；GCC 15.2.0 Release，`RELAX_LATENCY=ON` | 379 | 711 | 1995 | 2989 | 231783 | 3046 | 131 | 2216 / 1832 / 2136 / 1995 / 1981 | PASS（relax 门限）；代码提交 `178cd1f`，基线刷新于 `67dc346` |
+| 环境 B：本机 `zhangzhixuan2004`（[t2t_baseline_zhangzhixuan2004.json](benchmarks/t2t_baseline_zhangzhixuan2004.json)） | Intel Xeon E5-2667 v2，32 逻辑 / 16 物理核，2 socket / 2 NUMA，Docker 容器；Ubuntu 20.04.6 / 5.4.0-216-generic；GCC 9.4.0 Release，`RELAX_LATENCY=ON` | 300 | 406 | 835 | 1341 | 7590 | 1758 | 7 | 855 / 835 / 800 / 862 / 725 | PASS（relax 门限；实际值亦低于 strict 2 µs / 5 µs 门限）；提交 `67dc346` |
+
+### 4.2 环境 A：共享 VM（`t2t_baseline.json`）
 
 - 主机/环境：Ubuntu 26.04.1 LTS，内核 `7.0.0-56-generic`，root 虚拟机（`CapEff=000001ffffffffff`）；Intel Core Ultra 5 225H，8 逻辑 CPU（虚拟化拓扑报告 8 socket × 1 物理核），NUMA 0；无 cpufreq governor 接口，THP `never`，显式大页 75（空闲 0），`RLIMIT_MEMLOCK` 8 MiB。共享虚拟化主机存在宿主机调度抖动，按主机调优规则使用 `PITLANE_RELAX_LATENCY=ON` 采集正式基线，实际纳秒值照常记录。
 - 构建：`Release`，GCC `15.2.0`（`-O3 -DNDEBUG`），`PITLANE_ENABLE_PERF=ON`、`LTO=ON`、`NATIVE=ON`、`RELAX_LATENCY=ON`、`SANITIZE=OFF`、`PGO=OFF`。
@@ -69,15 +78,22 @@ JSON schema 为 `pitlane-t2t-benchmark/2`，包含 `generated`、`git`（commit/
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
 | `t2t` | 5 × 5 × 2000 | 379 | 711 | 1995 | 2989 | 231783 | 3046 | 131 | PASS（relax 门限） |
 
-5 次独立运行全部通过 relax 门限（50 ms / 100 ms），逐次 p99 为 2216 / 1832 / 2136 / 1995 / 1981 ns，其中 4 次 ≤ 2 µs，中位 p99 为 1995 ns。本轮热路径把引擎立即委托路径移到策略镜像、信号转发和因子 bookkeeping 之前，行情/委托直连环改用零拷贝 `poll_single_view` 接收，引擎在立即委托分支复用行情本地时间戳而不再先调用时钟接口；清理残留基准进程后在空闲宿主机上复测得到上述结果。共享虚拟化主机无调频/隔离控制，宿主机抢占仍使 `raw_p999` 达到 232 µs（`max` 3046 ns），单次运行 p99 偶有超过 2 µs；专用主机上按严格构建复测的命令如下：
+5 次独立运行全部通过 relax 门限（50 ms / 100 ms），逐次 p99 为 2216 / 1832 / 2136 / 1995 / 1981 ns，其中 4 次 ≤ 2 µs，中位 p99 为 1995 ns。本轮热路径把引擎立即委托路径移到策略镜像、信号转发和因子 bookkeeping 之前，行情/委托直连环改用零拷贝 `poll_single_view` 接收，引擎在立即委托分支复用行情本地时间戳而不再先调用时钟接口；清理残留基准进程后在空闲宿主机上复测得到上述结果。共享虚拟化主机无调频/隔离控制，宿主机抢占仍使 `raw_p999` 达到 232 µs（`max` 3046 ns），单次运行 p99 偶有超过 2 µs。探针模式使用全部在线 CPU（`pinned_cpus=0..7`），虚拟化拓扑下不再回退到任意的 4 CPU 子集；日志落盘不在测量段内，热路径仅做无锁入队。
+
+### 4.3 环境 B：本机 `zhangzhixuan2004`（`t2t_baseline_zhangzhixuan2004.json`）
+
+- 主机/环境：Ubuntu 20.04.6 LTS，内核 `5.4.0-216-generic` x86_64，Docker 非特权容器（`/.dockerenv` 存在，`CapEff=0000000000000000`，共享宿主机 16 物理核 / 32 线程双 NUMA 架构）；Intel Xeon E5-2667 v2 @ 3.30 GHz（Ivy Bridge-EP，SSE4.2 + AVX，无 AVX2/FMA/BMI2），32 逻辑 CPU，2 socket × 8 物理核，NUMA 0-1，503 GiB 内存；governor `powersave`，THP `madvise`，显式大页 0，`RLIMIT_MEMLOCK` 64 KiB；`PITLANE_NATIVE=ON` 下 `-march=native` 生成 `ivybridge` 目标。
+- 构建：`Release`，GCC `9.4.0`（`-O3 -DNDEBUG`），`PITLANE_ENABLE_PERF=ON`、`LTO=ON`、`NATIVE=ON`、`RELAX_LATENCY=ON`、`SANITIZE=OFF`、`PGO=OFF`；配置目录 `build-perf`。
+- 运行：`python3 scripts/t2t_bench.py --build build-perf --runs 5 --out doc/benchmarks/t2t_baseline_zhangzhixuan2004.json`；`pinned_cpus=0,2,4,6,8,10,12,14`（同一物理 package）。共享 VM 基线 `doc/benchmarks/t2t_baseline.json` 保持原样。
+- 结果：5 次独立运行全部通过 relax 门限（50 ms / 100 ms），逐批 `body/samples` 均在 1970/2000 以上（≥ 98.5%），远高于 75% 要求；逐次 p99 为 855 / 835 / 800 / 862 / 725 ns，中位 p99 835 ns、p999 1341 ns，实际纳秒值同时低于严格构建 2 µs / 5 µs 门限。最高单次汇总 `max` 2424 ns、`raw_p999` 1155–10615 ns，停顿中位 7（最差次 22）。
 
 ```bash
-cmake -S . -B build-strict -DCMAKE_BUILD_TYPE=Release -DPITLANE_ENABLE_PERF=ON
-cmake --build build-strict -j --target pitlane_trading pitlane_trading_test_t2t_mp
-python3 scripts/t2t_bench.py --build build-strict --runs 5
+cmake -S . -B build-perf -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DPITLANE_ENABLE_PERF=ON -DPITLANE_RELAX_LATENCY=ON
+cmake --build build-perf -j --target pitlane_trading pitlane_trading_test_t2t_mp
+python3 scripts/t2t_bench.py --build build-perf --runs 5 \
+    --out doc/benchmarks/t2t_baseline_zhangzhixuan2004.json
 ```
-
-探针模式使用全部在线 CPU（`pinned_cpus=0..7`），虚拟化拓扑下不再回退到任意的 4 CPU 子集；日志落盘不在测量段内，热路径仅做无锁入队。
 
 ## 5. 标准口径历史
 
@@ -95,3 +111,4 @@ python3 scripts/t2t_bench.py --build build-strict --runs 5
 | 2027-01-01 | `t2t` 本机复测（5×5×2000，10000 预热，relax 门限） | 419 ns | 2236 ns | 3312 ns | stalls 中位 113，`raw_p999` 192513 ns；Intel Core Ultra 5 225H 8 vCPU 共享虚拟机、GCC 15.2.0，`PITLANE_RELAX_LATENCY=ON`；逐次 p99 2201/2420/2109/2236/2337 ns；去掉引擎行情循环中 `poll_single` 前多余的 88 字节清零，虚拟化拓扑下 T2T 探针改用全部在线 CPU；p50 与旧主机 403 ns 持平，p99 受宿主机调度抖动影响高于严格门限，基线 JSON 记录本机环境 |
 | 2027-01-01 | `t2t` 立即委托优先 + 零拷贝收包（5×5×2000，10000 预热，relax 门限） | 434 ns | 2538 ns | 3459 ns | stalls 中位 151，`raw_p999` 289264 ns；引擎立即委托路径先于策略镜像/信号转发/因子 bookkeeping，行情与委托直连环使用 `poll_single_view` 零拷贝接收，立即委托分支复用行情本地时间戳；逐次 p99 2487/2419/2560/2538/3234 ns；共享虚拟机宿主机调度尾抖动仍高于 2 µs 严格门限，专用主机需按严格构建复测 |
 | 2027-01-01 | `t2t` 清理残留进程后空闲宿主机复测（5×5×2000，10000 预热，relax 门限） | 379 ns | 1995 ns | 2989 ns | stalls 中位 131，`raw_p999` 231783 ns；逐次 p99 2216/1832/2136/1995/1981 ns，4/5 次 ≤2 µs，中位进入 2 µs 以内；共享虚拟机仍存在宿主机调度长尾，基线 JSON 已更新 |
+| 2027-01-01 | `t2t` 本机环境复测（5×5×2000，10000 预热，relax 门限） | 300 ns | 835 ns | 1341 ns | stalls 中位 7，`raw_p999` 7590 ns；逐次 p99 855/835/800/862/725 ns；Intel Xeon E5-2667 v2 32 逻辑核 Docker 容器、GCC 9.4.0、`PITLANE_RELAX_LATENCY=ON`；实际中位值亦低于严格 2 µs / 5 µs 门限；本机记录保存于 `doc/benchmarks/t2t_baseline_zhangzhixuan2004.json`，共享 VM 基线未覆盖 |

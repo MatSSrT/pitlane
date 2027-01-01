@@ -86,7 +86,16 @@ r.pump(engine);         // 解码直接写 TickEngine 列槽
 - 指标：平均/分位延迟（p50/p99/p999/max，`CycleProbe`/`MagHist`/`CycleScale`）、混合 ops/s、存储读写 ns 与压缩比、原始转码 ns；每项输出确定校验和。
 - 基线：`python3 scripts/tickcol_bench.py --runs 5` 运行 5 个独立进程取中位数，与 `doc/benchmarks/tickcol_baseline.json` 比较：协议一致时强制 `stream_checksum/frame_checksum/sink_checksum`、混合计数与 store 校验精确匹配；吞吐不低于基线 0.5×，`write`/`query_all` p99 不超过基线 2.5×。协议不同会明确打印 `baseline_skipped`。
 
-### 5.2 当前基线（2027-01-01，Release，单机参考）
+### 5.2 当前基线与多环境对比（2027-01-01，Release）
+
+#### 5.2.1 多环境基线对比
+
+| 环境 / 主机标识 | CPU / 虚拟化 / 构建 | write p50 / p99 / p999 (ns) | query_all p50 / p99 / p999 (ns) | 混合吞吐 ops/s | zstd 压缩比 / 压缩字节 | 校验和 / 自检 | 结论 / 记录 |
+| --- | --- | --- | --- | ---: | --- | --- | --- |
+| 环境 A：共享 VM `ubuntu-260401-dev`（[tickcol_baseline.json](benchmarks/tickcol_baseline.json)） | Intel Core Ultra 5 225H，8 逻辑 CPU，共享虚拟机；Ubuntu 26.04.1 / 7.0.0-56-generic；GCC 15.2.0 Release | 19 / 1799 / 9959 | 1937 / 35411 / 70823 | 217.6K | 10.02× / 320,467 B（ratio_ppm=100190） | stream `12888065886235325396` / frame `165564043809377602` / sink `17289487230935900747`；投影/范围/原始转码全过 | 通过严格门限；基线 JSON 录制于提交 `a7b5ea3`（脏工作树记录） |
+| 环境 B：本机 `zhangzhixuan2004`（[tickcol_baseline_zhangzhixuan2004.json](benchmarks/tickcol_baseline_zhangzhixuan2004.json)） | Intel Xeon E5-2667 v2，32 逻辑 / 16 物理核，2 socket / 2 NUMA，Docker 容器；Ubuntu 20.04.6 / 5.4.0-216-generic；GCC 9.4.0 Release，`RELAX_LATENCY=ON` | 22 / 2472 / 9873 | 8040 / 88976 / 98863 | 83.2K | 10.09× / 322,833 B（ratio_ppm=100929） | 三项校验和与共享 VM 完全一致；混合计数、投影/范围/原始转码通过 | 内部门限通过且实际满足严格门限（write p99 ≤ 50 µs、query_all p99 ≤ 5 ms）；对共享 VM 基线的默认比较见下；提交 `67dc346` |
+
+#### 5.2.2 环境 A：共享 VM（`tickcol_baseline.json`）
 
 - 主机：Ubuntu 26.04.1 LTS，内核 `7.0.0-56-generic` x86_64，Intel Core Ultra 5 225H，8 逻辑 CPU（共享虚拟机），无 cpufreq governor 接口；GCC 15.2.0 Release，LTO/NATIVE 启用，RELAX/SANITIZE 关闭。
 - 命令：`python3 scripts/tickcol_bench.py --update-baseline --events 50000 --query-per-write 2 --window 512 --runs 5`
@@ -106,6 +115,27 @@ r.pump(engine);         // 解码直接写 TickEngine 列槽
 | `query_all` | 49953 | 1937 | 35411 | 70823 |
 
 基线在模块最终代码树上录制（基线 JSON 中的 `git` 记录录制时状态，随后随模块提交合并为单一提交）。严格 Release 门限：`write p99 ≤ 50 µs`、`query_all p99 ≤ 5 ms`（当前有充分余量）；`RELAX_LATENCY`/sanitize/Debug 为 500 µs / 50 ms。延迟受共享主机抢占影响，基线使用 p50/p99 与多进程中位数，不依赖孤立尖峰。
+
+#### 5.2.3 环境 B：本机 `zhangzhixuan2004`（`tickcol_baseline_zhangzhixuan2004.json`）
+
+- 主机：Ubuntu 20.04.6 LTS，内核 `5.4.0-216-generic` x86_64，Docker 非特权容器（`CapEff=0`，共享宿主机 16 物理核 / 32 线程双 NUMA）；Intel Xeon E5-2667 v2 @ 3.30 GHz（SSE4.2 + AVX），32 逻辑 CPU，2 socket × 8 物理核，NUMA 0-1；governor `powersave`，THP `madvise`，显式大页 0，`RLIMIT_MEMLOCK` 64 KiB。
+- 构建：`Release`，GCC 9.4.0，`build-perf`，`PITLANE_RELAX_LATENCY=ON`、`LTO=ON`、`NATIVE=ON`、`SANITIZE=OFF`；5 次独立进程内部检查全部通过。
+- 命令：`python3 scripts/tickcol_bench.py --build build-perf --runs 5 --events 50000 --query-per-write 2 --window 512 --out doc/benchmarks/tickcol_baseline_zhangzhixuan2004.json`；原 `tickcol_baseline.json` 保持为共享 VM 基线。
+- 数据：`equity_mbo_v1` 50000 事件 → 49978 行 quote；混合写 24989、查询 49978（333333/666666 ppm，四个查询类各约 25%）；stream/frame/sink 校验和与共享 VM 完全一致。
+- 中位吞吐：约 **83.2K ops/s**（约 901 ms 完成 24989 writes + 49978 queries；`writes_per_sec=27729.49`、`queries_per_sec=55458.98`）。较共享 VM 的 217.6K 低约 62%，与该机较低的 IPC / 频率及 `powersave` 调频一致。
+- 列存（zstd）：raw 3,198,592 → compressed 322,833 字节（约 10.09×，ratio_ppm=100929）；整段写+commit 约 10.98 ms，全量读约 6.60 ms，6 列投影读约 3.64 ms，后半段范围读约 2.84 ms（24989 行，跳块生效）。
+- 原始转码：10000 帧 `I64x8` 约 128.5 µs（约 77.8M 帧/s 解码级）。
+- 与默认基线比较的说明：脚本默认与共享 VM 的 `tickcol_baseline.json` 比较时记录 `compared=true, ok=false`，差异为 `store.compressed_bytes`（不同 zstd 库版本导致的编码字节数差异）、`ops_per_sec 83188.47` 低于共享 VM 基线的 0.5×（108811.30）、`query_all p99 88976 ns` 比共享 VM 基线的 2.5×（88527.5 ns）高 0.6%；内部门限及严格门限均通过，本机记录另存不改写共享 VM 基线。
+- 延迟（5 次独立运行中位，ns）：
+
+| 操作 | n | p50 | p99 | p999 |
+| --- | ---: | ---: | ---: | ---: |
+| `write` | 24989 | 22 | 2472 | 9873 |
+| `query_bars` | 12495 | 7422 | 24716 | 37073 |
+| `query_sma` | 12495 | 2474 | 8033 | 14843 |
+| `query_quote_stats` | 12494 | 8049 | 27187 | 39545 |
+| `query_features` | 12493 | 27213 | 88976 | 98863 |
+| `query_all` | 49977 | 8040 | 88976 | 98863 |
 
 ## 6. 构建、测试与基线复现
 
@@ -149,3 +179,4 @@ cmake --build build-no-tickcol -j --target pitlane
 | 2026-12-31 | 数据集快照目录：`tickcol/catalog.hpp` 不可变清单/校验/差异/快照隔离查询，`TickStoreReader::committed_bytes()` 记录已提交前缀边界 | 旧快照在追加后仍可校验并按钉住版本读取 |
 | 2026-12-31 | 模块化与完善：`PITLANE_ENABLE_TICKCOL`/`pitlane_tickcol` 可选目标隔离 dl/zstd 依赖、核心无 dl；store 单次块前缀读/整块 payload/缓冲复用与 payload 哈希/追加时间戳拒绝测试；特征 scratch 复用与校验；`TickRawDecoderTable` 自定义布局与 `open_custom/append_raw`；`pitlane-trading/tickcol_research.hpp` 研究管线与 `trading_tickcol_research` 测试；CI 增加 `tickcol_off` job | 与初始提交合并为单一可选模块 |
 | 2027-01-01 | 本机复测（Intel Core Ultra 5 225H 8 vCPU、GCC 15.2.0，`equity_mbo_v1` 50k events / 49978 行，5 次中位数） | 217.6K ops/s（较旧主机 77.8K 提升约 2.8×）；write p99 1799 ns、query_all p99 35411 ns；zstd 10.02×；`tickcol_baseline.json` 更新为本机环境 |
+| 2027-01-01 | 第二环境复测（`zhangzhixuan2004`，Intel Xeon E5-2667 v2 32 逻辑核 Docker 容器、GCC 9.4.0，`equity_mbo_v1` 50k events / 49978 行，5 次中位数） | 83.2K ops/s；write p99 2472 ns、query_all p99 88976 ns；zstd 10.09×；校验和与共享 VM 一致，内部/严格门限通过；对共享 VM 基线的默认比较记录 3 项跨环境差异；本机记录另存 `tickcol_baseline_zhangzhixuan2004.json` |
