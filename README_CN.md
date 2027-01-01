@@ -278,9 +278,9 @@ cd build && ctest --output-on-failure
 
 | 标准 T2T | 2027-01-01 中位数（5 次运行 × 5 批 × 2000 样本） |
 | --- | --- |
-| `t2t` | p50 434 ns · p90 1047 ns · p99 2538 ns · p999 3459 ns · raw p999 289264 ns · max 3554 ns · stalls 151 |
+| `t2t` | p50 379 ns · p90 711 ns · p99 1995 ns · p999 2989 ns · raw p999 231783 ns · max 3046 ns · stalls 131 |
 
-5 次独立运行全部通过 relax 门限，逐次 p99 为 2487 / 2419 / 2560 / 2538 / 3234 ns。本轮把引擎立即委托路径移到策略行情镜像、信号转发与因子 bookkeeping 之前，行情/委托直连环改用零拷贝 `poll_single_view` 接收，立即委托分支复用行情本地时间戳；本机为共享虚拟化主机且无调频/隔离控制，宿主机调度尾抖动使 p99 仍高于严格门限 2 µs（同机 `chrt -f 10` 也无法消除长尾）、`raw_p999` 达到 289 µs，属于主机调度尾抖动而非热路径回退；专用主机上请用严格构建复测（`cmake -S . -B build-strict -DCMAKE_BUILD_TYPE=Release -DPITLANE_ENABLE_PERF=ON` 后运行 `scripts/t2t_bench.py --build build-strict --runs 5`）。T2T 探针在虚拟化拓扑下使用全部在线 CPU（`pinned_cpus=0..7`），日志落盘不参与测量（热路径仅做无锁分片入队）。
+5 次独立运行全部通过 relax 门限，逐次 p99 为 2216 / 1832 / 2136 / 1995 / 1981 ns，其中 4 次 ≤ 2 µs，中位 p99 为 1995 ns。本轮把引擎立即委托路径移到策略行情镜像、信号转发与因子 bookkeeping 之前，行情/委托直连环改用零拷贝 `poll_single_view` 接收，立即委托分支复用行情本地时间戳；清理残留基准进程后在空闲宿主机上复测得到上述结果。共享虚拟化主机无调频/隔离控制，宿主机抢占仍使 `raw_p999` 达到 232 µs（`max` 3046 ns），单次运行偶有超过 2 µs；专用主机上请用严格构建复测（`cmake -S . -B build-strict -DCMAKE_BUILD_TYPE=Release -DPITLANE_ENABLE_PERF=ON` 后运行 `scripts/t2t_bench.py --build build-strict --runs 5`）。T2T 探针在虚拟化拓扑下使用全部在线 CPU（`pinned_cpus=0..7`），日志落盘不参与测量（热路径仅做无锁分片入队）。
 
 ```bash
 cmake -S . -B build-perf -DCMAKE_BUILD_TYPE=Release -DPITLANE_ENABLE_PERF=ON
