@@ -83,16 +83,7 @@ query 使用独立、确定性的 `ReplayRng(seed ^ 0xa5a5a5a5a5a5a5a5)` 生成 
 
 基线脚本 `scripts/book_bench.py` 默认跑 5 次独立进程（`--quick` 1 次），取吞吐与各操作 p50/p99/p999 中位数，并要求 5 次的 `stream_checksum`/`state_checksum`/`sink_checksum` 与 counts 完全一致。与 `doc/benchmarks/book_baseline.json` 比较时：协议参数一致则强制校验和、counts、profile_shape 精确匹配，且吞吐 ≥ 基线 0.5×、`mutation_all`/`query_all` p99 ≤ 基线 2.5×；协议参数不同（例如 `--events 20000` 或换 tape）会显式打印 `baseline_skipped (protocol differs...)`，不会静默当作通过。
 
-## 4. 当前基线与多环境对比（2027-01-01，Release）
-
-### 4.1 多环境基线对比
-
-| 环境 / 主机标识 | CPU / 虚拟化 / 构建 | mutation_all p50 / p99 / p999 (ns) | query_all p50 / p99 / p999 (ns) | 吞吐 ops/s（events/s） | 校验和 / 自检 | 结论 / 记录 |
-| --- | --- | --- | --- | ---: | --- | --- |
-| 环境 A：共享 VM `ubuntu-260401-dev`（[book_baseline.json](benchmarks/book_baseline.json)） | Intel Core Ultra 5 225H，8 逻辑 CPU，共享虚拟机；Ubuntu 26.04.1 / 7.0.0-56-generic；GCC 15.2.0 Release | 28 / 65 / 225 | 30 / 69 / 112 | 16.49M（5.50M） | stream `9459817545103707044` / state `17543242415986953524` / sink `1793356679420571484`；invariant/rejected=0/tape roundtrip 通过 | 通过严格门限；基线 JSON 录制于提交 `a7b5ea3`（脏工作树记录） |
-| 环境 B：本机 `zhangzhixuan2004`（[book_baseline_zhangzhixuan2004.json](benchmarks/book_baseline_zhangzhixuan2004.json)） | Intel Xeon E5-2667 v2，32 逻辑 / 16 物理核，2 socket / 2 NUMA，Docker 容器；Ubuntu 20.04.6 / 5.4.0-216-generic；GCC 9.4.0 Release，`RELAX_LATENCY=ON` | 27 / 53 / 77 | 31 / 106 / 116 | 13.86M（4.62M） | 同上三项校验和完全一致；invariant=true、rejected=0、tape_roundtrip=true | 通过严格门限；与本机对共享 VM 基线的比较 `compared=true, ok=true`；提交 `67dc346` |
-
-### 4.2 环境 A：共享 VM（`book_baseline.json`）
+## 4. 当前基线（2027-01-01，Release，单机参考）
 
 - 主机：Ubuntu 26.04.1 LTS，内核 `7.0.0-56-generic` x86_64，Intel Core Ultra 5 225H，8 逻辑 CPU（共享虚拟机，未隔离核），无 cpufreq governor 接口，THP `never`；GCC 15.2.0 `Release`，`LTO=ON`、`NATIVE=ON`、`RELAX=OFF`、`SANITIZE=OFF`。
 - 命令：`python3 scripts/book_bench.py --update-baseline --events 100000 --warmup 5000 --runs 5`。
@@ -117,29 +108,6 @@ query 使用独立、确定性的 `ReplayRng(seed ^ 0xa5a5a5a5a5a5a5a5)` 生成 
 
 同一 profile 也被 `pitlane_trading_bench` 的 `feed_apply` 复用：`time_feed()` 不再手写 add/cancel 交替循环，而是把 `equity_mbo_v1` 流经 `MboFeed::apply`（首 256 条预热、200000 条 burst + 2000 条探针样本），输出中包含 `profile=equity_mbo_v1 events=212000 stream_fnv=...`，使逐笔接入压测与订单簿基准共享同一固定事件模式。
 
-### 4.3 环境 B：本机 `zhangzhixuan2004`（`book_baseline_zhangzhixuan2004.json`）
-
-- 主机：Ubuntu 20.04.6 LTS，内核 `5.4.0-216-generic` x86_64，Docker 非特权容器（`CapEff=0`，共享宿主机 16 物理核 / 32 线程双 NUMA）；Intel Xeon E5-2667 v2 @ 3.30 GHz（SSE4.2 + AVX），32 逻辑 CPU，2 socket × 8 物理核，NUMA 0-1；governor `powersave`，THP `madvise`，显式大页 0，`RLIMIT_MEMLOCK` 64 KiB。
-- 构建：`Release`，GCC 9.4.0，`build-perf`，`PITLANE_RELAX_LATENCY=ON`、`LTO=ON`、`NATIVE=ON`、`SANITIZE=OFF`；实测延迟同样低于严格 Release 门限（mutation_all p99 53 ns ≤ 1000 ns，query_all p99 106 ns ≤ 500 ns）。
-- 命令与协议：`python3 scripts/book_bench.py --build build-perf --runs 5 --events 100000 --warmup 5000 --out doc/benchmarks/book_baseline_zhangzhixuan2004.json`；`equity_mbo_v1`，seed `8100133413642462513`，100000 mutation + 200000 query，warmup 5000；校验和、counts 与 mode 摘要与共享 VM 完全一致。
-- 吞吐：5 次独立进程中位 13.86M ops/s、4.62M events/s（整段约 21.65 ms）。
-- 与共享 VM 基线比较：脚本默认比较逻辑保持不变，本机输出记录 `baseline_check.compared=true, ok=true`，无校验和/counts/profile_shape/吞吐/p99 差异；新记录另存为 `book_baseline_zhangzhixuan2004.json`，原 `book_baseline.json` 保持为共享 VM 基线。
-
-| 操作 | n | p50 ns | p99 ns | p999 ns |
-| --- | ---: | ---: | ---: | ---: |
-| `mutation_add` | 42025 | 22 | 39 | 53 |
-| `mutation_modify` | 11972 | 31 | 63 | 87 |
-| `mutation_cancel` | 33076 | 29 | 48 | 72 |
-| `mutation_trade` | 12927 | 31 | 53 | 77 |
-| `query_best` | 80004 | 18 | 22 | 24 |
-| `query_depth` | 60027 | 58 | 87 | 106 |
-| `query_metrics` | 39980 | 73 | 106 | 135 |
-| `query_level` | 19989 | 18 | 24 | 31 |
-| `mutation_all` | 100000 | 27 | 53 | 77 |
-| `query_all` | 200000 | 31 | 106 | 116 |
-
-同一轮 `build-perf` 下 `pitlane_trading_bench`（`feed_apply` 固定 `equity_mbo_v1` 流）在本机输出 `rate=3.75M/s`、`feed_apply_lat_ns p50=252 p99=291 max=13170`，`stream_fnv=17979016655203823984`，与 `pitlane_perf` 的 `3.69M/s`、`p50=252 p99=272` 一致。
-
 ## 5. 复现与更新基线
 
 ```bash
@@ -156,7 +124,7 @@ python3 scripts/book_bench.py --build build --quick   # 冒烟
 python3 scripts/book_bench.py --build build --runs 5 --update-baseline
 ```
 
-回归检查失败时脚本返回非零并打印具体 checksum/counts/吞吐/p99 错误；更新 `doc/benchmarks/book_baseline.json` 时需在下方历史记录表追加一行。
+回归检查失败时脚本返回非零并打印具体 fingerprint/counts/吞吐/p99 错误；更新 `doc/benchmarks/book_baseline.json` 时需在下方历史记录表追加一行。
 
 ## 6. 历史
 
@@ -164,4 +132,3 @@ python3 scripts/book_bench.py --build build --runs 5 --update-baseline
 | --- | --- | --- |
 | 2026-12-31 | 初始标准：`equity_mbo_v1` 固定模式 + 真实 `.mbo` tape 回放 + mutation/query 混合基准 + `BookMetrics::metrics`/tick=1 快路径 + `pitlane_trading_bench` feed replay | 100k events / 200k queries，5 次独立运行中位 p99：mutation_all 53 ns、query_all 106 ns，通过严格门限 |
 | 2027-01-01 | 本机复测（Intel Core Ultra 5 225H 8 vCPU、GCC 15.2.0，`equity_mbo_v1` 100k events / 200k queries，5 次中位数） | mutation_all p50 28 / p99 65 / p999 225 ns，query_all p50 30 / p99 69 / p999 112 ns，吞吐约 16.49M ops/s；`book_baseline.json` 更新为本机环境 |
-| 2027-01-01 | 第二环境复测（`zhangzhixuan2004`，Intel Xeon E5-2667 v2 32 逻辑核 Docker 容器、GCC 9.4.0，`equity_mbo_v1` 100k events / 200k queries，5 次中位数） | mutation_all p50 27 / p99 53 / p999 77 ns，query_all p50 31 / p99 106 / p999 116 ns，吞吐约 13.86M ops/s；校验和与共享 VM 一致，默认基线比较通过；本机记录另存 `book_baseline_zhangzhixuan2004.json` |

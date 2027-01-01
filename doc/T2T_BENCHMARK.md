@@ -3,13 +3,10 @@
 This file is the only standard and baseline record for pitlane tick-to-trade
 (T2T) latency. The project has exactly **one standard T2T**: the production
 `--mp` console topology (`trading_t2t_mp`, `scenario=t2t`), driven by
-`scripts/t2t_bench.py`; machine-readable baselines are kept per environment:
-the shared-VM baseline is [doc/benchmarks/t2t_baseline.json](benchmarks/t2t_baseline.json)
-and the local `zhangzhixuan2004` record is
-[doc/benchmarks/t2t_baseline_zhangzhixuan2004.json](benchmarks/t2t_baseline_zhangzhixuan2004.json),
-with the two-environment comparison in Section 4. Every future hot-path change
-must be measured with the same protocol and compared against the current
-baseline below.
+`scripts/t2t_bench.py`, with the machine-readable baseline and environment in
+[doc/benchmarks/t2t_baseline.json](benchmarks/t2t_baseline.json). Every future
+hot-path change must be measured with the same protocol and compared against
+the current baseline below.
 
 ## 1. Standard scenario and endpoints
 
@@ -98,16 +95,7 @@ per-run batches, `summary`, `worst_run`, `protocol`). To refresh the baseline,
 run the same command into `doc/benchmarks/t2t_baseline.json` and append one row
 to the history table below.
 
-## 4. Current baseline and multi-environment comparison (2027-01-01, the only standard `t2t`)
-
-### 4.1 Multi-environment baseline comparison
-
-| Environment / host ID | CPU / virtualization / build | p50 (ns) | p90 (ns) | p99 (ns) | p999 (ns) | raw p999 (ns) | max (ns) | stalls (median) | Per-run p99 (ns) | Result / commit |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
-| Env A: shared VM `ubuntu-260401-dev` ([t2t_baseline.json](benchmarks/t2t_baseline.json)) | Intel Core Ultra 5 225H, 8 logical CPUs, shared VM; Ubuntu 26.04.1 / 7.0.0-56-generic; GCC 15.2.0 Release, `RELAX_LATENCY=ON` | 379 | 711 | 1995 | 2989 | 231783 | 3046 | 131 | 2216 / 1832 / 2136 / 1995 / 1981 | PASS (relax gate); code commit `178cd1f`, baseline refreshed at `67dc346` |
-| Env B: local `zhangzhixuan2004` ([t2t_baseline_zhangzhixuan2004.json](benchmarks/t2t_baseline_zhangzhixuan2004.json)) | Intel Xeon E5-2667 v2, 32 logical / 16 physical cores, 2 sockets / 2 NUMA nodes, Docker container; Ubuntu 20.04.6 / 5.4.0-216-generic; GCC 9.4.0 Release, `RELAX_LATENCY=ON` | 300 | 406 | 835 | 1341 | 7590 | 1758 | 7 | 855 / 835 / 800 / 862 / 725 | PASS (relax gate; actual values are also below the strict 2 µs / 5 µs gates); commit `67dc346` |
-
-### 4.2 Environment A: shared VM (`t2t_baseline.json`)
+## 4. Current baseline (2027-01-01, the only standard `t2t`)
 
 - Host/environment: Ubuntu 26.04.1 LTS, kernel `7.0.0-56-generic`, root VM
   (`CapEff=000001ffffffffff`); Intel Core Ultra 5 225H, 8 logical CPUs
@@ -134,40 +122,8 @@ the quote's local timestamp on the immediate branch instead of reading the clock
 first. These values were collected on an idle host after clearing residual
 benchmark processes. The shared virtualized host has no frequency/isolation
 control, so host preemption still pushes `raw_p999` to 232 µs (`max` 3046 ns)
-and individual runs can occasionally exceed 2 µs. The probe uses all online CPUs
-(`pinned_cpus=0..7`) on this virtualized topology; log persistence is outside
-the measured span and the hot path only performs lock-free enqueue.
-
-### 4.3 Environment B: local `zhangzhixuan2004` (`t2t_baseline_zhangzhixuan2004.json`)
-
-- Host/environment: Ubuntu 20.04.6 LTS, kernel `5.4.0-216-generic` x86_64,
-  non-privileged Docker container (`/.dockerenv` present,
-  `CapEff=0000000000000000`, sharing a 16-physical-core / 32-thread dual-NUMA
-  host); Intel Xeon E5-2667 v2 @ 3.30 GHz (Ivy Bridge-EP, SSE4.2 + AVX, no
-  AVX2/FMA/BMI2), 32 logical CPUs, 2 sockets × 8 physical cores, NUMA 0-1,
-  503 GiB RAM; governor `powersave`, THP `madvise`, 0 explicit hugepages,
-  64 KiB `RLIMIT_MEMLOCK`; `-march=native` selects the `ivybridge` target.
-- Build: `Release`, GCC `9.4.0` (`-O3 -DNDEBUG`), `PITLANE_ENABLE_PERF=ON`,
-  `LTO=ON`, `NATIVE=ON`, `RELAX_LATENCY=ON`, `SANITIZE=OFF`, `PGO=OFF`; build
-  directory `build-perf`.
-- Run: `python3 scripts/t2t_bench.py --build build-perf --runs 5 \
-  --out doc/benchmarks/t2t_baseline_zhangzhixuan2004.json`;
-  `pinned_cpus=0,2,4,6,8,10,12,14` (one physical package). The shared-VM
-  baseline `doc/benchmarks/t2t_baseline.json` is left unchanged.
-- Result: all five independent runs passed the relax gates (50 ms / 100 ms);
-  per-batch `body/samples` stayed at or above 1970/2000 (≥ 98.5%), well above
-  the 75% requirement; per-run p99 was 855 / 835 / 800 / 862 / 725 ns, median
-  p99 835 ns and p999 1341 ns, and the actual nanosecond values are also below
-  the strict 2 µs / 5 µs gates. Worst per-run `max` was 2424 ns, `raw_p999`
-  ranged 1155–10615 ns, median stalls 7 (worst run 22).
-
-```bash
-cmake -S . -B build-perf -G Ninja -DCMAKE_BUILD_TYPE=Release \
-    -DPITLANE_ENABLE_PERF=ON -DPITLANE_RELAX_LATENCY=ON
-cmake --build build-perf -j --target pitlane_trading pitlane_trading_test_t2t_mp
-python3 scripts/t2t_bench.py --build build-perf --runs 5 \
-    --out doc/benchmarks/t2t_baseline_zhangzhixuan2004.json
-```
+and individual runs can occasionally exceed 2 µs; on a dedicated host rerun
+with the strict build as follows:
 
 ## 5. Standard-protocol history
 
@@ -185,4 +141,3 @@ Re-run `t2t` after every hot-path adjustment and append here.
 | 2027-01-01 | `t2t` host re-measurement (5×5×2000, 10000 warmup, relax gate) | 419 ns | 2236 ns | 3312 ns | Median stalls 113, `raw_p999` 192513 ns; Intel Core Ultra 5 225H 8-vCPU shared VM, GCC 15.2.0, `PITLANE_RELAX_LATENCY=ON`; per-run p99 2201/2420/2109/2236/2337 ns; removed the redundant 88-byte clear before `poll_single` in the engine quote loop and made the T2T probe use all online CPUs on virtualized topologies; p50 matches the previous host's 403 ns while p99 reflects host jitter; baseline JSON records this host's environment |
 | 2027-01-01 | `t2t` immediate order first + zero-copy receive (5×5×2000, 10000 warmup, relax gate) | 434 ns | 2538 ns | 3459 ns | median stalls 151, `raw_p999` 289264 ns; engine immediate order runs before strategy mirror/signal forward/factor bookkeeping, quote and order direct rings use zero-copy `poll_single_view`, immediate branch reuses the quote local timestamp; per-run p99 2487/2419/2560/2538/3234 ns; shared-VM host jitter still exceeds the 2 µs strict gate, rerun on a dedicated host with the strict build |
 | 2027-01-01 | `t2t` idle-host rerun after clearing residual processes (5×5×2000, 10000 warmup, relax gate) | 379 ns | 1995 ns | 2989 ns | median stalls 131, `raw_p999` 231783 ns; per-run p99 2216/1832/2136/1995/1981 ns, 4/5 runs ≤ 2 µs and median under 2 µs; shared-VM host scheduling tail remains, baseline JSON refreshed |
-| 2027-01-01 | `t2t` local-host measurement (5×5×2000, 10000 warmup, relax gate) | 300 ns | 835 ns | 1341 ns | median stalls 7, `raw_p999` 7590 ns; per-run p99 855/835/800/862/725 ns; Intel Xeon E5-2667 v2 32-logical-CPU Docker container, GCC 9.4.0, `PITLANE_RELAX_LATENCY=ON`; actual medians are also below the strict 2 µs / 5 µs gates; record stored separately in `doc/benchmarks/t2t_baseline_zhangzhixuan2004.json` without overwriting the shared-VM baseline |

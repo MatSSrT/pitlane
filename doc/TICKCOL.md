@@ -97,8 +97,8 @@ bridge.
   each partition's schema digest, committed version, committed prefix bytes and FNV
   digest, `commit_bytes`, first/last timestamps and rows. Partitions are sorted by key
   and hashed into a deterministic content digest; the result is an immutable
-  `TickDatasetManifest` (`dataset_id` is the 16-hex content digest and an optional
-  `parent_id` records the parent snapshot).
+  `TickDatasetManifest` (`dataset_id` is the 16-hex content fingerprint and an optional
+  `parent_id` carries release lineage).
 - `tickcol_catalog_save/load` persist a text manifest with a whole-file FNV checksum and
   atomic replacement (temp file + fsync + rename); truncation, checksum mismatch,
   malformed rows or a `parts` count mismatch fail closed.
@@ -196,16 +196,7 @@ r.pump(engine);         // decode writes engine column slots directly
   baseline, `write`/`query_all` p99 <= 2.5x baseline; differing protocol prints
   `baseline_skipped` explicitly.
 
-### 5.2 Current baseline and multi-environment comparison (2027-01-01, Release)
-
-#### 5.2.1 Multi-environment baseline comparison
-
-| Environment / host ID | CPU / virtualization / build | write p50 / p99 / p999 (ns) | query_all p50 / p99 / p999 (ns) | Mixed throughput ops/s | zstd ratio / compressed bytes | Checksums / self-checks | Result / record |
-| --- | --- | --- | --- | ---: | --- | --- | --- |
-| Env A: shared VM `ubuntu-260401-dev` ([tickcol_baseline.json](benchmarks/tickcol_baseline.json)) | Intel Core Ultra 5 225H, 8 logical CPUs, shared VM; Ubuntu 26.04.1 / 7.0.0-56-generic; GCC 15.2.0 Release | 19 / 1799 / 9959 | 1937 / 35411 / 70823 | 217.6K | 10.02× / 320,467 B (ratio_ppm=100190) | stream `12888065886235325396` / frame `165564043809377602` / sink `17289487230935900747`; projection/range/raw transcode pass | Passes strict gates; baseline JSON recorded at commit `a7b5ea3` (dirty-tree snapshot) |
-| Env B: local `zhangzhixuan2004` ([tickcol_baseline_zhangzhixuan2004.json](benchmarks/tickcol_baseline_zhangzhixuan2004.json)) | Intel Xeon E5-2667 v2, 32 logical / 16 physical cores, 2 sockets / 2 NUMA nodes, Docker container; Ubuntu 20.04.6 / 5.4.0-216-generic; GCC 9.4.0 Release, `RELAX_LATENCY=ON` | 22 / 2472 / 9873 | 8040 / 88976 / 98863 | 83.2K | 10.09× / 322,833 B (ratio_ppm=100929) | all three checksums match the shared VM; mixed counts, projection/range and raw transcode pass | Internal gates pass and actual values meet strict gates (`write` p99 ≤ 50 µs, `query_all` p99 ≤ 5 ms); default comparison against shared-VM baseline noted below; commit `67dc346` |
-
-#### 5.2.2 Environment A: shared VM (`tickcol_baseline.json`)
+### 5.2 Current baseline (2027-01-01, Release, single reference host)
 
 - Host: Ubuntu 26.04.1 LTS, kernel `7.0.0-56-generic` x86_64, Intel Core
   Ultra 5 225H, 8 logical CPUs (shared VM), no cpufreq governor interface;
@@ -241,49 +232,6 @@ commit). Strict Release gates: `write p99 <= 50 us`, `query_all p99 <= 5 ms` (am
 margin); relaxed/sanitize/Debug: 500 us / 50 ms. Latencies include shared-host
 preemption, so the baseline uses p50/p99 and multi-process medians rather than
 isolated spikes.
-
-#### 5.2.3 Environment B: local `zhangzhixuan2004` (`tickcol_baseline_zhangzhixuan2004.json`)
-
-- Host: Ubuntu 20.04.6 LTS, kernel `5.4.0-216-generic` x86_64, non-privileged
-  Docker container (`CapEff=0`, shared 16-physical-core / 32-thread dual-NUMA
-  host); Intel Xeon E5-2667 v2 @ 3.30 GHz (SSE4.2 + AVX), 32 logical CPUs,
-  2 sockets × 8 physical cores, NUMA 0-1; governor `powersave`, THP `madvise`,
-  0 explicit hugepages, 64 KiB `RLIMIT_MEMLOCK`.
-- Build: `Release`, GCC 9.4.0, `build-perf`, `PITLANE_RELAX_LATENCY=ON`,
-  `LTO=ON`, `NATIVE=ON`, `SANITIZE=OFF`; all 5 independent runs passed internal
-  checks.
-- Command: `python3 scripts/tickcol_bench.py --build build-perf --runs 5
-  --events 50000 --query-per-write 2 --window 512
-  --out doc/benchmarks/tickcol_baseline_zhangzhixuan2004.json`; the original
-  `tickcol_baseline.json` remains the shared-VM baseline.
-- Data: 50000 `equity_mbo_v1` events -> 49978 quote rows; mixed 24989 writes /
-  49978 queries (333333/666666 ppm, four query classes ~25% each); stream,
-  frame and sink checksums match the shared VM exactly.
-- Median throughput: ~**83.2K ops/s** (~901 ms for 24989 writes + 49978
-  queries; `writes_per_sec=27729.49`, `queries_per_sec=55458.98`), ~62% lower
-  than the shared VM's 217.6K, consistent with this host's lower IPC/frequency
-  and `powersave` governor.
-- zstd store: raw 3,198,592 -> compressed 322,833 bytes (~10.09x,
-  ratio_ppm=100929); write+commit ~10.98 ms, full read ~6.60 ms, 6-column
-  projection ~3.64 ms, second-half range (24989 rows) ~2.84 ms with block skip.
-- Raw ingest: 10000 `I64x8` frames in ~128.5 us (~77.8M frames/s decode-path).
-- Default baseline comparison note: against the shared-VM `tickcol_baseline.json`
-  the script records `compared=true, ok=false` with three differences:
-  `store.compressed_bytes` (zstd library version difference in encoded size),
-  `ops_per_sec 83188.47` below 0.5× of the shared-VM baseline (108811.30), and
-  `query_all p99 88976 ns` 0.6% above 2.5× of the shared-VM baseline
-  (88527.5 ns). Internal and strict gates pass; the local record is stored
-  separately without rewriting the shared-VM baseline.
-- Latency (median of 5 independent processes, ns):
-
-| Operation | n | p50 | p99 | p999 |
-| --- | ---: | ---: | ---: | ---: |
-| `write` | 24989 | 22 | 2472 | 9873 |
-| `query_bars` | 12495 | 7422 | 24716 | 37073 |
-| `query_sma` | 12495 | 2474 | 8033 | 14843 |
-| `query_quote_stats` | 12494 | 8049 | 27187 | 39545 |
-| `query_features` | 12493 | 27213 | 88976 | 98863 |
-| `query_all` | 49977 | 8040 | 88976 | 98863 |
 
 ## 6. Build, tests and baseline reproduction
 
@@ -343,4 +291,3 @@ History:
 | 2026-12-31 | Initial tickcol module: self-describing zstd columnar store with projection/range/append versions, 64B-aligned lock-free in-memory column engine, OHLCV/SMA/EMA/quote stat operators, float32 feature tensor + `.npy`, two raw layouts with zero-copy transcode, `TickReplicaSet` async/semi-sync semantics, fixed-pattern mixed `pitlane_tickcol_bench` and `tickcol_baseline.json` | 50k profile events / 49978 rows, zstd ~10.09x |
 | 2026-12-31 | Module hardening: `PITLANE_ENABLE_TICKCOL`/`pitlane_tickcol` optional target isolating dl/zstd from core; store single-prefix scan/whole-payload read/buffer reuse plus payload hash and append regression tests; feature scratch reuse and validation; `TickRawDecoderTable` custom layouts with `open_custom/append_raw`; `pitlane-trading/tickcol_research.hpp` pipeline and `trading_tickcol_research` test; CI `tickcol_off` job | Folded with the initial commit into one optional module commit |
 | 2027-01-01 | Host re-measurement (Intel Core Ultra 5 225H 8 vCPU, GCC 15.2.0, `equity_mbo_v1` 50k events / 49978 rows, 5-run median) | 217.6K ops/s (~2.8× over the old host's 77.8K); write p99 1799 ns, query_all p99 35411 ns; zstd 10.02×; `tickcol_baseline.json` updated to this host |
-| 2027-01-01 | Second-environment measurement (`zhangzhixuan2004`, Intel Xeon E5-2667 v2 32 logical CPUs in a Docker container, GCC 9.4.0, `equity_mbo_v1` 50k events / 49978 rows, 5-run median) | 83.2K ops/s; write p99 2472 ns, query_all p99 88976 ns; zstd 10.09×; checksums match the shared VM, internal/strict gates pass; the default comparison against the shared-VM baseline records three cross-environment differences; local record stored separately as `tickcol_baseline_zhangzhixuan2004.json` |

@@ -15,7 +15,7 @@ The machine-readable baseline is
 and compared by `scripts/book_bench.py`. A single purely random event stream
 does not represent a real market: real `.mbo` tape replay is the primary mode;
 when no tape is available, the versioned, fixed-seed `equity_mbo_v1` profile is
-used and its FNV checksums are locked in tests and the baseline.
+used and its FNV fingerprints are locked in tests and the baseline.
 
 ## 1. Event sources
 
@@ -142,21 +142,12 @@ same query-distribution start regardless of warmup length.
 reports medians of throughput and each operation's p50/p99/p999, and requires
 `stream_checksum`/`state_checksum`/`sink_checksum` and counts to be identical
 across all runs. When comparing to `doc/benchmarks/book_baseline.json` with
-matching protocol parameters it enforces exact checksums/counts/profile
+matching protocol parameters it enforces exact fingerprints/counts/profile
 shape, throughput ≥ 0.5× baseline, and `mutation_all`/`query_all` p99 ≤ 2.5×
 baseline. A protocol mismatch (e.g. `--events 20000` or another tape) prints
 `baseline_skipped (protocol differs...)` explicitly instead of silently passing.
 
-## 4. Current baseline and multi-environment comparison (2027-01-01, Release)
-
-### 4.1 Multi-environment baseline comparison
-
-| Environment / host ID | CPU / virtualization / build | mutation_all p50 / p99 / p999 (ns) | query_all p50 / p99 / p999 (ns) | Throughput ops/s (events/s) | Checksums / self-checks | Result / record |
-| --- | --- | --- | --- | ---: | --- | --- |
-| Env A: shared VM `ubuntu-260401-dev` ([book_baseline.json](benchmarks/book_baseline.json)) | Intel Core Ultra 5 225H, 8 logical CPUs, shared VM; Ubuntu 26.04.1 / 7.0.0-56-generic; GCC 15.2.0 Release | 28 / 65 / 225 | 30 / 69 / 112 | 16.49M (5.50M) | stream `9459817545103707044` / state `17543242415986953524` / sink `1793356679420571484`; invariant/rejected=0/tape roundtrip pass | Passes strict gates; baseline JSON recorded at commit `a7b5ea3` (dirty-tree snapshot) |
-| Env B: local `zhangzhixuan2004` ([book_baseline_zhangzhixuan2004.json](benchmarks/book_baseline_zhangzhixuan2004.json)) | Intel Xeon E5-2667 v2, 32 logical / 16 physical cores, 2 sockets / 2 NUMA nodes, Docker container; Ubuntu 20.04.6 / 5.4.0-216-generic; GCC 9.4.0 Release, `RELAX_LATENCY=ON` | 27 / 53 / 77 | 31 / 106 / 116 | 13.86M (4.62M) | all three checksums identical; invariant=true, rejected=0, tape_roundtrip=true | Passes strict gates; default comparison against the shared-VM baseline reports `compared=true, ok=true`; commit `67dc346` |
-
-### 4.2 Environment A: shared VM (`book_baseline.json`)
+## 4. Current baseline (2027-01-01, Release, single reference host)
 
 - Host: Ubuntu 26.04.1 LTS, kernel `7.0.0-56-generic` x86_64, Intel Core
   Ultra 5 225H, 8 logical CPUs (shared VM, unpinned), no cpufreq governor
@@ -165,7 +156,7 @@ baseline. A protocol mismatch (e.g. `--events 20000` or another tape) prints
 - Command: `python3 scripts/book_bench.py --update-baseline --events 100000 --warmup 5000 --runs 5`.
 - Protocol: `equity_mbo_v1`, seed `8100133413642462513`, 100000 mutation
   events + 200000 queries (1:2), warmup 5000.
-- Checksums: `stream_checksum=9459817545103707044`,
+- Fingerprints: `stream_checksum=9459817545103707044`,
   `state_checksum=17543242415986953524`,
   `sink_checksum=1793356679420571484`.
 - Profile shape: add 42025 / modify 11972 / cancel 33076 / trade 12927; full
@@ -197,48 +188,6 @@ probe samples) and prints `profile=equity_mbo_v1 events=212000 stream_fnv=...`,
 so ingress stress testing shares the same fixed event pattern as the book
 benchmark.
 
-### 4.3 Environment B: local `zhangzhixuan2004` (`book_baseline_zhangzhixuan2004.json`)
-
-- Host: Ubuntu 20.04.6 LTS, kernel `5.4.0-216-generic` x86_64, non-privileged
-  Docker container (`CapEff=0`, shared 16-physical-core / 32-thread dual-NUMA
-  host); Intel Xeon E5-2667 v2 @ 3.30 GHz (SSE4.2 + AVX), 32 logical CPUs,
-  2 sockets × 8 physical cores, NUMA 0-1; governor `powersave`, THP `madvise`,
-  0 explicit hugepages, 64 KiB `RLIMIT_MEMLOCK`.
-- Build: `Release`, GCC 9.4.0, `build-perf`, `PITLANE_RELAX_LATENCY=ON`,
-  `LTO=ON`, `NATIVE=ON`, `SANITIZE=OFF`; measured latencies also pass the
-  strict Release gates (mutation_all p99 53 ns ≤ 1000 ns, query_all p99 106 ns
-  ≤ 500 ns).
-- Command and protocol: `python3 scripts/book_bench.py --build build-perf --runs 5
-  --events 100000 --warmup 5000 --out doc/benchmarks/book_baseline_zhangzhixuan2004.json`;
-  `equity_mbo_v1`, seed `8100133413642462513`, 100000 mutations + 200000
-  queries, warmup 5000; checksums, counts and profile shape match the shared VM
-  exactly.
-- Throughput: 5-run median 13.86M ops/s, 4.62M events/s (~21.65 ms per run).
-- Comparison with the shared-VM baseline: the script's default comparison logic
-  is unchanged; this run reports `baseline_check.compared=true, ok=true` with no
-  checksum/counts/profile_shape/throughput/p99 differences. The new record is
-  stored separately as `book_baseline_zhangzhixuan2004.json`; the original
-  `book_baseline.json` remains the shared-VM baseline.
-
-| Operation | n | p50 ns | p99 ns | p999 ns |
-| --- | ---: | ---: | ---: | ---: |
-| `mutation_add` | 42025 | 22 | 39 | 53 |
-| `mutation_modify` | 11972 | 31 | 63 | 87 |
-| `mutation_cancel` | 33076 | 29 | 48 | 72 |
-| `mutation_trade` | 12927 | 31 | 53 | 77 |
-| `query_best` | 80004 | 18 | 22 | 24 |
-| `query_depth` | 60027 | 58 | 87 | 106 |
-| `query_metrics` | 39980 | 73 | 106 | 135 |
-| `query_level` | 19989 | 18 | 24 | 31 |
-| `mutation_all` | 100000 | 27 | 53 | 77 |
-| `query_all` | 200000 | 31 | 106 | 116 |
-
-In the same `build-perf` tree, `pitlane_trading_bench` (`feed_apply` on the
-fixed `equity_mbo_v1` stream) reports `rate=3.75M/s`,
-`feed_apply_lat_ns p50=252 p99=291 max=13170`,
-`stream_fnv=17979016655203823984`, consistent with `pitlane_perf`
-(`3.69M/s`, `p50=252 p99=272`).
-
 ## 5. Reproduce and update the baseline
 
 ```bash
@@ -255,7 +204,7 @@ Re-record the baseline only after an intentional profile/host/build change:
 python3 scripts/book_bench.py --build build --runs 5 --update-baseline
 ```
 
-A regression exits non-zero and prints the exact checksum, counts,
+A regression exits non-zero and prints the exact fingerprint, counts,
 throughput, or p99 error. Append a row to the history table below whenever
 `doc/benchmarks/book_baseline.json` is updated.
 
@@ -265,4 +214,3 @@ throughput, or p99 error. Append a row to the history table below whenever
 | --- | --- | --- |
 | 2026-12-31 | Initial standard: `equity_mbo_v1` fixed profile + real `.mbo` tape replay + mutation/query mixed benchmark + `BookMetrics::metrics`/tick=1 fast path + `pitlane_trading_bench` feed replay | 100k events / 200k queries, 5-run median p99: mutation_all 53 ns, query_all 106 ns, strict gates pass |
 | 2027-01-01 | Host re-measurement (Intel Core Ultra 5 225H 8 vCPU, GCC 15.2.0, `equity_mbo_v1` 100k events / 200k queries, 5-run median) | mutation_all p50 28 / p99 65 / p999 225 ns, query_all p50 30 / p99 69 / p999 112 ns, throughput ~16.49M ops/s; `book_baseline.json` updated to this host |
-| 2027-01-01 | Second-environment measurement (`zhangzhixuan2004`, Intel Xeon E5-2667 v2 32 logical CPUs in a Docker container, GCC 9.4.0, `equity_mbo_v1` 100k events / 200k queries, 5-run median) | mutation_all p50 27 / p99 53 / p999 77 ns, query_all p50 31 / p99 106 / p999 116 ns, throughput ~13.86M ops/s; checksums match the shared VM and the default baseline comparison passes; local record stored separately as `book_baseline_zhangzhixuan2004.json` |
