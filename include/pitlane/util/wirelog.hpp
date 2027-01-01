@@ -379,7 +379,7 @@ PITLANE_INLINE void wire_copy_record(uint8_t* dst, const PackedLine& src, uint32
 
 // ---- per-thread context cached in thread-local storage ----
 
-struct WireLog;
+class WireLog;
 struct WireLogImpl;
 
 struct WireLogThreadCtx {
