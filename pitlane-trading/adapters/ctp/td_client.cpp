@@ -76,7 +76,7 @@ void put_int(char* dst, std::size_t cap, int v) noexcept {
 }
 
 void say_i(WireLog* log, int level, const char* text, int v) noexcept {
-    if (log) log->log(level, lit(text), v);
+    if (log) log->log(level, lit_cstr(text), v);
 }
 
 void say_err(WireLog* log, const char* what, int id, const char* gbk) noexcept {

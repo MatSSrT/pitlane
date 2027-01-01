@@ -313,8 +313,43 @@ inline int run_engine_role(const pitlane::Account& acct, const pitlane::StratCfg
     const bool forward_paper = need_paper_quotes;
 #endif
     const bool forward_any = direct_gw && (signal_host || forward_paper);
-    auto dispatch_quote = [&](const pitlane::Quote& q, int64_t now) {
-        (void)now;
+    auto dispatch_quote = [&](const pitlane::Quote& q) {
+        // Immediate order execution runs first so a quote reaches the order
+        // path before the strategy mirror, signal forward, and bookkeeping.
+#ifdef PITLANE_LATENCY_PROBES
+        const uint32_t probe_acct = td_acct ? td_acct : 1;
+        if (t2t_auto && (paper_book || adopted) && q.name != 0 && q.bid_px > 0 &&
+            q.ask_px >= q.bid_px && q.ask_px > 0) {
+            const uint64_t t0 = q.probe_t0 != 0 ? q.probe_t0 : trading_t2t::probe().last_quote(q.name);
+            if (t0 != 0) {
+                const int64_t now = q.local_us > 0 ? q.local_us : now_us();
+                flow.on_quote_mark(q.name, q);
+                const int64_t sec = now / 1000000;
+                const uint64_t tag = flow.mint().next(static_cast<int>(sec / 86400),
+                                                      static_cast<int>(sec % 86400));
+                if (tag != 0) {
+                    pitlane::Intent in;
+                    pitlane::zero_bytes(&in, sizeof in);
+                    in.tag = tag;
+                    in.name = q.name;
+                    in.acct = probe_acct;
+                    in.px = q.ask_px;
+                    in.qty = strat.order_qty > 0
+                                 ? strat.order_qty
+                                 : (strat.strategy_qty > 0 ? strat.strategy_qty : 1);
+                    in.stamp_us = now;
+                    in.side = static_cast<uint8_t>(pitlane::Side::Buy);
+                    in.act = static_cast<uint8_t>(pitlane::Act::Enter);
+                    in.style = static_cast<uint8_t>(pitlane::Style::Immediate);
+                    trading_mp::probe_order_t0 = t0;
+                    const int submit_rc = flow.submit_manual(in, now);
+                    trading_mp::probe_order_t0 = 0;
+                    trading_t2t::probe().note_sent();
+                    if (submit_rc != 0) trading_t2t::probe().note_fail();
+                }
+            }
+        }
+#endif
         // The strategy gets a light mirror from the engine, not a second md
         // reader: a dead strategy must never stall the engine's quote ring.
         if (read_intents) {
@@ -344,42 +379,6 @@ inline int run_engine_role(const pitlane::Account& acct, const pitlane::StratCfg
             }
             if (desk->quotes.publish(q, fwd_mask)) desk->quotes.prefetch_slot(desk->quotes.tail());
         }
-        // Engine bookkeeping/factor state runs after the strategy mirror,
-        // signal forward and the immediate order path, so a quote reaches the
-        // order path before the engine's own mark/signal updates.
-#ifdef PITLANE_LATENCY_PROBES
-        const uint32_t probe_acct = td_acct ? td_acct : 1;
-        if (t2t_auto && (paper_book || adopted) && q.name != 0 && q.bid_px > 0 &&
-            q.ask_px >= q.bid_px && q.ask_px > 0) {
-            const uint64_t t0 = q.probe_t0 != 0 ? q.probe_t0 : trading_t2t::probe().last_quote(q.name);
-            if (t0 != 0) {
-                flow.on_quote_mark(q.name, q);
-                const int64_t sec = now / 1000000;
-                const uint64_t tag = flow.mint().next(static_cast<int>(sec / 86400),
-                                                      static_cast<int>(sec % 86400));
-                if (tag != 0) {
-                    pitlane::Intent in;
-                    pitlane::zero_bytes(&in, sizeof in);
-                    in.tag = tag;
-                    in.name = q.name;
-                    in.acct = probe_acct;
-                    in.px = q.ask_px;
-                    in.qty = strat.order_qty > 0
-                                 ? strat.order_qty
-                                 : (strat.strategy_qty > 0 ? strat.strategy_qty : 1);
-                    in.stamp_us = now;
-                    in.side = static_cast<uint8_t>(pitlane::Side::Buy);
-                    in.act = static_cast<uint8_t>(pitlane::Act::Enter);
-                    in.style = static_cast<uint8_t>(pitlane::Style::Immediate);
-                    trading_mp::probe_order_t0 = t0;
-                    const int submit_rc = flow.submit_manual(in, now);
-                    trading_mp::probe_order_t0 = 0;
-                    trading_t2t::probe().note_sent();
-                    if (submit_rc != 0) trading_t2t::probe().note_fail();
-                }
-            }
-        }
-#endif
         flow.on_tick(q.name, q, 0, 0);
     };
     auto dispatch_report = [&](const pitlane::Report& r, int64_t now, bool paper_venue = false) {
@@ -666,23 +665,20 @@ inline int run_engine_role(const pitlane::Account& acct, const pitlane::StratCfg
         moved = 0;
         have_now = false;
         if (direct_gw) {
-            // poll_single() copies the full Quote body before returning >= 0,
-            // so the buffer needs no per-lap clearing on the quote hot path.
-            pitlane::Quote q_buf;
             for (int i = 0; i < gw_count && i < kLocalGwCap; ++i) {
                 if (!gw_is_md[i]) continue;
                 MdShard& m = share->md_slots[i];
                 int qdone = 0;
                 for (;;) {
                     if (qdone >= 64) break;
-                    pitlane::Quote& q = q_buf;
                     const uint64_t qpos = md_qcur[i];
-                    if (m.quotes.poll_single(qpos, q) < 0) break;
+                    const pitlane::Quote* qp = nullptr;
+                    if (m.quotes.poll_single_view(qpos, qp) < 0) break;
                     md_qcur[i] = qpos + 1u;
                     // Ack after dispatch: the order reaches TD without waiting on
                     // the producer-visibility write, and the single-flight quote
                     // consumer never blocks on one slot.
-                    dispatch_quote(q, ensure_now());
+                    dispatch_quote(*qp);
                     m.quotes.ack_single_ready(qpos);
                     ++qdone;
                     ++moved;
@@ -690,7 +686,7 @@ inline int run_engine_role(const pitlane::Account& acct, const pitlane::StratCfg
             }
         } else {
             moved += pitlane::ring_take(desk->quotes, qcur, pitlane::kStratReader, false,
-                                        [&](const pitlane::Quote& q) { dispatch_quote(q, ensure_now()); });
+                                        [&](const pitlane::Quote& q) { dispatch_quote(q); });
         }
         ++idle_laps;
         if (first_lap || moved > 0 || idle_laps >= 64) {

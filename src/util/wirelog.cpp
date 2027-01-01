@@ -253,6 +253,8 @@ struct FormatCtx {
     uint32_t last_tid{0xFFFFFFFFu};
     uint32_t tid_len{0};
     char tid_text[24]{};
+    const WireLitEntry* lit_entries{nullptr};
+    const uint8_t* lit_arena{nullptr};
 };
 
 // Fixed-point formatter used only by the async-signal-safe crash flush.
@@ -295,7 +297,7 @@ void append_double_safe(LineOut& o, double v) noexcept {
 }
 
 PITLANE_INLINE int64_t record_ts_ns(const PackedLine& rec) noexcept {
-    return (rec.pad & 1u) != 0 ? wire_ticks_to_ns(static_cast<uint64_t>(rec.ts_ns)) : rec.ts_ns;
+    return rec.raw_tsc() ? wire_ticks_to_ns(static_cast<uint64_t>(rec.ts_ns)) : rec.ts_ns;
 }
 
 std::size_t format_line(const PackedLine& rec, char* out, std::size_t cap, FormatCtx& fc,
@@ -304,7 +306,8 @@ std::size_t format_line(const PackedLine& rec, char* out, std::size_t cap, Forma
     LineOut o{out, out + cap - 1};
     append_ts(o, record_ts_ns(rec), fc.time);
     o.ch(' ');
-    o.ch(rec.level == 0 ? 'E' : (rec.level == 1 ? 'W' : (rec.level >= 3 ? 'D' : 'I')));
+    const uint8_t lv = rec.level_val();
+    o.ch(lv == 0 ? 'E' : (lv == 1 ? 'W' : (lv >= 3 ? 'D' : 'I')));
     if (fc.modpid) o.bytes(fc.modpid, fc.modpid_len);
     if (rec.tid == fc.last_tid) {
         o.bytes(fc.tid_text, fc.tid_len);
@@ -324,9 +327,31 @@ std::size_t format_line(const PackedLine& rec, char* out, std::size_t cap, Forma
     for (uint8_t i = 0; i < rec.nargs; ++i) {
         if (p >= end) break;
         const uint8_t tag = *p++;
+        if (tag >= 0x80u) {
+            if (tag > 0x83u || p >= end) { i = rec.nargs; break; }
+            const uint16_t id = static_cast<uint16_t>((static_cast<uint16_t>(tag & 0x03u) << 8) | *p++);
+            if (!fc.lit_entries || !fc.lit_arena || id >= kWireLitSlots) { i = rec.nargs; break; }
+            const WireLitEntry& e = fc.lit_entries[id];
+            const uint64_t h = __atomic_load_n(&e.hash, __ATOMIC_ACQUIRE);
+            if (h == 0 || static_cast<uint32_t>(e.off) + static_cast<uint32_t>(e.len) > kWireLitArenaBytes) {
+                i = rec.nargs;
+                break;
+            }
+            o.bytes(reinterpret_cast<const char*>(fc.lit_arena + e.off), e.len);
+            o.ch(' ');
+            continue;
+        }
+        if (tag >= 0x40u) {
+            const uint32_t l = tag & 0x3Fu;
+            if (p + l > end) { i = rec.nargs; break; }
+            o.bytes(reinterpret_cast<const char*>(p), l);
+            p += l;
+            o.ch(' ');
+            continue;
+        }
         switch (tag) {
         case 0: {
-            if (p + 4 > end) break;
+            if (p + 4 > end) { i = rec.nargs; break; }
             int32_t v = 0;
             std::memcpy(&v, p, 4);
             p += 4;
@@ -334,7 +359,7 @@ std::size_t format_line(const PackedLine& rec, char* out, std::size_t cap, Forma
             break;
         }
         case 1: {
-            if (p + 4 > end) break;
+            if (p + 4 > end) { i = rec.nargs; break; }
             uint32_t v = 0;
             std::memcpy(&v, p, 4);
             p += 4;
@@ -342,7 +367,7 @@ std::size_t format_line(const PackedLine& rec, char* out, std::size_t cap, Forma
             break;
         }
         case 2: {
-            if (p + 8 > end) break;
+            if (p + 8 > end) { i = rec.nargs; break; }
             int64_t v = 0;
             std::memcpy(&v, p, 8);
             p += 8;
@@ -350,7 +375,7 @@ std::size_t format_line(const PackedLine& rec, char* out, std::size_t cap, Forma
             break;
         }
         case 3: {
-            if (p + 8 > end) break;
+            if (p + 8 > end) { i = rec.nargs; break; }
             uint64_t v = 0;
             std::memcpy(&v, p, 8);
             p += 8;
@@ -358,7 +383,7 @@ std::size_t format_line(const PackedLine& rec, char* out, std::size_t cap, Forma
             break;
         }
         case 4: {
-            if (p + 8 > end) break;
+            if (p + 8 > end) { i = rec.nargs; break; }
             double v = 0;
             std::memcpy(&v, p, 8);
             p += 8;
@@ -371,13 +396,12 @@ std::size_t format_line(const PackedLine& rec, char* out, std::size_t cap, Forma
             }
             break;
         }
-        case 5:
-        case 6: {
-            if (p + 2 > end) break;
+        case 5: {
+            if (p + 2 > end) { i = rec.nargs; break; }
             uint16_t l = 0;
             std::memcpy(&l, p, 2);
             p += 2;
-            if (p + l > end) break;
+            if (p + l > end) { i = rec.nargs; break; }
             o.bytes(reinterpret_cast<const char*>(p), l);
             p += l;
             break;
@@ -395,40 +419,55 @@ std::size_t format_line(const PackedLine& rec, char* out, std::size_t cap, Forma
     }
     return static_cast<std::size_t>(o.p - out);
 }
-
-bool validate_record(const PackedLine& rec) noexcept {
-    if (!rec.ok || rec.used > PackedLine::Cap) return false;
-    if (rec.checksum != wire_record_crc(&rec)) return false;
+bool validate_record(const PackedLine& rec, const FormatCtx* fc) noexcept {
+    if (!rec.is_ok() || rec.used > PackedLine::Cap) return false;
+    // The background writer fills the CRC32C before the record is persisted;
+    // records still pending at SIGKILL have checksum 0 and are checked only for
+    // structure and literal references.
+    if (rec.checksum != 0 && rec.checksum != wire_record_crc(&rec)) return false;
     const uint8_t* p = rec.b;
     const uint8_t* end = rec.b + rec.used;
     for (int i = 0; i < rec.nargs; ++i) {
         if (p >= end) return false;
         const uint8_t tag = *p++;
+        if (tag >= 0x80u) {
+            if (tag > 0x83u || p >= end) return false;
+            const uint16_t id = static_cast<uint16_t>((static_cast<uint16_t>(tag & 0x03u) << 8) | *p++);
+            if (!fc || !fc->lit_entries || !fc->lit_arena || id >= kWireLitSlots) return false;
+            const WireLitEntry& e = fc->lit_entries[id];
+            const uint64_t h = __atomic_load_n(&e.hash, __ATOMIC_ACQUIRE);
+            if (h == 0 || static_cast<uint32_t>(e.off) + static_cast<uint32_t>(e.len) > kWireLitArenaBytes) {
+                return false;
+            }
+            continue;
+        }
+        if (tag >= 0x40u) {
+            const uint32_t l = tag & 0x3Fu;
+            if (p + l > end) return false;
+            p += l;
+            continue;
+        }
+        uint32_t need = 0;
         switch (tag) {
         case 0:
-        case 1:
-            if (p + 4 > end) return false;
-            p += 4;
-            break;
+        case 1: need = 4; break;
         case 2:
         case 3:
-        case 4:
-            if (p + 8 > end) return false;
-            p += 8;
-            break;
-        case 5:
-        case 6: {
+        case 4: need = 8; break;
+        case 5: {
             if (p + 2 > end) return false;
             uint16_t l = 0;
             std::memcpy(&l, p, 2);
             p += 2;
             if (p + l > end) return false;
             p += l;
-            break;
+            continue;
         }
         default:
             return false;
         }
+        if (p + need > end) return false;
+        p += need;
     }
     return p == end;
 }
@@ -509,13 +548,17 @@ struct alignas(kCacheLine) RecoveryHeader {
 };
 static_assert(sizeof(RecoveryHeader) == kCacheLine, "recovery header layout");
 
-constexpr uint32_t kRecMagic = 0x574c5233u;  // WLR3
-constexpr uint32_t kRecVersion = 3u;
+constexpr uint32_t kRecMagic = 0x574c5234u;  // WLR4
+constexpr uint32_t kRecVersion = 4u;
 constexpr std::size_t kRecOffShards = sizeof(RecoveryHeader);
 constexpr std::size_t kRecOffData = 4096;
-constexpr std::size_t kRecSize = kRecOffData + static_cast<std::size_t>(kWireShards) * kWireShardBytes;
+constexpr std::size_t kRecLitOff = kRecOffData + static_cast<std::size_t>(kWireShards) * kWireShardBytes;
+constexpr std::size_t kRecLitBytes = sizeof(WireLitHeader) + static_cast<std::size_t>(kWireLitSlots) * sizeof(WireLitEntry) +
+                                     static_cast<std::size_t>(kWireLitArenaBytes);
+constexpr std::size_t kRecSize = kRecLitOff + kRecLitBytes;
 static_assert(kRecOffShards + static_cast<std::size_t>(kWireShards) * sizeof(WireLogShardMeta) <= kRecOffData,
               "recovery shard meta layout");
+static_assert(kRecLitOff % kCacheLine == 0, "recovery literal area alignment");
 static_assert(kRecSize % kCacheLine == 0, "recovery size alignment");
 
 constexpr int kMaxLoggers = 32;
@@ -557,6 +600,10 @@ struct WireLogImpl {
     int rec_fd{-1};
     void* region{nullptr};
     RecoveryHeader* rec_hdr{nullptr};
+    WireLitHeader* lit_hdr{nullptr};
+    WireLitEntry* lit_entries{nullptr};
+    uint8_t* lit_arena{nullptr};
+    std::atomic<uint32_t> lit_lock{0};
     int wake_fd{-1};
     pthread_t thr{};
     std::atomic<uint8_t> running{0};
@@ -882,10 +929,14 @@ bool drain_shard(WireLogImpl* im, uint32_t idx, bool& failed) noexcept {
         if (stamp != pos + 1) break;
         const PackedLine* rec = reinterpret_cast<const PackedLine*>(entry + 8);
         if (unlikely(rec->used > PackedLine::Cap)) break;
+        if (rec->checksum == 0) {
+            PackedLine* mut = const_cast<PackedLine*>(rec);
+            mut->checksum = wire_record_crc(mut);
+        }
         const std::size_t len = format_line(*rec, buf + n, cap - n, im->fmt, false);
         n += len;
         ++cnt;
-        pos += 40u + ((rec->used + 7u) & ~7u);
+        pos += wire_entry_size(rec->used);
     }
     if (cnt == 0) return false;
     if (!write_batch(im, buf, n)) {
@@ -932,7 +983,7 @@ void drain_all(WireLogImpl* im, bool force_all) noexcept {
     }
 }
 
-bool has_pending(const WireLogImpl* im) noexcept {
+bool shards_have_data(const WireLogImpl* im) noexcept {
     if (!im->hot.shards) return false;
     uint32_t mask = im->hot.active_mask.load(std::memory_order_relaxed) | (1u << kWireHighShard);
     while (mask) {
@@ -944,7 +995,19 @@ bool has_pending(const WireLogImpl* im) noexcept {
     return false;
 }
 
-bool queues_empty(const WireLogImpl* im) noexcept { return !has_pending(im); }
+bool has_pending(const WireLogImpl* im) noexcept {
+    if (!im->hot.shards) return false;
+    uint32_t mask = im->hot.active_mask.load(std::memory_order_relaxed) | (1u << kWireHighShard);
+    while (mask) {
+        const uint32_t i = static_cast<uint32_t>(__builtin_ctz(mask));
+        mask &= mask - 1u;
+        const WireLogShardMeta* m = &im->hot.shards[i];
+        if (wire_load_rlx(&m->notify) > wire_load_rlx(&m->head)) return true;
+    }
+    return false;
+}
+
+bool queues_empty(const WireLogImpl* im) noexcept { return !shards_have_data(im); }
 
 void* thread_entry(void* arg) {
     auto* im = static_cast<WireLogImpl*>(arg);
@@ -952,6 +1015,7 @@ void* thread_entry(void* arg) {
     (void)::pthread_setname_np(::pthread_self(), "wirelog");
 #endif
     int64_t last_sync_ns = wire_realtime_ns();
+    uint64_t last_scan_us = now_us_fast();
     for (;;) {
         drain_all(im, false);
         if (im->running.load(std::memory_order_acquire) == 0) {
@@ -977,8 +1041,13 @@ void* thread_entry(void* arg) {
         bool sleep_now = false;
         for (;;) {
             if (im->running.load(std::memory_order_acquire) == 0) break;
-            if (has_pending(im)) break;
+            bool ready = has_pending(im);
             const uint64_t loop_us = now_us_fast();
+            if (!ready && loop_us >= last_scan_us + 1000ull) {
+                last_scan_us = loop_us;
+                ready = shards_have_data(im);
+            }
+            if (ready) break;
             if (loop_us >= spin_deadline) {
                 sleep_now = true;
                 break;
@@ -999,12 +1068,12 @@ void* thread_entry(void* arg) {
             drain_all(im, true);
             break;
         }
-        if (has_pending(im)) continue;
+        if (has_pending(im) || shards_have_data(im)) continue;
         if (sleep_now) {
             im->hot.sleeping.store(1, std::memory_order_seq_cst);
             bool woke = false;
             for (int i = 0; i < 128; ++i) {
-                if (has_pending(im) || im->running.load(std::memory_order_acquire) == 0) {
+                if (shards_have_data(im) || im->running.load(std::memory_order_acquire) == 0) {
                     woke = true;
                     break;
                 }
@@ -1057,20 +1126,20 @@ void crash_scan_shard(WireLogImpl* im, uint32_t idx, int fd, FormatCtx& fc) noex
             pos += kWireShardBytes - off;
             continue;
         }
-        if (pos + 40 > tail) break;
+        if (pos + 8 + PackedLine::kHeader > tail) break;
         const uint64_t stamp = __atomic_load_n(reinterpret_cast<const uint64_t*>(data + off), __ATOMIC_ACQUIRE);
         if (stamp != pos + 1) {
             pos += 8;
             continue;
         }
         PackedLine rec;
-        std::memcpy(static_cast<void*>(&rec), data + off + 8, 32);
+        std::memcpy(static_cast<void*>(&rec), data + off + 8, PackedLine::kHeader);
         if (rec.used > PackedLine::Cap) {
             pos += 8;
             continue;
         }
-        std::memcpy(rec.b, data + off + 40, rec.used);
-        if (!validate_record(rec)) {
+        std::memcpy(rec.b, data + off + 8 + PackedLine::kHeader, rec.used);
+        if (!validate_record(rec, &fc)) {
             pos += 8;
             continue;
         }
@@ -1088,7 +1157,7 @@ void crash_scan_shard(WireLogImpl* im, uint32_t idx, int fd, FormatCtx& fc) noex
                 break;
             }
         }
-        pos += 40u + ((rec.used + 7u) & ~7u);
+        pos += wire_entry_size(rec.used);
     }
 }
 
@@ -1099,6 +1168,8 @@ void crash_flush_impl(WireLogImpl* im) noexcept {
     FormatCtx fc{};
     fc.modpid = im->modpid;
     fc.modpid_len = im->modpid_len;
+    fc.lit_entries = im->lit_entries;
+    fc.lit_arena = im->lit_arena;
     crash_scan_shard(im, kWireHighShard, fd, fc);
     for (uint32_t i = 0; i < kWireNormalShards; ++i) crash_scan_shard(im, i, fd, fc);
     crash_scan_shard(im, kWireOverflowShard, fd, fc);
@@ -1264,7 +1335,7 @@ void collect_recovered_shard(WireLogImpl* im, uint32_t idx, std::vector<Recovere
             pos += kWireShardBytes - off;
             continue;
         }
-        if (pos + 40 > tail) {
+        if (pos + 8 + PackedLine::kHeader > tail) {
             ++skipped;
             break;
         }
@@ -1275,14 +1346,14 @@ void collect_recovered_shard(WireLogImpl* im, uint32_t idx, std::vector<Recovere
             continue;
         }
         RecoveredRec rr;
-        std::memcpy(static_cast<void*>(&rr.rec), data + off + 8, 32);
+        std::memcpy(static_cast<void*>(&rr.rec), data + off + 8, PackedLine::kHeader);
         if (rr.rec.used > PackedLine::Cap) {
             ++skipped;
             pos += 8;
             continue;
         }
-        std::memcpy(rr.rec.b, data + off + 40, rr.rec.used);
-        if (!validate_record(rr.rec)) {
+        std::memcpy(rr.rec.b, data + off + 8 + PackedLine::kHeader, rr.rec.used);
+        if (!validate_record(rr.rec, &im->fmt)) {
             ++skipped;
             pos += 8;
             continue;
@@ -1290,7 +1361,7 @@ void collect_recovered_shard(WireLogImpl* im, uint32_t idx, std::vector<Recovere
         rr.stamp = stamp;
         rr.shard = idx;
         out.push_back(rr);
-        pos += 40u + ((rr.rec.used + 7u) & ~7u);
+        pos += wire_entry_size(rr.rec.used);
     }
 }
 
@@ -1315,6 +1386,8 @@ bool replay_recovery(WireLogImpl* im, RecoveryOpen& ro, uint64_t& skipped, uint3
         FormatCtx fc{};
         fc.modpid = im->modpid;
         fc.modpid_len = im->modpid_len;
+        fc.lit_entries = im->lit_entries;
+        fc.lit_arena = im->lit_arena;
         for (const auto& rr : recs) {
             if (n + 4096 > sizeof buf) {
                 if (!write_batch(im, buf, n)) return false;
@@ -1417,6 +1490,49 @@ void WireLog::refill_seq(WireLogThreadCtx* ctx) noexcept {
     ctx->seq_end = base + 64;
 }
 
+uint16_t WireLog::register_lit(WireLogThreadCtx* ctx, LogLit s) noexcept {
+    WireLogImpl* im = (ctx && ctx->owner) ? ctx->owner->impl_ : nullptr;
+    uint16_t id = kWireLitInline;
+    if (im && im->lit_entries && im->lit_arena && im->lit_hdr && s.p && s.hash != 0 &&
+        s.len <= kWireLitMaxLen) {
+        while (im->lit_lock.exchange(1, std::memory_order_acquire) != 0) cpu_relax();
+        WireLitEntry* entries = im->lit_entries;
+        for (uint32_t i = 0; i < kWireLitSlots; ++i) {
+            const uint32_t idx = static_cast<uint32_t>(s.hash + i) & (kWireLitSlots - 1u);
+            WireLitEntry& e = entries[idx];
+            const uint64_t h = __atomic_load_n(&e.hash, __ATOMIC_ACQUIRE);
+            if (h == 0) {
+                const uint32_t used = im->lit_hdr->arena_used;
+                if (used + s.len <= kWireLitArenaBytes) {
+                    if (s.len) std::memcpy(im->lit_arena + used, s.p, s.len);
+                    e.off = used;
+                    e.len = static_cast<uint16_t>(s.len);
+                    e.flags = 0;
+                    im->lit_hdr->arena_used = used + s.len;
+                    im->lit_hdr->count = im->lit_hdr->count + 1;
+                    // Publish the entry only after its arena bytes and header
+                    // accounting are in place, so a crash can waste arena space
+                    // but can never expose a reference to overwritten text.
+                    __atomic_store_n(&e.hash, s.hash, __ATOMIC_RELEASE);
+                    id = static_cast<uint16_t>(idx);
+                }
+                break;
+            }
+            if (h == s.hash && e.len == s.len && std::memcmp(im->lit_arena + e.off, s.p, s.len) == 0) {
+                id = static_cast<uint16_t>(idx);
+                break;
+            }
+        }
+        im->lit_lock.store(0, std::memory_order_release);
+    }
+    if (ctx) {
+        WireLitCacheEnt& ce = ctx->lit_cache[static_cast<uint32_t>(s.hash) & (kWireLitCacheSize - 1u)];
+        ce.hash = s.hash;
+        ce.id = id;
+    }
+    return id;
+}
+
 WireLogThreadCtx* wire_attach_ctx(WireLog* log) noexcept {
     WireLogImpl* im = log->impl_;
     if (unlikely(!im || !im->hot.shards)) return nullptr;
@@ -1466,6 +1582,9 @@ WireLogThreadCtx* wire_attach_ctx(WireLog* log) noexcept {
         c.head_cache = wire_load_rlx(&c.meta->head);
         c.seq_next = 0;
         c.seq_end = 0;
+        c.notify_count = 0;
+        c.notify_pad = 0;
+        std::memset(c.lit_cache, 0, sizeof c.lit_cache);
         im->hot.active_mask.fetch_or(1u << c.shard, std::memory_order_relaxed);
     }
     tls.gen = log->gen_;
@@ -1478,23 +1597,22 @@ WireLogThreadCtx* wire_attach_ctx(WireLog* log) noexcept {
 bool wire_enqueue_slow(WireLog* log, WireLogThreadCtx* ctx, PackedLine& rec, bool high) noexcept {
     WireLogImpl* im = log->impl_;
     if (unlikely(!im || !ctx)) return false;
-    if (unlikely(ctx->seq_next >= ctx->seq_end)) WireLog::refill_seq(ctx);
-    rec.seq = ctx->seq_next++;
-    rec.checksum = wire_record_crc(&rec);
     const uint32_t used = rec.used;
-    const uint32_t size = 40u + ((used + 7u) & ~7u);
+    const uint32_t size = wire_entry_size(used);
     uint64_t new_tail = 0;
     if (high) {
         WireLogShardMeta* hm = &im->hot.shards[kWireHighShard];
         uint8_t* hd = shard_data(im, kWireHighShard);
         if (wire_push_mpsc(hm, hd, rec, size, new_tail)) {
             __atomic_fetch_add(&hm->published, 1ull, __ATOMIC_RELAXED);
+            wire_store_rel(&hm->notify, new_tail);
             if (im->hot.sleeping.load(std::memory_order_relaxed) != 0) wire_notify(log);
             return true;
         }
         if (wire_push_mpsc(ctx->meta, ctx->data, rec, size, new_tail)) {
             __atomic_fetch_add(&ctx->meta->published, 1ull, __ATOMIC_RELAXED);
             if (ctx->exclusive) ctx->tail = new_tail;
+            wire_store_rel(&ctx->meta->notify, new_tail);
             if (im->hot.sleeping.load(std::memory_order_relaxed) != 0) wire_notify(log);
             return true;
         }
@@ -1504,6 +1622,8 @@ bool wire_enqueue_slow(WireLog* log, WireLogThreadCtx* ctx, PackedLine& rec, boo
     if (wire_push_mpsc(ctx->meta, ctx->data, rec, size, new_tail)) {
         __atomic_fetch_add(&ctx->meta->published, 1ull, __ATOMIC_RELAXED);
         if (ctx->exclusive) ctx->tail = new_tail;
+        ctx->notify_count = 0;
+        wire_store_rel(&ctx->meta->notify, new_tail);
         if (im->hot.sleeping.load(std::memory_order_relaxed) != 0) wire_notify(log);
         return true;
     }
@@ -1579,6 +1699,17 @@ WireLog::WireLog(const char* path, int min_level, int mode, const char* module, 
         if (map_recovery(im, ro)) {
             im->hot.shards = reinterpret_cast<WireLogShardMeta*>(static_cast<char*>(ro.map) + kRecOffShards);
             im->hot.data = static_cast<uint8_t*>(ro.map) + kRecOffData;
+            uint8_t* base = static_cast<uint8_t*>(ro.map);
+            im->lit_hdr = reinterpret_cast<WireLitHeader*>(base + kRecLitOff);
+            im->lit_entries = reinterpret_cast<WireLitEntry*>(base + kRecLitOff + sizeof(WireLitHeader));
+            im->lit_arena = base + kRecLitOff + sizeof(WireLitHeader) +
+                            static_cast<std::size_t>(kWireLitSlots) * sizeof(WireLitEntry);
+            if (im->lit_hdr->magic != kWireLitMagic) {
+                std::memset(im->lit_hdr, 0, kRecLitBytes);
+                im->lit_hdr->magic = kWireLitMagic;
+            }
+            im->fmt.lit_entries = im->lit_entries;
+            im->fmt.lit_arena = im->lit_arena;
             uint64_t skipped = 0;
             uint32_t prior_pid = 0;
             if (replay_recovery(im, ro, skipped, prior_pid)) {
@@ -1603,6 +1734,24 @@ WireLog::WireLog(const char* path, int min_level, int mode, const char* module, 
         im->region = raw;
         im->hot.shards = reinterpret_cast<WireLogShardMeta*>(static_cast<char*>(raw) + kRecOffShards);
         im->hot.data = static_cast<uint8_t*>(raw) + kRecOffData;
+    }
+    {
+        uint8_t* base = static_cast<uint8_t*>(im->region);
+        im->lit_hdr = reinterpret_cast<WireLitHeader*>(base + kRecLitOff);
+        im->lit_entries = reinterpret_cast<WireLitEntry*>(base + kRecLitOff + sizeof(WireLitHeader));
+        im->lit_arena = base + kRecLitOff + sizeof(WireLitHeader) +
+                        static_cast<std::size_t>(kWireLitSlots) * sizeof(WireLitEntry);
+        if (im->lit_hdr->magic != kWireLitMagic) {
+            std::memset(im->lit_hdr, 0, kRecLitBytes);
+            im->lit_hdr->magic = kWireLitMagic;
+            im->lit_hdr->count = 0;
+            im->lit_hdr->arena_used = 0;
+        }
+        im->fmt.lit_entries = im->lit_entries;
+        im->fmt.lit_arena = im->lit_arena;
+        for (uint32_t i = 0; i < kWireShards; ++i) {
+            im->hot.shards[i].notify = im->hot.shards[i].head;
+        }
     }
     if (create_wake_fd(im) != 0) {
         im->wake_fd = -1;

@@ -174,6 +174,16 @@ public:
         return 1;
     }
 
+    // Single-reader tag-mode zero-copy receive: verifies publication and
+    // returns the body in place. The caller must finish using the body before
+    // acking the slot, since the producer cannot recycle it before the ack.
+    PITLANE_HOT PITLANE_INLINE int poll_single_view(uint64_t pos, const T*& out) const noexcept {
+        const Slot& s = slots_[pos & mask_];
+        if (unlikely(s.state.load(std::memory_order_acquire) != pos + 1u)) return -1;
+        out = &s.body;
+        return 1;
+    }
+
     // Returns a pointer to the published body without copying. Valid until the slot is reused.
     PITLANE_HOT PITLANE_INLINE const T* view(uint64_t pos, unsigned reader, bool* fresh) const noexcept {
         if (unlikely(reader >= 64u)) return nullptr;

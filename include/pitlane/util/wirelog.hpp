@@ -31,6 +31,8 @@ namespace pitlane {
 struct LogLit {
     const char* p{nullptr};
     uint32_t len{0};
+    uint32_t reserved{0};
+    uint64_t hash{0};  // compile-time FNV-1a; 0 means inline-only runtime literal
 };
 
 template <std::size_t N>
@@ -41,12 +43,22 @@ constexpr uint32_t lit_len(const char (&s)[N]) noexcept {
     return static_cast<uint32_t>(N - 1);
 }
 
+constexpr uint64_t lit_hash(const char* p, uint32_t len) noexcept {
+    uint64_t h = 1469598103934665603ull;
+    for (uint32_t i = 0; i < len; ++i) {
+        h ^= static_cast<uint8_t>(p[i]);
+        h *= 1099511628211ull;
+    }
+    return h == 0 ? 1ull : h;
+}
+
 template <std::size_t N>
 PITLANE_INLINE constexpr LogLit lit(const char (&s)[N]) noexcept {
-    return LogLit{s, lit_len(s)};
+    const uint32_t len = lit_len(s);
+    return LogLit{s, len, 0u, lit_hash(s, len)};
 }
-PITLANE_INLINE LogLit lit(const char* p) noexcept {
-    return LogLit{p, p ? static_cast<uint32_t>(std::strlen(p)) : 0u};
+PITLANE_INLINE LogLit lit_cstr(const char* p) noexcept {
+    return LogLit{p, p ? static_cast<uint32_t>(std::strlen(p)) : 0u, 0u, 0ull};
 }
 
 // Event timestamp and thread id are captured by the producer before enqueueing;
@@ -56,30 +68,32 @@ PITLANE_INLINE LogLit lit(const char* p) noexcept {
 // bytes actually used instead of the whole 512-byte payload capacity.
 struct PackedLine {
     static constexpr uint16_t Cap = 512;
-    uint16_t used;
-    uint8_t nargs;
-    uint8_t level;
-    uint8_t ok;
-    uint8_t pad;
-    uint16_t pad2;
+    static constexpr uint16_t kHeader = 28;
     int64_t ts_ns;
     uint64_t seq;
     uint32_t tid;
     uint32_t checksum;
+    uint16_t used;
+    uint8_t nargs;
+    // flags: bits 0-1 level, bit 2 ok, bit 3 raw TSC timestamp
+    uint8_t flags;
     uint8_t b[Cap];  // deliberately not zero-initialized: only [0, used) is ever read
-    static constexpr uint16_t kHeader = 32;
+
+    PITLANE_INLINE bool is_ok() const noexcept { return (flags & 4u) != 0; }
+    PITLANE_INLINE void clear_ok() noexcept { flags = static_cast<uint8_t>(flags & ~4u); }
+    PITLANE_INLINE uint8_t level_val() const noexcept { return static_cast<uint8_t>(flags & 3u); }
+    PITLANE_INLINE bool raw_tsc() const noexcept { return (flags & 8u) != 0; }
+    PITLANE_INLINE void set_raw_tsc(bool v) noexcept {
+        if (v) flags = static_cast<uint8_t>(flags | 8u);
+        else flags = static_cast<uint8_t>(flags & ~8u);
+    }
 
     PITLANE_INLINE void init(uint8_t lvl, int64_t ts, uint32_t thread_id) noexcept {
-        used = 0;
-        nargs = 0;
-        level = lvl;
-        ok = 1;
-        pad = 0;
-        pad2 = 0;
-        ts_ns = ts;
-        seq = 0;
-        tid = thread_id;
+        const uint32_t f = (static_cast<uint32_t>(lvl & 3u) | 4u) << 24;
+        std::memcpy(&used, &f, sizeof f);
         checksum = 0;
+        tid = thread_id;
+        ts_ns = ts;
     }
 
     template <class T>
@@ -104,7 +118,7 @@ struct PackedLine {
             append(3, &x, sizeof x);
         } else if constexpr (std::is_floating_point<D>::value) {
             double x = static_cast<double>(v);
-            append(4, &x, sizeof x);
+            append(8, &x, sizeof x);
         } else {
             static_assert(sizeof(D) == 0, "unsupported wire type");
         }
@@ -112,43 +126,68 @@ struct PackedLine {
 
     PITLANE_INLINE void put(LogLit s) noexcept { append_lit(s); }
 
+    PITLANE_INLINE void append_lit_ref(uint16_t id) noexcept {
+        if (unlikely(!is_ok() || used + 2u > Cap)) {
+            clear_ok();
+            return;
+        }
+        b[used] = static_cast<uint8_t>(0x80u | ((id >> 8) & 0x03u));
+        b[used + 1] = static_cast<uint8_t>(id & 0xFFu);
+        used = static_cast<uint16_t>(used + 2u);
+        ++nargs;
+    }
+
     PITLANE_INLINE void put(const char* s) noexcept {
         if (!s) s = "";
-        append_str(6, s, static_cast<uint32_t>(std::strlen(s)));
+        append_str(s, static_cast<uint32_t>(std::strlen(s)));
     }
 
     PITLANE_INLINE void put(char* s) noexcept { put(static_cast<const char*>(s)); }
 
 private:
     PITLANE_INLINE void append(uint8_t tag, const void* src, std::size_t n) noexcept {
-        if (unlikely(!ok || used + 1 + n > Cap)) {
-            ok = 0;
+        if (unlikely(!is_ok() || used + 1u + n > Cap)) {
+            clear_ok();
             return;
         }
         b[used] = tag;
         std::memcpy(b + used + 1, src, n);
-        used = static_cast<uint16_t>(used + 1 + n);
+        used = static_cast<uint16_t>(used + 1u + n);
         ++nargs;
     }
 
-    PITLANE_INLINE void append_lit(LogLit s) noexcept {
-        append_str(5, s.p, s.len);
-    }
+    PITLANE_INLINE void append_lit(LogLit s) noexcept { append_str(s.p, s.len); }
 
-    PITLANE_INLINE void append_str(uint8_t tag, const char* s, uint32_t len) noexcept {
-        if (unlikely(!ok || used + 3u + len > Cap)) {
-            ok = 0;
-            return;
+    PITLANE_INLINE void append_str(const char* s, uint32_t len) noexcept {
+        if (len <= 63u) {
+            if (unlikely(!is_ok() || used + 1u + len > Cap)) {
+                clear_ok();
+                return;
+            }
+            b[used] = static_cast<uint8_t>(0x40u | len);
+            if (len) std::memcpy(b + used + 1, s, len);
+            used = static_cast<uint16_t>(used + 1u + len);
+        } else {
+            if (unlikely(!is_ok() || used + 3u + len > Cap)) {
+                clear_ok();
+                return;
+            }
+            b[used] = 9;
+            const uint16_t l = static_cast<uint16_t>(len);
+            std::memcpy(b + used + 1, &l, sizeof l);
+            if (l) std::memcpy(b + used + 3, s, l);
+            used = static_cast<uint16_t>(used + 3u + l);
         }
-        b[used] = tag;
-        const uint16_t l = static_cast<uint16_t>(len);
-        std::memcpy(b + used + 1, &l, sizeof l);
-        if (l) std::memcpy(b + used + 3, s, l);
-        used = static_cast<uint16_t>(used + 3u + l);
         ++nargs;
     }
 };
 
+PITLANE_INLINE constexpr uint32_t wire_entry_size(uint32_t used) noexcept {
+    return 8u + ((PackedLine::kHeader + used + 7u) & ~7u);
+}
+static_assert(offsetof(PackedLine, used) == 24 && offsetof(PackedLine, nargs) == 26 &&
+                  offsetof(PackedLine, flags) == 27,
+              "PackedLine tail header layout");
 static_assert(offsetof(PackedLine, b) == PackedLine::kHeader, "PackedLine header layout");
 static_assert(sizeof(PackedLine) == 544, "PackedLine size");
 
@@ -255,7 +294,8 @@ struct alignas(kCacheLine) WireLogShardMeta {
     uint64_t pad0[6];
     uint64_t head;
     uint64_t pad1[7];
-    uint64_t pad2[8];
+    uint64_t notify;  // tail position announced to the backend every few records
+    uint64_t pad2[7];
 };
 static_assert(sizeof(WireLogShardMeta) == 3 * kCacheLine, "shard meta layout");
 
@@ -264,8 +304,36 @@ inline constexpr uint32_t kWireHighShard = 16;
 inline constexpr uint32_t kWireOverflowShard = 17;
 inline constexpr uint32_t kWireShards = 18;
 inline constexpr uint32_t kWireShardBytes = 256u * 1024u;
-inline constexpr uint32_t kWireMaxRecord = 552;  // 8 stamp + 32 header + 512 payload
+inline constexpr uint32_t kWireMaxRecord = 552;  // 8 stamp + 28 header + 512 payload, padded to 8
 inline constexpr uint32_t kWireSlots = 64;
+
+// Interned literal table persisted in the recovery sidecar. Records reference
+// compile-time literals by a 16-bit id instead of copying their text into
+// every ring entry, which keeps the hot-path record small while recovery in a
+// new process still resolves the original text.
+inline constexpr uint32_t kWireLitSlots = 1024;
+inline constexpr uint32_t kWireLitArenaBytes = 240u * 1024u;
+inline constexpr uint32_t kWireLitMaxLen = 128;
+inline constexpr uint32_t kWireLitCacheSize = 16;
+inline constexpr uint16_t kWireLitInline = 0xFFFFu;
+inline constexpr uint32_t kWireLitMagic = 0x574c4c54u;  // WLLT
+
+struct WireLitEntry {
+    uint64_t hash;
+    uint32_t off;
+    uint16_t len;
+    uint16_t flags;
+};
+static_assert(sizeof(WireLitEntry) == 16, "literal entry layout");
+
+struct alignas(kCacheLine) WireLitHeader {
+    uint32_t magic;
+    uint32_t count;
+    uint32_t arena_used;
+    uint32_t reserved;
+    uint64_t pad[6];
+};
+static_assert(sizeof(WireLitHeader) == kCacheLine, "literal header layout");
 
 PITLANE_INLINE uint64_t wire_load_acq(const uint64_t* p) noexcept {
     return __atomic_load_n(p, __ATOMIC_ACQUIRE);
@@ -342,7 +410,10 @@ PITLANE_INLINE uint32_t wire_crc_update(uint32_t crc, const void* data, std::siz
 
 PITLANE_INLINE uint32_t wire_record_crc(const PackedLine* rec) noexcept {
     const uint8_t* h = reinterpret_cast<const uint8_t*>(rec);
-    uint32_t crc = wire_crc_update(0u, h, 28u);
+    // Header layout: ts/seq/tid/checksum/used/nargs/flags; skip checksum bytes
+    // (offset 20..23) so the checksum field itself is not part of the digest.
+    uint32_t crc = wire_crc_update(0u, h, 20u);
+    crc = wire_crc_update(crc, h + 24, 4u);
     return wire_crc_update(crc, rec->b, rec->used <= PackedLine::Cap ? rec->used : PackedLine::Cap);
 }
 
@@ -350,7 +421,7 @@ PITLANE_INLINE uint32_t wire_record_crc(const PackedLine* rec) noexcept {
 // entry padding. Both sides are sized for the padded length, so the copy never
 // touches the next entry and avoids a libc memcpy call on the hot path.
 PITLANE_INLINE void wire_copy_record(uint8_t* dst, const PackedLine& src, uint32_t used) noexcept {
-    const uint32_t n = 32u + ((used + 7u) & ~7u);
+    const uint32_t n = (PackedLine::kHeader + used + 7u) & ~7u;
     const uint8_t* s = reinterpret_cast<const uint8_t*>(&src);
 #if defined(__AVX2__) && defined(__x86_64__)
     uint32_t off = 0;
@@ -382,6 +453,12 @@ PITLANE_INLINE void wire_copy_record(uint8_t* dst, const PackedLine& src, uint32
 class WireLog;
 struct WireLogImpl;
 
+struct WireLitCacheEnt {
+    uint64_t hash;
+    uint32_t id;
+    uint32_t pad;
+};
+
 struct WireLogThreadCtx {
     WireLog* owner;
     uint64_t gen;
@@ -400,6 +477,9 @@ struct WireLogThreadCtx {
     std::atomic<uint64_t>* high_dropped;
     std::atomic<uint64_t>* next_seq;
     std::atomic<uint8_t>* sleeping;
+    uint32_t notify_count;
+    uint32_t notify_pad;
+    WireLitCacheEnt lit_cache[kWireLitCacheSize];
 };
 
 struct WireLogTls {
@@ -523,18 +603,26 @@ private:
         const uint8_t lvl = static_cast<uint8_t>(level < 0 ? 0 : (level > 255 ? 255 : level));
         PackedLine rec;
         rec.init(lvl, ts, ctx->tid);
-        rec.pad = raw_tsc;
-        (rec.put(xs), ...);
-        if (unlikely(!rec.ok)) {
+        rec.set_raw_tsc(raw_tsc != 0);
+        (put_arg(rec, ctx, xs), ...);
+        if (unlikely(!rec.is_ok())) {
             note_drop(ctx, level <= 1);
             return false;
         }
-        if (unlikely(level <= 1 || ctx->shared_shard != 0)) return wire_enqueue_slow(this, ctx, rec, level <= 1);
+        if (unlikely(level <= 1 || ctx->shared_shard != 0)) {
+            // Slow/priority lanes are rare: pay the CRC32C here so warning and
+            // error records stay checksummed even if the process crashes before
+            // the backend drains them. The normal fast path defers CRC32C to
+            // the backend and keeps checksum == 0 in the ring.
+            if (unlikely(ctx->seq_next >= ctx->seq_end)) refill_seq(ctx);
+            rec.seq = ctx->seq_next++;
+            rec.checksum = wire_record_crc(&rec);
+            return wire_enqueue_slow(this, ctx, rec, level <= 1);
+        }
         if (unlikely(ctx->seq_next >= ctx->seq_end)) refill_seq(ctx);
         rec.seq = ctx->seq_next++;
-        rec.checksum = wire_record_crc(&rec);
         const uint32_t used = rec.used;
-        const uint32_t size = 40u + ((used + 7u) & ~7u);
+        const uint32_t size = wire_entry_size(used);
         WireLogShardMeta* meta = ctx->meta;
         uint64_t tail = ctx->tail;
         uint64_t head = ctx->head_cache;
@@ -565,10 +653,40 @@ private:
         wire_store_rel(&meta->tail, tail + size);
         ctx->tail = tail + size;
         wire_store_rlx(&meta->published, wire_load_rlx(&meta->published) + 1);
+        const uint32_t nc = ctx->notify_count + 1u;
+        if (unlikely(nc >= 8u)) {
+            ctx->notify_count = 0;
+            wire_store_rel(&meta->notify, tail + size);
+        } else {
+            ctx->notify_count = nc;
+        }
         if (unlikely(ctx->sleeping->load(std::memory_order_seq_cst) != 0)) wire_notify(this);
         return true;
     }
 
+    PITLANE_INLINE void put_arg(PackedLine& rec, WireLogThreadCtx* ctx, LogLit v) noexcept {
+        if (v.hash != 0 && rec.is_ok()) {
+            WireLitCacheEnt& e = ctx->lit_cache[static_cast<uint32_t>(v.hash) & (kWireLitCacheSize - 1u)];
+            if (likely(e.hash == v.hash)) {
+                if (likely(e.id != kWireLitInline)) rec.append_lit_ref(static_cast<uint16_t>(e.id));
+                else rec.put(v);
+                return;
+            }
+            const uint16_t id = register_lit(ctx, v);
+            if (id != kWireLitInline) {
+                rec.append_lit_ref(id);
+                return;
+            }
+        }
+        rec.put(v);
+    }
+
+    template <class T>
+    PITLANE_INLINE void put_arg(PackedLine& rec, WireLogThreadCtx*, T v) noexcept {
+        rec.put(v);
+    }
+
+    static uint16_t register_lit(WireLogThreadCtx* ctx, LogLit s) noexcept;
     static PITLANE_NOINLINE void note_drop(WireLogThreadCtx* ctx, bool high) noexcept;
     static PITLANE_NOINLINE void refill_seq(WireLogThreadCtx* ctx) noexcept;
 

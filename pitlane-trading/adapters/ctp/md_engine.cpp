@@ -15,18 +15,18 @@ static_assert(kBookLevels == kMarketDepth && kBookLevels == kLadderRungs, "one t
 namespace {
 
 void say(WireLog* log, int level, const char* text) noexcept {
-    if (log) log->log(level, lit(text));
+    if (log) log->log(level, lit_cstr(text));
 }
 
 void say_i(WireLog* log, int level, const char* text, int v) noexcept {
-    if (log) log->log(level, lit(text), v);
+    if (log) log->log(level, lit_cstr(text), v);
 }
 
 void say_err(WireLog* log, const char* text, int id, const char* gbk) noexcept {
     char utf[320];
     utf[0] = 0;
     if (gbk && gbk[0] && !gbk_to_utf8(gbk, std::strlen(gbk), utf, sizeof utf)) std::snprintf(utf, sizeof utf, "%s", gbk);
-    if (log) log->log(0, lit(text), id, lit(" "), utf);
+    if (log) log->log(0, lit_cstr(text), id, lit(" "), utf);
 }
 
 int64_t now_us() noexcept {

@@ -902,7 +902,6 @@ inline int run_td_multi_role(const pitlane::Account& acct, const pitlane::tradin
                 ++print_cur;
             }
         };
-    pitlane::Intent order_buf{};
     // Trading gateways deduplicate approved orders by (tag, action). A retried
     // Submit after a leader change can append the same Intent twice; executing
     // it twice would double the broker fill and the clearing trade.
@@ -931,18 +930,21 @@ inline int run_td_multi_role(const pitlane::Account& acct, const pitlane::tradin
         worked = false;
         have_now = false;
         while (!stop->load(std::memory_order_acquire)) {
-            pitlane::Intent& in = order_buf;
+            pitlane::Intent order_fallback;
+            const pitlane::Intent* inp = nullptr;
             if (shard) {
-                if (shard->orders.poll_single(cur, in) < 0) break;
+                if (shard->orders.poll_single_view(cur, inp) < 0) break;
             } else {
-                const int st = order_poll(cur, in);
+                const int st = order_poll(cur, order_fallback);
                 if (st < 0) break;
                 if (st == 0) {
                     worked = true;
                     ++cur;
                     continue;
                 }
+                inp = &order_fallback;
             }
+            const pitlane::Intent& in = *inp;
             worked = true;
     #ifdef PITLANE_LATENCY_PROBES
                 if (static_cast<pitlane::Act>(in.act) == pitlane::Act::Enter &&

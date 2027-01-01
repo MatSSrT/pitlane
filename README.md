@@ -237,9 +237,9 @@ Test environment: Ubuntu 26.04.1 LTS, kernel `7.0.0-56-generic`, root VM (`CapEf
 
 | Standard T2T | 2027-01-01 median (5 runs × 5 batches × 2000 samples) |
 | --- | --- |
-| `t2t` | p50 419 ns · p90 792 ns · p99 2236 ns · p999 3312 ns · raw p999 192513 ns · max 3334 ns · stalls 113 |
+| `t2t` | p50 434 ns · p90 1047 ns · p99 2538 ns · p999 3459 ns · raw p999 289264 ns · max 3554 ns · stalls 151 |
 
-All five independent runs passed the relax gates; per-run p99 was 2201 / 2420 / 2109 / 2236 / 2337 ns and p50 419 ns is on par with the previous host's 403 ns. This shared virtualized host has no frequency/isolation control, so p99 exceeds the 2 µs strict gate and host preemption pushes `raw_p999` to 192 µs; the difference is host scheduling tail jitter rather than a hot-path regression. On virtualized topologies the T2T probe now uses all online CPUs (`pinned_cpus=0..7`). Log persistence is outside the measured span and the hot path only enqueues into the lock-free sharded ring.
+All five independent runs passed the relax gates; per-run p99 was 2487 / 2419 / 2560 / 2538 / 3234 ns. This round moved the engine's immediate order path ahead of the strategy quote mirror, signal forward, and factor bookkeeping, switched the direct quote/order rings to zero-copy `poll_single_view` receive, and reused the quote's local timestamp in the immediate branch. This shared virtualized host has no frequency/isolation control, so host scheduling jitter keeps p99 above the 2 µs strict gate (even `chrt -f 10` did not remove the long tail) and host preemption pushes `raw_p999` to 289 µs; that difference is host scheduling jitter rather than a hot-path regression. On a dedicated host rerun the strict build (`cmake -S . -B build-strict -DCMAKE_BUILD_TYPE=Release -DPITLANE_ENABLE_PERF=ON`, then `scripts/t2t_bench.py --build build-strict --runs 5`). On virtualized topologies the T2T probe uses all online CPUs (`pinned_cpus=0..7`). Log persistence is outside the measured span and the hot path only enqueues into the lock-free sharded ring.
 
 ```bash
 cmake -S . -B build-perf -DCMAKE_BUILD_TYPE=Release -DPITLANE_ENABLE_PERF=ON

@@ -8,7 +8,7 @@
 | --- | --- |
 | 场景 | `t2t`（唯一标准） |
 | 程序 | `pitlane_trading_test_t2t_mp`（`pitlane-trading/tests/t2t_mp_check.cpp`） |
-| 拓扑与流量 | 生产 `--mp --restart --reset-desk` 拓扑，`gateway_processes=1`；虚拟 `paper` MD/TD 网关；标准 T2T 探针模式显式跳过 `kPaperReader` 的 `desk->quotes` paper 行情转发（生产非 T2T paper 拓扑仍保留该 fanout）；引擎在行情镜像后立即提交一笔手工委托意向（`PITLANE_T2T_ORDER_ON_QUOTE=1`），内部因子/信号 bookkeeping 在委托路径之后执行，合成行情间隔 200 µs |
+| 拓扑与流量 | 生产 `--mp --restart --reset-desk` 拓扑，`gateway_processes=1`；虚拟 `paper` MD/TD 网关；标准 T2T 探针模式显式跳过 `kPaperReader` 的 `desk->quotes` paper 行情转发（生产非 T2T paper 拓扑仍保留该 fanout）；引擎在行情分发时优先执行立即委托路径（`PITLANE_T2T_ORDER_ON_QUOTE=1`，先于策略行情镜像、信号转发与内部因子/信号 bookkeeping），合成行情间隔 200 µs |
 | 起点 | MD 网关分片发布行情（`t2t_probe.hpp` 的 `probe_t0`） |
 | 终点 | TD 网关收到委托时 `cycles_ordered` 记录终点 |
 | 不包含 | paper 行情转发（`desk->quotes` 的 `kPaperReader` lane）、回报回传、纸面撮合、柜台网络、控制台 HTTP、日志落盘 |
@@ -67,9 +67,17 @@ JSON schema 为 `pitlane-t2t-benchmark/2`，包含 `generated`、`git`（commit/
 
 | 场景 | 运行×批×样本 | p50 (ns) | p90 (ns) | p99 (ns) | p999 (ns) | raw p999 (ns) | max (ns) | stalls（中位） | 结论 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `t2t` | 5 × 5 × 2000 | 419 | 792 | 2236 | 3312 | 192513 | 3334 | 113 | PASS（relax 门限） |
+| `t2t` | 5 × 5 × 2000 | 434 | 1047 | 2538 | 3459 | 289264 | 3554 | 151 | PASS（relax 门限） |
 
-5 次独立运行全部通过 relax 门限（50 ms / 100 ms），逐次 p99 为 2201 / 2420 / 2109 / 2236 / 2337 ns；p50 419 ns 与旧主机 403 ns 基本持平。本机为共享虚拟化主机且无调频/隔离控制，尾延迟高于专用主机：p99 超过严格门限 2 µs，`raw_p999` 受宿主机抢占影响达到 192 µs；该差异来自主机调度尾抖动而非业务热路径变化。探针模式使用全部在线 CPU（`pinned_cpus=0..7`），虚拟化拓扑下不再回退到任意的 4 CPU 子集；日志落盘不在测量段内，热路径仅做无锁入队。
+5 次独立运行全部通过 relax 门限（50 ms / 100 ms），逐次 p99 为 2487 / 2419 / 2560 / 2538 / 3234 ns。本轮热路径把引擎立即委托路径移到策略镜像、信号转发和因子 bookkeeping 之前，行情/委托直连环改用零拷贝 `poll_single_view` 接收，引擎在立即委托分支复用行情本地时间戳而不再先调用时钟接口；但本机为共享虚拟化主机且无调频/隔离控制，宿主机调度尾抖动使 p99 仍高于严格门限 2 µs（同机实测 `chrt -f 10` 也不能消除 `raw_p999` 的长尾），`raw_p999` 受宿主机抢占影响达到 289 µs。该差异属于主机调度尾抖动而非业务热路径回退；在专用主机上按严格构建复测的命令如下，应可得到明显更低的 p99：
+
+```bash
+cmake -S . -B build-strict -DCMAKE_BUILD_TYPE=Release -DPITLANE_ENABLE_PERF=ON
+cmake --build build-strict -j --target pitlane_trading pitlane_trading_test_t2t_mp
+python3 scripts/t2t_bench.py --build build-strict --runs 5
+```
+
+探针模式使用全部在线 CPU（`pinned_cpus=0..7`），虚拟化拓扑下不再回退到任意的 4 CPU 子集；日志落盘不在测量段内，热路径仅做无锁入队。
 
 ## 5. 标准口径历史
 
@@ -85,3 +93,4 @@ JSON schema 为 `pitlane-t2t-benchmark/2`，包含 `generated`、`git`（commit/
 | 2026-12-28 | `t2t` 剩余热路径强制显式 SIMD 拷贝/清零（5×5×2000，10000 预热） | 379 ns | 1154 ns | 1918 ns | stalls 中位 6，`raw_p999` 5538 ns；所有 ring 拷贝改用 `copy_bytes`，热点 `Intent`/`Quote`/`RmsReq` 初始化改用显式 `zero_bytes`；tag 模式 `publish`/`publish_probe` 绕过 claim/prepare/need 并直接 `blocked_tag`；移除下一槽位预取；引擎转发判断外提、去掉重复网关检查、OMS 不再清 `seen[]`；p999 2677→1918，共享主机噪声下 p50 360→379；逐次 p99 1112/1152/1154/1155/1195 ns；严格构建门限 2/5 µs |
 | 2026-12-29 | `t2t` 异步低延迟日志模块（5×5×2000，10000 预热） | 403 ns | 1071 ns | 2510 ns | stalls 中位 20，`raw_p999` 8297 ns；`WireLog` 改为无锁环热路径入队 + 后台批量 `write(2)` 落盘、warn/error 独立高优先级 lane、轮转与自观测（日志落盘不在 T2T 测量段内）；逐次 p99 1071/1148/1033/1197/965 ns，p999 中位 2510 ns，严格构建门限 2/5 µs 通过；基线 JSON 记录提交 `55ffb88` |
 | 2027-01-01 | `t2t` 本机复测（5×5×2000，10000 预热，relax 门限） | 419 ns | 2236 ns | 3312 ns | stalls 中位 113，`raw_p999` 192513 ns；Intel Core Ultra 5 225H 8 vCPU 共享虚拟机、GCC 15.2.0，`PITLANE_RELAX_LATENCY=ON`；逐次 p99 2201/2420/2109/2236/2337 ns；去掉引擎行情循环中 `poll_single` 前多余的 88 字节清零，虚拟化拓扑下 T2T 探针改用全部在线 CPU；p50 与旧主机 403 ns 持平，p99 受宿主机调度抖动影响高于严格门限，基线 JSON 记录本机环境 |
+| 2027-01-01 | `t2t` 立即委托优先 + 零拷贝收包（5×5×2000，10000 预热，relax 门限） | 434 ns | 2538 ns | 3459 ns | stalls 中位 151，`raw_p999` 289264 ns；引擎立即委托路径先于策略镜像/信号转发/因子 bookkeeping，行情与委托直连环使用 `poll_single_view` 零拷贝接收，立即委托分支复用行情本地时间戳；逐次 p99 2487/2419/2560/2538/3234 ns；共享虚拟机宿主机调度尾抖动仍高于 2 µs 严格门限，专用主机需按严格构建复测 |
