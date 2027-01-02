@@ -203,7 +203,7 @@ Parquet 后端由可选 Apache Arrow C++ 提供，CMake 选项 `PITLANE_PARQUET`
 
 `run/gateways.conf` 声明网关与模式，`run/accounts.conf` 把资金绑定到模式与网关，`run/instruments.conf` 描述标的、tick、乘数、费率、做空与 `gw` 绑定；`run/ops.conf` 保存端口、限额、风控阈值、策略/手工容量与风控规则，`run/` 下的 `products.conf`、`traders.conf`、`rates.conf`、`indicators.conf`、`roles.conf`、`blacklist.conf`、`app-versions.conf`、`risk-acct.conf` 等参考数据由运维页统一维护。手工单与策略共用 OMS/EMS/PMS/RMS，执行容量为启动期软容量（`basket_legs`、`basket_slots`、`algo_slots`、`algo_curve`、`cond_slots`、`chase_slots`、`netting_rows`），`reload` 保持容量不变。`strategies.conf` 每行定义 `id/acct/instrument/kind/window/sign/threshold_ppm/qty/cooldown_ms` 及模式；其余字段与配置语义见 `doc/API_CN.md` 与 `pitlane-trading/README_CN.md`。
 
-HTTP 服务使用单 `poll` 线程，每连接一请求，上限 8 KB；多系统外壳含登录页、系统胶囊与 17 个页签，系统页为统一运维墙，其余页签嵌入统一视图。核心接口：`/api/health`、`/api/login`、`/api/status`、`/api/system`、`/api/instruments`、`/api/accounts`、`/api/gateways`、`/api/gateway`、`/api/site`、`/api/order`、`/api/basket`、`/api/algo`、`/api/control`、`/api/strategy`、`/api/research`、`/api/releases`、`/api/backtest`、`/api/ledger`、`/api/clearing`（含 `pipeline`/`history`/`period`）、`/api/ah`、`/api/host/health`、`/api/alarms`、`/api/events`、`/api/series`、`/api/ticks`、`/api/history`、`/api/tape/*`、`/api/users`、`/api/user`；完整字段见 `doc/web-api_CN.md`。返回码：0 接受、1 格式错误、2 被阻断、3 被拒、4 环满、5 未知命令。
+HTTP 服务使用单 `poll` 线程，每连接一请求，上限 8 KB；多系统外壳含登录页、系统胶囊与 15 个页签（系统页加 14 个业务页签），系统页为统一运维墙，其余页签嵌入统一视图。核心接口：`/api/health`、`/api/login`、`/api/status`、`/api/system`、`/api/instruments`、`/api/accounts`、`/api/gateways`、`/api/gateway`、`/api/site`、`/api/order`、`/api/basket`、`/api/algo`、`/api/control`、`/api/strategy`、`/api/research`、`/api/releases`、`/api/backtest`、`/api/ledger`、`/api/clearing`（含 `pipeline`/`history`/`period`）、`/api/ah`、`/api/host/health`、`/api/alarms`、`/api/events`、`/api/series`、`/api/ticks`、`/api/history`、`/api/tape/*`、`/api/users`、`/api/user`；完整字段见 `doc/web-api_CN.md`。返回码：0 接受、1 格式错误、2 被阻断、3 被拒、4 环满、5 未知命令。
 
 纸面回放，并在 tape 结束后保持页面打开：
 
@@ -253,10 +253,10 @@ CTP 合约目录（`OnRspQryInstrument`）把 `Options`/`SpotOption` 映射为�
 - OMS 订单状态机：12,000 步 submit/ack/fill/cancel/confirm_cancel/expire/reject/amend 模型检查，对照独立参考订单模型逐字段比较（phase/filled/leaves/avg/version/review/venue 与去重 fill id 环）；覆盖非法转移、重复成交、超量成交封存、撤单后成交、版本号冲突与 amend 快照，并每步核对 `filled + leaves == qty` 及 active/size 不变量。
 - FactorEngine 因子引擎：Return/Momentum/Volatility/ZScore/Ema/Rsi/Ofi/Imbalance 8 类因子 × 400 步确定性样本/盘口流，与独立参考公式逐项比较 ready/value/stamp，覆盖整数截断、饱和与窗口预热。
 - 清算账本 `ClearingBook`：9,604 步有界穷举（7 种动作的 4 步序列：开仓/平仓/卖空/结算/入金/出金及最低佣金）与 700 步随机多品种/多币种全功能操作序列，对照独立参考模型逐项比较成交回报、FIFO 平今/平昨费用、卖空、多空持仓、费用/印花税、出入金/费用利息/份额申赎、公司行为（幂等、拆并股校验、空头送股拒绝、现金分红税）、结算与日终记录、终表全部字段与会计恒等式、NAV/回撤、成交/现金/日终环容量、对账（含仅 PMS 行）与 `ClearingBoard` 双缓冲；非法数量/价格/超额出金/扩股合并等拒绝不改变状态。
-- 清算任务板与联邦合并：`ClearTaskBoard` 800 步随机转移校验提交/启动/步骤/完成/取消/淘汰、槽位与流水线同步、状态域与容量；联邦清算页合并校验 155 个正常页与 37 个坏页的账户/合计守恒、`_sys`/`_sysName`/`_native_id` 标记保留原字段、失败页不改变已有结果，以及不同节点复用相同原生账户 id 时仍可区分。
-- 两组测试仍需配合 `trading_ctp`、`trading_option_exercise`、`trading_federation_clearing`、`ops`、`verify`、`trading_session_frontend` 回归。
+- 清算任务板与多系统合并：`ClearTaskBoard` 800 步随机转移校验提交、启动、步骤推进、完成、取消与淘汰，以及槽位、流水线和容量边界；多系统清算页合并校验 155 个正常页与 37 个坏页的账户/合计守恒、`_sys`/`_sysName`/`_native_id` 标记保留原字段、失败页不改变已有结果，以及不同节点复用相同原生账户 id 时仍可区分。
+- 两组测试仍需与 `trading_ctp`、`trading_option_exercise`、`trading_federation_clearing`、`ops`、`verify`、`trading_session_frontend` 一起回归。
 
-**假设与边界**：验证覆盖控制面校验、引擎路由、共享日志、期权类别判定、RMS 规则、订单簿数据结构不变量、两类共享环、清算账本/任务板/联邦合并的有界操作序列；清算模型的并发内存序、真实跨主机网络/文件系统与柜台适配器具体字段编码由原子操作、跨地址集成测试、双 7x24 实盘 API/浏览器控制台审计和 CTP/XTP SimNow 联调覆盖（2026-12-28：XTP 12 笔 + CTP 2 笔真实成交的统一清算、跨非回环地址远端、浏览器 live 模式统一清算与远端出入金入账；以及 2026-12-23 `au2701C600` 行权/放弃流程）。柜台/交易所最终裁决、网络断连重连、多线程/多进程内存序与并发交错不在当前模型内，由原子操作、压力测试、sanitizer 和真实联调覆盖。运行命令：`./build/pitlane_trading_test_option_exercise`、`./build/pitlane_trading_test_formal_verify`。
+**假设与边界**：验证覆盖控制面校验、引擎路由、共享日志、期权类别判定、RMS 规则、订单簿数据结构不变量、两类共享环、清算账本/任务板/多系统合并的有界操作序列；清算模型的并发内存序、真实跨主机网络/文件系统与柜台适配器具体字段编码由原子操作、跨地址集成测试、双 7x24 实盘 API/浏览器控制台审计和 CTP/XTP SimNow 联调覆盖（2026-12-28：XTP 12 笔 + CTP 2 笔真实成交的统一清算、跨非回环地址远端、浏览器 live 模式统一清算与远端出入金入账；以及 2026-12-23 `au2701C600` 行权/放弃流程）。柜台/交易所最终裁决、网络断连重连、多线程/多进程内存序与并发交错不在当前模型内，由原子操作、压力测试、sanitizer 和真实联调覆盖。运行命令：`./build/pitlane_trading_test_option_exercise`、`./build/pitlane_trading_test_formal_verify`。
 
 ## 构建和安装
 
@@ -278,9 +278,9 @@ cd build && ctest --output-on-failure
 
 | 标准 T2T | 2027-01-02 中位数（5 次运行 × 5 批 × 2000 样本） |
 | --- | --- |
-| `t2t` | p50 309 ns · p90 522 ns · p99 1325 ns · p999 2192 ns · raw p999 118338 ns · max 2384 ns · stalls 62 |
+| `t2t` | p50 340 ns · p90 684 ns · p99 1766 ns · p999 2651 ns · raw p999 186980 ns · max 2751 ns · stalls 118 |
 
-5 次独立运行全部通过 relax 门限，逐次 p99 为 1469 / 1463 / 1325 / 1305 / 1300 ns，5 次均 ≤ 2 µs，中位 p99 为 1325 ns。T2T 路径沿用槽位布局优化轮次：大行情槽位把发布字、热字段前缀与探针时间戳放在同一行，小委托槽位保持消息体与发布字同处一行；生产者在发布后对下一槽位第二行做写意图预取；OMS 以单次哈希探测完成查重、插入、查找与删除；tag 生成避开本地时间与取模除法，资金预算在倍数为 1 时跳过除法。本轮在 tickcol、EMA、订单簿与日志环缓存行优化后于同一共享主机复测，p50 335→309 ns、p99 1880→1325 ns、p999 2617→2192 ns，5 次运行均低于 2 µs；宿主机抢占仍使 `raw_p999` 达到 118 µs（`max` 2384 ns）；专用主机上请用严格构建复测（`cmake -S . -B build-strict -DCMAKE_BUILD_TYPE=Release -DPITLANE_ENABLE_PERF=ON` 后运行 `scripts/t2t_bench.py --build build-strict --runs 5`）。T2T 探针在虚拟化拓扑下使用全部在线 CPU（`pinned_cpus=0..7`），日志落盘不参与测量（热路径仅做无锁分片入队）。
+5 次独立运行全部通过 relax 门限，逐次 p99 为 1698 / 1766 / 1769 / 1934 / 1759 ns，5 次均 ≤ 2 µs，中位 p99 为 1766 ns。T2T 路径沿用槽位布局优化轮次：大行情槽位把发布字、热字段前缀与探针时间戳放在同一行，小委托槽位保持消息体与发布字同处一行；生产者在发布后对下一槽位第二行做写意图预取；OMS 以单次哈希探测完成查重、插入、查找与删除；tag 生成避开本地时间与取模除法，资金预算在倍数为 1 时跳过除法。本轮在日志模块完成非核心设计取舍调整后于同一共享主机复测，p50 335→340 ns、p99 1880→1766 ns、p999 2617→2651 ns，5 次运行均低于 2 µs；宿主机抢占仍使 `raw_p999` 达到 187 µs（`max` 2751 ns）；专用主机上请用严格构建复测（`cmake -S . -B build-strict -DCMAKE_BUILD_TYPE=Release -DPITLANE_ENABLE_PERF=ON` 后运行 `scripts/t2t_bench.py --build build-strict --runs 5`）。T2T 探针在虚拟化拓扑下使用全部在线 CPU（`pinned_cpus=0..7`），日志落盘不参与测量（热路径仅做无锁分片入队）。
 
 ```bash
 cmake -S . -B build-perf -DCMAKE_BUILD_TYPE=Release -DPITLANE_ENABLE_PERF=ON
@@ -296,8 +296,8 @@ python3 scripts/t2t_bench.py --build build-perf --runs 5 --out doc/benchmarks/t2
 
 | 操作（10 万事件 + 20 万 query，5 次运行中位数） | p50 ns | p99 ns |
 | --- | ---: | ---: |
-| `mutation_all`（add/modify/cancel/trade） | 30 | 112 |
-| `query_all`（best/depth/metrics/level） | 35 | 139 |
+| `mutation_all`（add/modify/cancel/trade） | 39 | 113 |
+| `query_all`（best/depth/metrics/level） | 48 | 173 |
 
 ```bash
 cmake --build build -j --target pitlane_book_bench

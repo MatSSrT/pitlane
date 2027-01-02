@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>组帧、节奏和快照 — pitlane API</title>
+<title>分帧、节拍与快照 — pitlane API</title>
 <link rel="alternate" hreflang="en" href="../en/frames-pacing-and-snapshots.html"/>
 <link rel="stylesheet" href="../assets/style.css"/>
 </head>
@@ -15,12 +15,12 @@
       <a class="lang" href="../en/frames-pacing-and-snapshots.html" hreflang="en">English</a>
     </div>
     <nav>
-      <a href="index.html">概述</a><a href="架构.html">架构</a><a href="历史行情-parquet.html">历史行情 Parquet</a><a href="控制台截图.html">控制台截图</a><a href="启动配置.html">启动配置</a><a href="打开共享区.html">打开共享区</a><a href="标的-行情池-yard.html">标的 / 行情池（Yard）</a><a href="发布和读取.html">发布和读取</a><a href="运行会话循环.html">运行会话循环</a><a href="准备一笔委托.html">准备一笔委托</a><a href="纸面撮合.html">纸面撮合</a><a href="合约-信号和柜台.html">合约、信号和柜台</a><a href="辅助函数.html">辅助函数</a><a href="调用方自己保管的辅助函数.html">调用方自己保管的辅助函数</a><a href="组帧-节奏和快照.html" class="active">组帧、节奏和快照</a><a href="周期计数和定长低延迟表.html">周期计数和定长低延迟表</a><a href="一笔委托.html">一笔委托</a><a href="研究-以及调用方自己的决定.html">研究，以及调用方自己的决定</a><a href="价格窗口-槽池和两笔费用.html">价格窗口、槽池和两笔费用</a><a href="持久状态-快照与尾部证据.html">持久状态、快照与尾部证据</a><a href="因子网格-回测和策略实例.html">因子网格、回测和策略实例</a><a href="块存储-tape-与-c-abi.html">块存储 tape 与 C ABI</a><a href="账本行-控制回执-算法档位与柜台订单.html">账本行、控制回执、算法档位与柜台订单</a><a href="跨机共识.html">跨机共识</a><a href="网页控制台.html">网页控制台</a><a href="调用所在的头文件.html">调用所在的头文件</a>
+      <a href="index.html">概述</a><a href="架构.html">架构</a><a href="历史行情-parquet.html">历史行情 Parquet</a><a href="控制台截图.html">控制台截图</a><a href="启动配置.html">启动配置</a><a href="打开共享区.html">打开共享区</a><a href="标的与行情池-yard.html">标的与行情池（Yard）</a><a href="发布和读取.html">发布和读取</a><a href="运行会话循环.html">运行会话循环</a><a href="准备一笔委托.html">准备一笔委托</a><a href="纸面撮合.html">纸面撮合</a><a href="合约-信号和柜台.html">合约、信号和柜台</a><a href="辅助函数.html">辅助函数</a><a href="调用方自有的辅助函数.html">调用方自有的辅助函数</a><a href="分帧-节拍与快照.html" class="active">分帧、节拍与快照</a><a href="周期计数与定长低延迟表.html">周期计数与定长低延迟表</a><a href="一笔委托.html">一笔委托</a><a href="研究与调用方决策.html">研究与调用方决策</a><a href="价格窗口-槽池与两项费用.html">价格窗口、槽池与两项费用</a><a href="持久状态-快照与尾延迟证据.html">持久状态、快照与尾延迟证据</a><a href="因子网格-回测与策略实例.html">因子网格、回测与策略实例</a><a href="块存储-tape-与-c-abi.html">块存储（tape）与 C ABI</a><a href="账本行-控制回执-算法档位与柜台订单.html">账本行、控制回执、算法档位与柜台订单</a><a href="跨机共识.html">跨机共识</a><a href="网页控制台.html">网页控制台</a><a href="调用所在的头文件.html">调用所在的头文件</a>
     </nav>
   </aside>
   <main class="main">
     <div class="meta">从左侧打开一节</div>
-    <h1>组帧、节奏和快照</h1>
+    <h1>分帧、节拍与快照</h1>
 <p>这些调用不打开套接字，也不发单；字节、时钟与决策都留在调用方一侧。</p>
 <p><code>digest_of</code> 只覆盖传给它的字节。<code>Sum8</code> 为求和的低 8 位，<code>Crc16</code> 为 CRC-16/CCITT-FALSE，<code>Crc32</code> 为 ISO-HDLC 的 CRC-32。<code>digest_write</code> 将该值按小端写出。<code>StreamAsm&lt;Cap&gt;</code> 将字节追加到自己的缓冲，<code>Cap</code> 从 16 到 65536。<code>FrameSpec</code> 在 4 到 32 字节的头部中，按 <code>len_off</code> 处的小端长度读取正文。头部、正文和校验都到齐后，<code>pull</code> 才给出一帧。正文超过 <code>max_body</code>，或整帧放不进缓冲时，返回 <code>BadLen</code>，缓冲保持原样。校验不符时返回 <code>BadDig</code>，丢弃该帧，后面的字节保留。好帧留在缓冲开头，直到 <code>commit</code>；帧尚未取走时，<code>append</code> 失败。</p>
 <p><code>SeqGate&lt;Cap&gt;</code> 在旁路保留 2 到 64 个更晚的序号。<code>start</code> 设定下一个期望序号，0 会被拒绝。<code>live</code> 仅在序号正好接上时放行。出现空洞时记下缺失区间，并将更晚的序号停入旁路；落在当前空洞内的实时序号会被忽略。<code>replay</code> 只接受缺口中的下一个序号。缺口补齐后，连续的旁路序号一并放出；若旁路中还有更靠后的空洞，则再开一个新缺口。旁路已满或输出缓冲过短时，门的状态不变。该门不发送重传请求。</p>

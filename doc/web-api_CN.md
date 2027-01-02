@@ -249,7 +249,7 @@ RMS 的现金阀在柜台账本回报后以柜台的 `Available` 为准，并使
 
 `/api/risk/limits` 管理的是交易线程中的 Rms：手工单与策略子单都经它逐笔检查，`halt` 也在此处生效。直接写入 desk 环的委托被视为可信生产者，不经过 Rms，这是有意保留的分层；控制台可统一查看和下发限额，但不会改变这条边界。
 
-## 多系统联邦
+## 多系统联合
 
 多系统控制台由打开的控制台后端读取 `ops.conf` 同目录下的可选 `systems.conf`（模板 `conf/systems.conf.example`），每行描述一套独立交易系统：
 
@@ -265,7 +265,7 @@ system = <id> <name> <http-base-url> <live|test> [user=... password=...] [token=
 | `POST /api/federation/reload` | 网关 | 重新读取 `systems.conf`，返回 `{code:0,msg:"ok",systems:N}`；不重启控制台 |
 | `ANY /api/remote/<id>/api/...` | 按目标本地路由映射 | 把方法、路径、查询串与 JSON 请求体转发到远端系统；未知 id 返回 `404`，远端不可达/超时返回 `502`；远端状态码与响应体原样返回。权限映射与本地接口一致（例如 `GET /api/gateways` 需运维视图、`POST /api/gateway` 需网关、`POST /api/order` 需交易、`POST /api/control` 的 reload/stop 需网关、`action=cancel` 需交易，其余动作需风控控制） |
 
-清算同样提供联邦协调接口 `/api/federation/clearing*`：每套系统保留自己的清算账本，控制台后端把操作分发到本机与当前 live/test 登录模式的全部远端，合并行时追加 `_sys`、`_sysName`、`_native_id` 标记，并在 `systems[]` 与 `failed` 中保留每套系统状态，离线远端不会隐藏健康系统的结果：
+清算同样提供多系统联合协调接口 `/api/federation/clearing*`：每套系统保留自己的清算账本，控制台后端把操作分发到本机与当前 live/test 登录模式的全部远端，合并行时追加 `_sys`、`_sysName`、`_native_id` 标记，并在 `systems[]` 与 `failed` 中保留每套系统状态，离线远端不会隐藏健康系统的结果：
 
 | 接口 | 权限 | 说明 |
 | --- | --- | --- |

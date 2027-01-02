@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>周期计数和定长低延迟表 — pitlane API</title>
+<title>周期计数与定长低延迟表 — pitlane API</title>
 <link rel="alternate" hreflang="en" href="../en/cycles-and-fixed-low-latency-tables.html"/>
 <link rel="stylesheet" href="../assets/style.css"/>
 </head>
@@ -15,12 +15,12 @@
       <a class="lang" href="../en/cycles-and-fixed-low-latency-tables.html" hreflang="en">English</a>
     </div>
     <nav>
-      <a href="index.html">概述</a><a href="架构.html">架构</a><a href="历史行情-parquet.html">历史行情 Parquet</a><a href="控制台截图.html">控制台截图</a><a href="启动配置.html">启动配置</a><a href="打开共享区.html">打开共享区</a><a href="标的-行情池-yard.html">标的 / 行情池（Yard）</a><a href="发布和读取.html">发布和读取</a><a href="运行会话循环.html">运行会话循环</a><a href="准备一笔委托.html">准备一笔委托</a><a href="纸面撮合.html">纸面撮合</a><a href="合约-信号和柜台.html">合约、信号和柜台</a><a href="辅助函数.html">辅助函数</a><a href="调用方自己保管的辅助函数.html">调用方自己保管的辅助函数</a><a href="组帧-节奏和快照.html">组帧、节奏和快照</a><a href="周期计数和定长低延迟表.html" class="active">周期计数和定长低延迟表</a><a href="一笔委托.html">一笔委托</a><a href="研究-以及调用方自己的决定.html">研究，以及调用方自己的决定</a><a href="价格窗口-槽池和两笔费用.html">价格窗口、槽池和两笔费用</a><a href="持久状态-快照与尾部证据.html">持久状态、快照与尾部证据</a><a href="因子网格-回测和策略实例.html">因子网格、回测和策略实例</a><a href="块存储-tape-与-c-abi.html">块存储 tape 与 C ABI</a><a href="账本行-控制回执-算法档位与柜台订单.html">账本行、控制回执、算法档位与柜台订单</a><a href="跨机共识.html">跨机共识</a><a href="网页控制台.html">网页控制台</a><a href="调用所在的头文件.html">调用所在的头文件</a>
+      <a href="index.html">概述</a><a href="架构.html">架构</a><a href="历史行情-parquet.html">历史行情 Parquet</a><a href="控制台截图.html">控制台截图</a><a href="启动配置.html">启动配置</a><a href="打开共享区.html">打开共享区</a><a href="标的与行情池-yard.html">标的与行情池（Yard）</a><a href="发布和读取.html">发布和读取</a><a href="运行会话循环.html">运行会话循环</a><a href="准备一笔委托.html">准备一笔委托</a><a href="纸面撮合.html">纸面撮合</a><a href="合约-信号和柜台.html">合约、信号和柜台</a><a href="辅助函数.html">辅助函数</a><a href="调用方自有的辅助函数.html">调用方自有的辅助函数</a><a href="分帧-节拍与快照.html">分帧、节拍与快照</a><a href="周期计数与定长低延迟表.html" class="active">周期计数与定长低延迟表</a><a href="一笔委托.html">一笔委托</a><a href="研究与调用方决策.html">研究与调用方决策</a><a href="价格窗口-槽池与两项费用.html">价格窗口、槽池与两项费用</a><a href="持久状态-快照与尾延迟证据.html">持久状态、快照与尾延迟证据</a><a href="因子网格-回测与策略实例.html">因子网格、回测与策略实例</a><a href="块存储-tape-与-c-abi.html">块存储（tape）与 C ABI</a><a href="账本行-控制回执-算法档位与柜台订单.html">账本行、控制回执、算法档位与柜台订单</a><a href="跨机共识.html">跨机共识</a><a href="网页控制台.html">网页控制台</a><a href="调用所在的头文件.html">调用所在的头文件</a>
     </nav>
   </aside>
   <main class="main">
     <div class="meta">从左侧打开一节</div>
-    <h1>周期计数和定长低延迟表</h1>
+    <h1>周期计数与定长低延迟表</h1>
 <p>这些调用不打开套接字、不发单，也不启动线程；存储及推进它的线程均由调用方持有。</p>
 <p><code>cycles_read</code> 读取周期计数；<code>cycles_ordered</code> 等待前面的指令完成后再读。终点早于起点时，<code>cycle_gap</code> 失败。<code>load_fence</code>、<code>compiler_fence</code>、<code>cpu_relax</code> 和 <code>keep</code> 置于一次测量的两侧。<code>SpinWait</code> 为低延迟轮询提供紧凑自旋与 <code>PAUSE</code> 退避：前 <code>kTightSpins</code> 次 <code>relax()</code> 只增加计数，持续等待后调用 <code>cpu_relax()</code>，<code>reset()</code> 清零计数。<code>CycleProbe::arm</code> 指定要丢弃的预热次数；<code>begin</code> 先加栅栏再读取。<code>end</code> 返回 1 表示保留该样本，返回 0 表示仍在预热，返回 -1 表示读取失败或计数倒退。</p>
 <p><code>UsSlot</code> 独占一条缓存行。<code>us_store</code> 以 release 语义写入微秒数，<code>us_load</code> 以 acquire 语义读取。该槽由调用方写入。探针开启期间，库不读取时钟。</p>

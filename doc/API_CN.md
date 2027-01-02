@@ -101,7 +101,7 @@ if (!desk) return 1;
 
 `desk->clock_us` 是会话时钟，单位为微秒；`DeskLoop::beat` 会把当次传入的时间写入此处。
 
-## 标的 / 行情池（Yard）
+## 标的与行情池（Yard）
 
 `Yard` 是独立的启动期映射（魔数 `PITYARD2`，布局 `kYardVersion` 2），用于存放启动期定长的池：稠密标的，行情/委托/成交/重建/混合通道，以及 `YardFacts` / `YardHours` 表。默认量级为标的/行情 15 万×256、order/trade 10×32768、rebuild 10×128、mix 10×32768、facts 35000、hours 500。`yard_open` 一次性定长；claim / bind / publish / latest 热路径不分配。池满即失败关闭。命名沿用 pitlane 自有前缀（`YardTick`、`YardPrint`、`YardFacts`、`YardHours`）。
 
@@ -154,7 +154,7 @@ if (desk->intents.at(0, pitlane::kLoopReader, got, &fresh) && fresh) {
 }
 ```
 
-`Intent::off` 取 `Open 0`、`Close 1`、`ForceClose 2`、`CloseToday 3`、`CloseYday 4`、`ForceOff 5`、`LocalForceClose 6` 七个码（编号与 CTP 一致），用于决定这笔子单是开仓还是平仓；它占用记录原本预留的字节，`Intent` 仍为 56 字节。强平原因写在 `Intent::force_reason`（适配器自定义原因码，CTP 使用 `THOST_FTDC_FCC_*`），并经由回报的 `Report::cause` 带回。`Report` 为 64 字节。`ManualBook::direct` 接受开平参数；篮子与 T0 子单在方向减少净仓时标记为 `Close` 并截断到可平数量，普通平仓则由柜台解析出的开平规则归一化。`Intent`、`Report` 和 `Quote` 定义在 `desk/types.hpp`。`FanRing` 槽位把消息体放在发布字之前，56 字节的 `Intent` 与发布字共用一条热缓存行；未使用读者掩码的环采用位置标记确认，发布路径不再写 ack/need 缓存行；`view` 可单次检查发布字并返回槽内指针，避免整条拷贝。`Intent::hedge` 用于选择投机、套利、套保或备兑。其余槽类型——`AlgoJob`、`AlgoRung`、`ControlNote`、`ControlAck`、`ExecNote`、`ExtOrder`、`LedgerAssetNote`、`LedgerPositionNote`、`Pulse`、`TapePrint`、`QueryNote`、`SubNote`、`SigNote`、`MktNote`、`MboNote`、`PackageNote`、`LogNote`——定义在 `desk/wire.hpp`。`MboNote` 是逐单行情通道：行情网关把它发布到广播环 `mbo`，每个策略席位用自己的游标排空并应用到本地 `OrderBook`；序号缺口表示需要重新加载该标的的快照。`publish_exec` 发布行权（kind 1）或放弃行权（kind 2）请求，`TdEngine` 将其交给 `TdClient::exercise`。比这些槽更大的数据由调用方放在自己的环上，类型为 `Parcel<Bytes>`；长度大于 `Bytes` 时，`publish_parcel` 失败。热路径可用 `desk_log_publish` 写入 `LogNote`，再由冷路径排空 `logs` 环。`WireLog` 是进程日志：`log`/`log_at` 将一行打包成 28 字节头加紧凑二进制负载的 `PackedLine`（记录头含时间戳、序号、线程号、校验和、已用字节、参数个数与级别/原始 TSC 标志；负载按标签存放标量原始字节、短串（≤63 字节为单字节长度标签）、长串与字面量引用），记录头在前、仅拷贝实际使用的字节，热路径不做格式化、不分配堆、不取锁。字面量 `lit("...")` 在编译期计算 FNV-1a 64 位哈希，每个生产者线程用 16 项直接映射缓存把哈希解析为 2 字节字面量引用；首次出现时在共享字面量表（1024 项 + 240 KiB 文本区，随 `.rec` 持久化）注册，表满、超长或运行期 `lit_cstr` 字面量回退为内联字符串。`log()` 只读取一次 `rdtsc` 并把原始 TSC 周期写入记录（后台写线程用固定点校准换算为纳秒，校准不可用时回退 `clock_gettime`），`log_at()` 直接写入调用方给出的纳秒时间戳。普通快速路径把 CRC32C 延迟到后台排空时计算并写回记录校验和字段（环内 `checksum==0` 表示待计算；SSE4.2 硬件指令，缺失时查表回退），覆盖除校验和字段外的记录头与负载；warn/error 与共享溢出分片在入队前直接计算 CRC32C。每个生产者线程独占一个 256 KiB 分片环（16 个普通分片，另有 1 个高优先级分片和 1 个溢出共享分片），记录按 `[8 字节 stamp][记录][8 字节对齐填充]` 顺序存放、不跨分片边界（剩余空间不足最坏记录长度时确定性地绕回下一分片边界）；独占分片为单写者，只做 release 发布、无 CAS，warn/error 走独立高优先级分片，超过 16 个生产者线程时溢出分片使用 CAS 预留。序号按线程块分配、发布计数按分片统计；生产者每 8 条记录在独立缓存行上更新通知位置（高优先级/溢出立即通知），后台线程先短暂自旋，再以 50 µs 短休眠轮询，并以 1 ms 周期回扫分片尾指针兜底（活跃窗口默认 5000 µs，可由 `PITLANE_LOG_SPIN_US` 调整，内层轮询暂停次数由 `PITLANE_LOG_POLL_PAUSES` 调整；活跃期间不置休眠标志，生产者无需系统调用，窗口结束后经 `eventfd` 休眠），被唤醒后批量格式化并 `write(2)` 落盘、按大小轮转保留备份。写失败（如 ENOSPC）不会阻塞调用者：记录保持未确认，按退避重试；坏描述符/缺失目录会自动重开（`reopens`），可通过 `PITLANE_LOG_FSYNC` 在每批后 `fdatasync`。每条有路径的日志在运行期使用 mmap 恢复文件 `<路径>.rec`（版本 4 布局：64 字节恢复头、18 个分片元数据、4096 字节对齐的数据区，尾部 262208 字节为字面量表与文本区，总计 4984896 字节）镜像所有分片；进程被 `SIGKILL` 或崩溃后，下次同路径启动会扫描未确认记录、校验 stamp/字面量引用/CRC 后按时间/序号重放进日志并输出 `event=log_recovery` 标记，损坏记录跳过并计数（`recovery_skipped`），正常退出会删除该文件；后台尚未回写校验和的正常待处理记录（`checksum==0`）在恢复时做结构与字面量引用校验，warn/error 记录在入队前已带 CRC32C。`SIGABRT/SIGSEGV/SIGBUS/SIGFPE/SIGILL` 默认在进程原本为 `SIG_DFL` 时安装异步信号安全刷新（`PITLANE_LOG_CRASH_FLUSH=0` 关闭、`1`/`force` 强制覆盖已有处理）；分片满或超长记录丢弃并计数，指标与写错误通过 `log_stats`/`stats()` 暴露。输出行格式为 `UTC ISO-8601 纳秒 level mod= pid= tid= seq= | payload`，支持 `PITLANE_LOG_LEVEL`、`PITLANE_LOG_MAX_BYTES`、`PITLANE_LOG_ROTATE_KEEP`、`PITLANE_LOG_STDERR`、`PITLANE_LOG_FSYNC`、`PITLANE_LOG_RECOVERY`、`PITLANE_LOG_CRASH_FLUSH`、`PITLANE_LOG_SPIN_US`、`PITLANE_LOG_POLL_PAUSES`；日志文件放在 tmpfs 上，热路径因此不会访问块设备。
+`Intent::off` 取 `Open 0`、`Close 1`、`ForceClose 2`、`CloseToday 3`、`CloseYday 4`、`ForceOff 5`、`LocalForceClose 6` 七个码（编号与 CTP 一致），用于决定这笔子单是开仓还是平仓；它占用记录原本预留的字节，`Intent` 仍为 56 字节。强平原因写在 `Intent::force_reason`（适配器自定义原因码，CTP 使用 `THOST_FTDC_FCC_*`），并经由回报的 `Report::cause` 带回。`Report` 为 64 字节。`ManualBook::direct` 接受开平参数；篮子与 T0 子单在方向减少净仓时标记为 `Close` 并截断到可平数量，普通平仓则由柜台解析出的开平规则归一化。`Intent`、`Report` 和 `Quote` 定义在 `desk/types.hpp`。`FanRing` 槽位把消息体放在发布字之前，56 字节的 `Intent` 与发布字共用一条热缓存行；未使用读者掩码的环采用位置标记确认，发布路径不再写 ack/need 缓存行；`view` 可单次检查发布字并返回槽内指针，避免整条拷贝。`Intent::hedge` 用于选择投机、套利、套保或备兑。其余槽类型——`AlgoJob`、`AlgoRung`、`ControlNote`、`ControlAck`、`ExecNote`、`ExtOrder`、`LedgerAssetNote`、`LedgerPositionNote`、`Pulse`、`TapePrint`、`QueryNote`、`SubNote`、`SigNote`、`MktNote`、`MboNote`、`PackageNote`、`LogNote`——定义在 `desk/wire.hpp`。`MboNote` 是逐单行情通道：行情网关把它发布到广播环 `mbo`，每个策略席位用自己的游标排空并应用到本地 `OrderBook`；序号缺口表示需要重新加载该标的的快照。`publish_exec` 发布行权（kind 1）或放弃行权（kind 2）请求，`TdEngine` 将其交给 `TdClient::exercise`。比这些槽更大的数据由调用方放在自己的环上，类型为 `Parcel<Bytes>`；长度大于 `Bytes` 时，`publish_parcel` 失败。热路径可用 `desk_log_publish` 写入 `LogNote`，再由冷路径排空 `logs` 环。`WireLog` 是进程日志：普通分片使用紧凑描述符记录（24 字节头含时间戳、序号、已用字节、描述符编号、级别/状态标志与保留字节，后接最多 512 字节负载，按 8 字节对齐且不跨分片边界）；高优先级与溢出分片沿用 `PackedLine`（28 字节头加紧凑负载，记录头含时间戳、序号、线程号、校验和、已用字节、参数个数与级别/原始 TSC 标志；负载按标签存放标量原始字节、短串、长串与字面量引用）。`log()` 只读取一次 `rdtsc` 并写入原始 TSC 周期（后台线程用固定点校准换算为纳秒，不可用时回退 `clock_gettime`），`log_at()` 直接写入调用方给出的纳秒时间戳；热路径不做格式化、不分配堆、不取锁。`lit("...")` 在编译期计算 FNV-1a 64 位哈希，每个生产者线程用 16 项调用点字面量缓存解析为 2 字节描述符编号；调用点参数类型与字面量引用持久化到 `.rec` 侧车描述符表（4096 项），首次出现时注册字面量到共享字面量表（1024 项 + 240 KiB 文本区，随 `.rec` 持久化），表满、超长或运行期 `lit_cstr` 回退为内联字符串。普通快速路径仅接受窄整数、双精度与短字符串（≤7 字节），其余情况走完整慢路径；紧凑记录不带逐条 CRC32C，由后台按描述符与字面量校验并格式化，高优先级与共享溢出分片的 `PackedLine` 在入队前计算 CRC32C。线程模式（`kThread`）每个生产者独占 52 MiB 分片环（16 个普通分片，另有 1 个高优先级分片和 1 个共享溢出分片），调用方模式（`kCaller`）每片 256 KiB；记录不跨分片边界，剩余空间不足最坏记录长度时确定性地绕回分片起点；独占分片为单写者、release 发布、无 CAS，超过 16 个生产者线程时共享溢出分片使用 CAS 预留。序号按线程块分配（块大小 65536）、发布计数按分片统计；快路径每 32 条记录在独立缓存行更新通知位置，慢路径入队时直接更新；后台线程先短暂自旋，再以 50 µs 短休眠轮询并以 1 ms 周期回扫分片尾指针兜底（活跃窗口默认 5000 µs，可由 `PITLANE_LOG_SPIN_US` 调整，内层轮询暂停次数由 `PITLANE_LOG_POLL_PAUSES` 调整；活跃期间不置休眠标志，生产者无需系统调用，窗口结束后经 `eventfd` 休眠）；排空时只处理有新通知的分片，小批量排空按 128 KiB 分块推进页面预热，构造阶段预热各普通分片前 4 页以避免稀疏恢复文件首次写入停顿；批量格式化并 `write(2)` 落盘、按大小轮转保留备份。写失败（如 ENOSPC）不会阻塞调用者：记录保持未确认并按退避重试；坏描述符或缺失目录会自动重开（`reopens`），`PITLANE_LOG_FSYNC` 可让每批后 `fdatasync`。每条有路径的日志使用运行期 mmap 恢复文件 `<路径>.rec`（版本 7 布局：4 KiB 头部区含恢复头与 18 个分片元数据、18 个分片数据区、字面量表与文本区、4096 项描述符表）镜像所有分片；进程被 `SIGKILL` 或崩溃后，下次同路径启动扫描未确认记录，校验记录结构及描述符/字面量引用后按时间/序号重放进日志并输出 `event=log_recovery` 标记，损坏记录跳过并计数（`recovery_skipped`），正常退出删除该文件。`SIGABRT/SIGSEGV/SIGBUS/SIGFPE/SIGILL` 默认在进程原本为 `SIG_DFL` 时安装异步信号安全刷新（`PITLANE_LOG_CRASH_FLUSH=0` 关闭、`1`/`force` 强制覆盖已有处理）；分片满或超长记录丢弃并计数，指标与写错误通过 `log_stats`/`stats()` 暴露。输出行格式为 `UTC ISO-8601 纳秒 level mod= pid= tid= seq= | payload`，支持 `PITLANE_LOG_LEVEL`、`PITLANE_LOG_MAX_BYTES`、`PITLANE_LOG_ROTATE_KEEP`、`PITLANE_LOG_STDERR`、`PITLANE_LOG_FSYNC`、`PITLANE_LOG_RECOVERY`、`PITLANE_LOG_CRASH_FLUSH`、`PITLANE_LOG_SPIN_US`、`PITLANE_LOG_POLL_PAUSES`；日志文件放在 tmpfs 上，热路径因此不会访问块设备。
 
 ## 运行会话循环
 
@@ -277,9 +277,9 @@ book.apply(edits, 1);
 
 `ByteFrame::begin` 先预留四个字节，`end` 回填正文长度并返回总长度；失败时返回 -1。缓冲区短于该长度时，`frame_read` 失败。`seq_feed` 对下一个序号返回 0，跳过若干序号时返回正缺口，旧序号返回 -1；第一个序号会启动这次监视。`SeqHold::start` 设定 `take` 下一步要放出的序号；`offer` 只保留接下来 `Cap` 个序号以内的消息。`SpanMark::mark` 拒绝负数时刻；任一节点尚无时刻时，`between` 失败。
 
-## 调用方自己保管的辅助函数
+## 调用方自有的辅助函数
 
-这些调用不挂接共享工作区：存储由调用方保留，数字由调用方传入，结果如何使用也由调用方决定。
+这些调用不依赖共享工作区：存储、数值与结果用途均由调用方掌握。
 
 `IdSlip::issue` 给出下一个编号；仅当该编号仍为最新且尚未调用 `keep` 时，`undo` 才能将其退回。`WireMold::seal` 将前缀写入调用方缓冲区。`put_u64` 和 `put_i64` 在这段前缀的偏移处写入小端字节。`read_block` 接受长度至少为 `know` 的块，更短的块会被拒绝。`block_end` 跳过声明长度的块，包括本版本不读取的字节。
 
@@ -299,7 +299,7 @@ book.apply(edits, 1);
 
 `act_mul` 以 `jump_den / jump_num` 作为价格乘数；现金分红仅在 `income` 置上且前收高于分红时才改变该乘数。`mul_fold` 只乘以 `ymd` 不晚于指定日期的公司行为。`scale_px` 向 0 截断。`traded_move` 返回去除原始跳变后的价格变化：1 股拆成 2 股时，跳变取 `1/2`；除权价正好为前收一半时，交易变动为 0。
 
-## 组帧、节奏和快照
+## 分帧、节拍与快照
 
 这些调用不打开套接字，也不发单；字节、时钟与决策都留在调用方一侧。
 
@@ -321,7 +321,7 @@ book.apply(edits, 1);
 
 `Grace<Readers>` 跟踪 1 到 64 个读者。`online` 记录当前代；`offline` 将其写成 0，该读者便不再阻止回收。调用方放下共享指针后，用 `quiesce` 记录这一代。`bump` 将代加一并返回新值。若仍有在线读者停在更老的代上，`elapsed` 返回假且不等待。调用方自身也在读者名单中时，须先 `quiesce` 再查询 `elapsed`，否则自己仍会被视为停在旧代。`RetireList<Cap>` 按放入顺序保存 2 到 64 个令牌。`reap` 从最老的令牌开始放出已经过去的令牌，遇到第一个尚未过去的即停止。输出缓冲过短时，列表保持原样。列表不释放调用方的内存。
 
-## 周期计数和定长低延迟表
+## 周期计数与定长低延迟表
 
 这些调用不打开套接字、不发单，也不启动线程；存储及推进它的线程均由调用方持有。
 
@@ -383,7 +383,7 @@ book.apply(edits, 1);
 
 `ReplayPace` 将行情时间映射为回放墙钟时间。速度是以 ppm 表示的整数倍（1,000,000 为 1 倍）；最多 16 个有序区段可覆盖默认速度，用于开盘前空档、午休和隔夜。`due` 推进游标，顺序前进为 O(1)，仅在回退时才从起点重算。
 
-## 研究，以及调用方自己的决定
+## 研究与调用方决策
 
 `feat_of` 读取调用方已持有的盘口顶部，给出价差、中间价、不平衡和一个微价格。微价格用对面的数量给本侧价格加权，除法使用宽乘积，商为整数价格；两侧都没有数量时改用中间价。买价缺失，或卖价低于买价时，拒绝。
 
@@ -391,9 +391,9 @@ book.apply(edits, 1);
 
 `RelBook` 为每个名字记录一个标的，最多 64 个名字；同一名字再次绑定会替换其标的。`related` 将指向同一标的的名字复制到缓冲区，直到缓冲区满。`FactorBoard` 为 64 个名字各保留四个最新值，再次写入只替换对应的一格。`Replay` 在调用方已持有的表上向前推进，不自行打开文件。
 
-`study_step` 先应用一批行情，再按新的盘口顶部填写特征：盘口先更新，之后才判断特征。选择函数为空或返回假时，委托单保持原样。选择函数返回一笔委托时，若提供了检查，先执行 `gate_ask`；若提供了委托单，再将其记为已暂存。被拒绝的委托不会改动委托单。提供了委托单但本地编号为 0 时拒绝。该调用不发单。调用方传入的函数就是编写策略之处；库不决定方向，也不决定价格。
+`study_step` 先应用一批行情，再按新的盘口顶部填写特征：盘口先更新，之后才判断特征。选择函数为空或返回假时，委托单保持原样。选择函数返回一笔委托时，若提供了检查，先执行 `gate_ask`；若提供了委托单，再将其记为已暂存。被拒绝的委托不会改动委托单。提供了委托单但本地编号为 0 时拒绝。该调用不发单。策略逻辑由调用方传入的函数实现；库不决定方向，也不决定价格。
 
-## 价格窗口、槽池和两笔费用
+## 价格窗口、槽池与两项费用
 
 `PriceWindow<Cap>` 从下限价格起覆盖 `Cap` 个跳；`Cap` 为 64 到 4096 之间、64 的倍数。`reset` 写入下限和步长，并清空窗口。`set` 写入一侧的数量；数量为 0 时清除该跳。价格不在步长上或落在窗口外时拒绝，原有数量保留。`best` 给出最高的有量买价和最低的有量卖价，空档按机器字批量跳过。`shown_before` 累加严格优于某个价格的数量：买价看更高的价格，卖价看更低的价格，且不计该价格自身的数量。加总会溢出时，输出保持原样并返回失败。
 
@@ -415,7 +415,7 @@ book.apply(edits, 1);
 
 `util/hint.hpp` 提供 `likely` / `unlikely`、冷热段布局、`assume_aligned`、缓存行长度与预取。在 x86_64 上启用 `PITLANE_NATIVE` 时会增加 `-mprefer-vector-width=256 -mno-avx512f`。`util/simd.hpp` 提供打包的 `zero_i64`、`zero_i64_stream`、`copy_bytes`、`bytes_eq`，以及买入和卖出的 cover 辅助。构建定义了 AVX 时一次清零或拷贝四个 int64，定义 AVX2 时一次比较四个 int64；缺少对应指令集时均走标量实现。`ByteArena` 是定容的匿名 bump 字节 arena：默认以 `MAP_HUGETLB` 映射并将长度对齐到 Hugepagesize，不使用 THP；内核未预留时回退普通匿名页并置 `fallback`，默认还会执行 `mlock` 与 NUMA bind；满容量时拒绝分配。`batch_size_for` 按积压给出自适应微批大小。`RankBits` 用字前缀加 popcount 得到稠密下标；`QuadTab` 把静态键装进每行至多四个键的缓存行表。`SpinLock` 是独占缓存行的 TTAS 自旋锁。`util/bound.hpp` 提供单次比较的下标检查与行走预算。`DagPlan` 以灰/黑染色求拓扑序。类型态票据借助编译期标签，使非法成交在类型层面无法调用。`OwnPair` 保存调用方本地双边最优价。`SlotGate` 在 `on_drop` 之后忽略行情，直到 `seeded` 清掉 `need_seed`。`pick_cut` 与 `tandem_lat` 根据调用方已测得的间隔给出路径切分判定。`SeqPublishRing` 是无背压的序号发布环，写端可在读者未消费时覆写槽位。`global_scale_set` 写入进程内共享的整数 TSC 周期换算系数。`DecideScratch` 暂存调用方装载的带评分候选意图。`host/` 提供 `sched_setaffinity`、调度策略与 nice、IRQ `smp_affinity_list`、`nr_hugepages` / `thp_disable`、`mlockall` 与 NUMA `mbind`；无权限时返回失败。
 
-## 持久状态、快照与尾部证据
+## 持久状态、快照与尾延迟证据
 
 `wal_open` 映射一块定长文件日志：`cap` 为记录条数，每条带 128 字节载荷；头部包含魔数、版本、载荷大小、容量、已提交尾指针和同步次数。`wal_append` 先写正文、按字段计算 CRC32C，再发布尾指针；未提交的记录不可见。`wal_append_item` 接受不超过载荷大小的可平凡复制类型。`wal_recover` 按顺序重放已提交记录，遇到第一条序号、长度、类型或校验和不正确的记录即停止，并将尾指针退回最后一条好记录。`wal_sync` 执行显式组提交。日志本身不解释记录含义；调用方写入自己的 Intent、Report、资金或持仓载荷，并在恢复回调中应用。
 
@@ -529,7 +529,7 @@ book.apply(edits, 1);
 
 `FactorEngine` 使用一条固定价格环和一条行情环，以整数缩放单位计算 Return、Momentum、Volatility、ZScore、Ema、Rsi、Ofi 和 Imbalance。`FactorEval` 记录因子与未来收益，输出 Pearson IC、Spearman rank IC、命中率和分位收益。`FactorPipeline` 在研究、回测、纸面和实盘阶段复用同一条因子路径；只有研究与回测写入评估，`signal` 在任意阶段超过阈值时发出 `SigNote`。
 
-## 因子网格、回测和策略实例
+## 因子网格、回测与策略实例
 
 `FactorLab` 在行情 tape 上扫描因子 kind、window 和 horizon 的固定网格。`sweep` 覆盖 kind 2、4、5、6、7、8、10、11、12、13，window 4/8/16/32/64，horizon 1/4/16，共 150 行；缓冲至少提供 `kMaxRows`（160）个位置，并返回行数。`eval_combo` 只计算一个组合。每个 `LabRow` 带 `n`、`ic_ppm`、`rank_ic_ppm`、`hit_ppm`、`top_ppm`、`bottom_ppm`、`turnover_ppm`、`icir_milli` 和 `score_ppm`；ICIR 将 `[t_begin,t_end)` 均分为 8 段，用各段 rank IC 的均值除以标准差。`sort` 先按 score、再按 rank IC 绝对值降序。`pick` 取 `|factor|` 的 75 分位（至少 1）作为阈值，符号取自 rank IC，并回填 `LabPick` 的 `sign`、`threshold_ppm`、`trigger` 和 `ready`。
 
@@ -537,7 +537,7 @@ book.apply(edits, 1);
 
 `StrategyRegistry` 管理 8 个策略实例。`StratSpec` 记录 id、账户、合约、因子 kind 与 window、符号、阈值、数量、冷却和模式；槽位在 `Idle -> Running -> Paused -> Running` 与 `Stopped` 之间迁移，出错时进入 `Failed`。HTTP 侧用 `submit` 将 `StratCmd` 推入定长 32 槽 SPSC 环，交易侧用 `take` 取出；`apply` 返回槽位，失败时返回 -1 并将原因写入行备注。Add 拒绝重复 id 或已满的表；命令若携带另一模式的 `env` 会被拒绝。`publish` / `read` 通过 seqlock 读写 `StratRow`，读者不会看到写了一半的行。`save` 供 worker 或退出路径写配置，交易线程不碰文件。kind 9 为配对：`instrument_b` 与 `ratio_ppm` 扩展规格，行快照额外带 B 腿持仓、价差、均值、标准差、轮次、胜、负、超时、止损次数与就绪标志。`study/factor_gate.hpp` 的 `factor_gate` 在锚定样本内/样本外分段（默认 4 折）上评估选中因子，并要求各折方向一致、window/horizon 邻域稳健、样本外衰减不超过阈值，输出 `pass`、原因位 `reasons`、折/邻域统计与确定性 `checksum`；`gate_verdict` 为不依赖 tape 的纯规则，可穷举比对。`pitlane-trading/study/research_release.hpp` 提供链式发布档案，仅归档发布前校验通过的候选并记录发布人、校验和、行情/制品摘要与前后行哈希，加载时逐行验证链条，截断/篡改 fail-closed。控制台将冷路径放在 `pitlane-trading/jobs.hpp`：单 worker 线程、8 槽请求环、seqlock 发布结果；tape 文件不存在时使用内置的确定性合成 tape。
 
-## 块存储 tape 与 C ABI
+## 块存储（tape）与 C ABI
 
 `study/block_tape.hpp` 用只追加的列式文件保存逐笔数据。写入端批量攒行，再通过提交发布版本：
 
@@ -676,7 +676,7 @@ tape = lib.pl_tape_open(b"run/tape.plt")
 
 ## 网页控制台
 
-`pitlane_trading --web <port>` 用同一个页面驱动上述所有端点。测试与实盘模式的版式完全一致，模式徽标仅决定页面允许操作哪些对象。单机直连模式下宿主只维护控制面，引擎直接读写各网关的共享内存分片；多系统联邦模式下，控制台后端读取 `ops.conf` 同目录的 `systems.conf`，通过 `/api/remote/<id>/api/...` 代理其他机器上的独立交易系统。`/api/federation/clearing` 及其 pipeline/task/report/history/period/trades 子路由在每套系统保留自己清算账本的前提下跨系统统一清算，合并账户与合计并返回逐系统状态与失败信息。前端不使用全局下拉选择器：头部系统胶囊展示各套系统状态，“系统”页签是统一运维墙，其余每个页签只展示一份跨系统统一视图（跨系统数据合并，交易操作按账户/柜台/产品路由，参考表/监控/风控限额统一同步），系统墙上的网关/控制/告警按钮携带目标系统（详见 `pitlane-trading/README_CN.md` 与 `doc/web-api_CN.md`）。关键页面截图见上文「控制台截图」一节。
+`pitlane_trading --web <port>` 用同一个页面驱动上述所有端点。测试与实盘模式的版式完全一致，模式徽标仅决定页面允许操作哪些对象。单机直连模式下宿主只维护控制面，引擎直接读写各网关的共享内存分片；多系统联合模式下，控制台后端读取 `ops.conf` 同目录的 `systems.conf`，通过 `/api/remote/<id>/api/...` 代理其他机器上的独立交易系统。`/api/federation/clearing` 及其 pipeline/task/report/history/period/trades 子路由在每套系统保留自己清算账本的前提下跨系统统一清算，合并账户与合计并返回逐系统状态与失败信息。前端不使用全局下拉选择器：头部系统胶囊展示各套系统状态，“系统”页签是统一运维墙，其余每个页签只展示一份跨系统统一视图（跨系统数据合并，交易操作按账户/柜台/产品路由，参考表/监控/风控限额统一同步），系统墙上的网关/控制/告警按钮携带目标系统（详见 `pitlane-trading/README_CN.md` 与 `doc/web-api_CN.md`）。关键页面截图见上文「控制台截图」一节。
 
 行情不再单独占用页签：交易页与品种交易页提供合约搜索、按需订阅和十档盘口展示。行情只按当前选中的合约获取。带类别选择器的品种交易页（期货、股票、港股/港股通、期权、ETF、债券、美股、两融）先在该类别内搜索并选定一只合约，再展示其行情、持仓与订单，并复用直通单与风控。
 

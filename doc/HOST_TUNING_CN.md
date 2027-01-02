@@ -12,4 +12,4 @@ pitlane 的 `host/` 只修改**当前**进程或线程，不改动 GRUB、不停
 
 这些设置位于进程之外；`conf_apply_host` 只处理调用进程自身能够修改的部分。
 
-当前验证所用的 Docker 容器为非特权环境（`CapEff=0`、`RLIMIT_MEMLOCK` 64 KiB、显式大页池为 0、THP 为 `madvise`、调频为 `powersave`、无 `isolcpus`/`nohz_full`/`rcu_nocbs`），上述主机项无法在容器内启用；`conf_apply_host` 对大页、THP、锁页与实时调度的尝试只会返回失败提示（核隔离、IRQ 与调频需宿主机配置），desk 映射回退普通页。文档中的性能数字因此是共享容器下的保守值。
+当前验证环境是共享虚拟化主机上的 root 虚拟机（`CapEff=000001ffffffffff`、8 逻辑 CPU、NUMA 0、THP `never`、显式大页 75 且空闲 0、`RLIMIT_MEMLOCK` 8 MiB、无 cpufreq governor 接口，未设置 `isolcpus`/`nohz_full`/`rcu_nocbs`）；核隔离、IRQ 绑定与调频仍需在宿主机或启动参数层配置。文档中的性能数字是在该共享虚拟化主机上按 relax 门限采集的实测值，宿主机调度抖动与未启用的主机静默项都会影响结果。

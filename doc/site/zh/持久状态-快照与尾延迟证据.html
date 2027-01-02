@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>持久状态、快照与尾部证据 — pitlane API</title>
+<title>持久状态、快照与尾延迟证据 — pitlane API</title>
 <link rel="alternate" hreflang="en" href="../en/durable-state-snapshots-and-tail-evidence.html"/>
 <link rel="stylesheet" href="../assets/style.css"/>
 </head>
@@ -15,12 +15,12 @@
       <a class="lang" href="../en/durable-state-snapshots-and-tail-evidence.html" hreflang="en">English</a>
     </div>
     <nav>
-      <a href="index.html">概述</a><a href="架构.html">架构</a><a href="历史行情-parquet.html">历史行情 Parquet</a><a href="控制台截图.html">控制台截图</a><a href="启动配置.html">启动配置</a><a href="打开共享区.html">打开共享区</a><a href="标的-行情池-yard.html">标的 / 行情池（Yard）</a><a href="发布和读取.html">发布和读取</a><a href="运行会话循环.html">运行会话循环</a><a href="准备一笔委托.html">准备一笔委托</a><a href="纸面撮合.html">纸面撮合</a><a href="合约-信号和柜台.html">合约、信号和柜台</a><a href="辅助函数.html">辅助函数</a><a href="调用方自己保管的辅助函数.html">调用方自己保管的辅助函数</a><a href="组帧-节奏和快照.html">组帧、节奏和快照</a><a href="周期计数和定长低延迟表.html">周期计数和定长低延迟表</a><a href="一笔委托.html">一笔委托</a><a href="研究-以及调用方自己的决定.html">研究，以及调用方自己的决定</a><a href="价格窗口-槽池和两笔费用.html">价格窗口、槽池和两笔费用</a><a href="持久状态-快照与尾部证据.html" class="active">持久状态、快照与尾部证据</a><a href="因子网格-回测和策略实例.html">因子网格、回测和策略实例</a><a href="块存储-tape-与-c-abi.html">块存储 tape 与 C ABI</a><a href="账本行-控制回执-算法档位与柜台订单.html">账本行、控制回执、算法档位与柜台订单</a><a href="跨机共识.html">跨机共识</a><a href="网页控制台.html">网页控制台</a><a href="调用所在的头文件.html">调用所在的头文件</a>
+      <a href="index.html">概述</a><a href="架构.html">架构</a><a href="历史行情-parquet.html">历史行情 Parquet</a><a href="控制台截图.html">控制台截图</a><a href="启动配置.html">启动配置</a><a href="打开共享区.html">打开共享区</a><a href="标的与行情池-yard.html">标的与行情池（Yard）</a><a href="发布和读取.html">发布和读取</a><a href="运行会话循环.html">运行会话循环</a><a href="准备一笔委托.html">准备一笔委托</a><a href="纸面撮合.html">纸面撮合</a><a href="合约-信号和柜台.html">合约、信号和柜台</a><a href="辅助函数.html">辅助函数</a><a href="调用方自有的辅助函数.html">调用方自有的辅助函数</a><a href="分帧-节拍与快照.html">分帧、节拍与快照</a><a href="周期计数与定长低延迟表.html">周期计数与定长低延迟表</a><a href="一笔委托.html">一笔委托</a><a href="研究与调用方决策.html">研究与调用方决策</a><a href="价格窗口-槽池与两项费用.html">价格窗口、槽池与两项费用</a><a href="持久状态-快照与尾延迟证据.html" class="active">持久状态、快照与尾延迟证据</a><a href="因子网格-回测与策略实例.html">因子网格、回测与策略实例</a><a href="块存储-tape-与-c-abi.html">块存储（tape）与 C ABI</a><a href="账本行-控制回执-算法档位与柜台订单.html">账本行、控制回执、算法档位与柜台订单</a><a href="跨机共识.html">跨机共识</a><a href="网页控制台.html">网页控制台</a><a href="调用所在的头文件.html">调用所在的头文件</a>
     </nav>
   </aside>
   <main class="main">
     <div class="meta">从左侧打开一节</div>
-    <h1>持久状态、快照与尾部证据</h1>
+    <h1>持久状态、快照与尾延迟证据</h1>
 <p><code>wal_open</code> 映射一块定长文件日志：<code>cap</code> 为记录条数，每条带 128 字节载荷；头部包含魔数、版本、载荷大小、容量、已提交尾指针和同步次数。<code>wal_append</code> 先写正文、按字段计算 CRC32C，再发布尾指针；未提交的记录不可见。<code>wal_append_item</code> 接受不超过载荷大小的可平凡复制类型。<code>wal_recover</code> 按顺序重放已提交记录，遇到第一条序号、长度、类型或校验和不正确的记录即停止，并将尾指针退回最后一条好记录。<code>wal_sync</code> 执行显式组提交。日志本身不解释记录含义；调用方写入自己的 Intent、Report、资金或持仓载荷，并在恢复回调中应用。</p>
 <p><code>SnapRing&lt;T, Cap&gt;</code> 是单写多读的快照环。头部恰好 64 字节；每格先放序号字，再放 <code>T</code>，格从偏移 64 开始。<code>publish</code> 在复制正文时将序号置为奇数，并在发布计数前进前再置回偶数。<code>read</code> 复制一条记录，若序号发生变化就重试。<code>snap_open</code> 建立映射，<code>snap_view</code> 校验魔数、版本、槽大小、步长和容量。其他语言的读者可映射同一文件，读取 <code>magic</code>、<code>version</code>、<code>slot_bytes</code>、<code>stride</code> 和 <code>cap</code>，无需 C++ 类型。</p>
 <p><code>TickcClock::calibrate</code> 在短窗口内采样 TSC 与 <code>CLOCK_MONOTONIC_RAW</code>，并写入 <code>CycleScale</code>。<code>now_ns</code> / <code>now_us</code> 只读取 <code>rdtsc</code>。<code>publish(Desk&amp;, offset_us)</code> 在发布边界写入 desk 时钟；偏移只在边界处加一次，不进入测量区。<code>publish(UsSlot&amp;)</code> 写入独立槽。</p>
