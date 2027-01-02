@@ -409,7 +409,9 @@ PITLANE_INLINE constexpr uint32_t wire_compact_entry_size(uint32_t used) noexcep
 }
 static_assert(wire_compact_entry_size(kWireCompactCap) == 536, "compact max record size");
 
+#if defined(__GNUC__) && !defined(__clang__)
 __attribute__((optimize("no-tree-loop-distribute-patterns")))
+#endif
 PITLANE_INLINE uint32_t wire_cstr_len(const char* s) noexcept {
     if (unlikely(!s)) return 0;
 #if defined(__SANITIZE_ADDRESS__)
