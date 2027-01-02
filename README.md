@@ -265,21 +265,14 @@ python3 scripts/book_bench.py --build build --runs 5
 
 ### Logging benchmark
 
-The logging benchmark uses a standalone workspace outside the repository (currently `/root/logbench`) to compare against external logging libraries under the same workload, host, and driver script. The standalone project contains third-party source copies, adapters, and the full comparison report so that third-party code is not vendored into the core repository; the repository keeps the mechanism, scenario definitions, statistics, reproduction commands, and pitlane-side baseline in [doc/LOG_BENCHMARK.md](doc/LOG_BENCHMARK.md). It covers `latency_burst`, `latency_single`, `disabled`, and `throughput` (1/4 threads, one six-field `order_accept` template, `-O3 -DNDEBUG -march=native`, five-round medians); latency measures only the `log()` call, while throughput records producer time, backend drain, CPU, peak RSS, output bytes, and drops.
+The logging benchmark runs in a standalone benchmark project and compares pitlane `WireLog`, Quill, Binlog, and BqLog under the same message template, host, compiler flags, and driver script, with Quill as the primary comparison. It covers `latency_burst`, `latency_single`, `disabled`, and `throughput` (1/4 threads, one six-field `order_accept` template, `-O3 -DNDEBUG -march=native`, five-round medians); latency measures only the `log()` call, while throughput records producer time, backend drain, CPU, peak RSS, output bytes, and drops. The mechanism, full baseline, and comparison conclusions are in [doc/LOG_BENCHMARK.md](doc/LOG_BENCHMARK.md). In the earlier three-round full comparison, Binlog and BqLog reached higher throughput but had higher hot-path latency than pitlane and Quill.
 
-| Log benchmark (2027-01-02, 5-round medians) | pitlane `WireLog` |
-| --- | --- |
-| `latency_burst` 1T / 4T (mean / p50 / p99, ns) | 82.3 / 73.7 / 152.6; 83.1 / 69.0 / 178.7 |
-| `latency_single` 1T / 4T (mean / p50 / p99, ns) | 166.0 / 89.0 / 806.8; 174.7 / 141.1 / 549.0 |
-| `disabled` (mean / p50 / p99, ns) | 0.689 / 0.652 / 0.677 |
-| `throughput` 1T / 4T (total ms / producer ms / rec/s / RSS KB) | 122.9 / 24.4 / 8.14M / 58,832; 468.0 / 53.8 / 8.55M / 218,556 |
-
-```bash
-cd /root/logbench
-cmake --build build/pitlane -j8 --target pitlane
-cmake --build build/bench -j8 --target bench_pitlane
-python3 run_bench.py --rounds 5
-```
+| Log benchmark (2027-01-02, 5-round medians) | pitlane `WireLog` | Quill |
+| --- | --- | --- |
+| `latency_burst` 1T / 4T (mean / p50 / p99, ns) | 82.3 / 73.7 / 152.6; 83.1 / 69.0 / 178.7 | 87.5 / 74.9 / 184.7; 81.8 / 67.8 / 184.2 |
+| `latency_single` 1T / 4T (mean / p50 / p99, ns) | 166.0 / 89.0 / 806.8; 174.7 / 141.1 / 549.0 | 162.3 / 84.6 / 750.3; 175.9 / 134.0 / 570.8 |
+| `disabled` (mean / p50 / p99, ns) | 0.689 / 0.652 / 0.677 | 0.632 / 0.611 / 0.646 |
+| `throughput` 1T / 4T (total ms / producer ms / rec/s / RSS KB) | 122.9 / 24.4 / 8.14M / 58,832; 468.0 / 53.8 / 8.55M / 218,556 | 156.9 / 58.5 / 6.38M / 61,640; 627.4 / 63.2 / 6.38M / 281,660 |
 
 ### Columnar market-data layer (tickcol)
 

@@ -306,21 +306,14 @@ python3 scripts/book_bench.py --build build --runs 5
 
 ### 日志模块基准
 
-日志基准采用仓库外独立基准工程（当前 `/root/logbench`），用于在同一负载、主机与驱动脚本下与外部日志库对照：独立工程包含第三方源码副本、适配器与完整对照报告，避免将第三方代码并入核心仓库；仓库内保留测试机制、场景定义、统计口径、复现命令与 pitlane 侧基线，详见 [doc/LOG_BENCHMARK_CN.md](doc/LOG_BENCHMARK_CN.md)。基准覆盖 `latency_burst`、`latency_single`、`disabled` 与 `throughput` 四类场景（1/4 线程、统一 `order_accept` 六字段模板、`-O3 -DNDEBUG -march=native`、5 轮中位数），延迟只计 `log()` 调用，吞吐统计生产者、后台排空、CPU、峰值 RSS、输出字节与丢弃计数。
+日志基准在独立基准工程中运行，用统一消息模板、主机、编译选项与驱动脚本对比 pitlane `WireLog`、Quill、Binlog 与 BqLog，主对比为 Quill。基准覆盖 `latency_burst`、`latency_single`、`disabled` 与 `throughput` 四类场景（1/4 线程、统一 `order_accept` 六字段模板、`-O3 -DNDEBUG -march=native`、5 轮中位数），延迟只计 `log()` 调用，吞吐统计生产者时间、后台排空、CPU、峰值 RSS、输出字节与丢弃计数；测试机制、完整基线与对比结论见 [doc/LOG_BENCHMARK_CN.md](doc/LOG_BENCHMARK_CN.md)。Binlog 与 BqLog 在早期 3 轮完整对照中吞吐更高，但热路径延迟高于 pitlane 与 Quill。
 
-| 日志基准（2027-01-02，5 轮中位数） | pitlane `WireLog` |
-| --- | --- |
-| `latency_burst` 1T / 4T（mean / p50 / p99，ns） | 82.3 / 73.7 / 152.6；83.1 / 69.0 / 178.7 |
-| `latency_single` 1T / 4T（mean / p50 / p99，ns） | 166.0 / 89.0 / 806.8；174.7 / 141.1 / 549.0 |
-| `disabled`（mean / p50 / p99，ns） | 0.689 / 0.652 / 0.677 |
-| `throughput` 1T / 4T（total ms / producer ms / rec/s / RSS KB） | 122.9 / 24.4 / 8.14M / 58,832；468.0 / 53.8 / 8.55M / 218,556 |
-
-```bash
-cd /root/logbench
-cmake --build build/pitlane -j8 --target pitlane
-cmake --build build/bench -j8 --target bench_pitlane
-python3 run_bench.py --rounds 5
-```
+| 日志基准（2027-01-02，5 轮中位数） | pitlane `WireLog` | Quill |
+| --- | --- | --- |
+| `latency_burst` 1T / 4T（mean / p50 / p99，ns） | 82.3 / 73.7 / 152.6；83.1 / 69.0 / 178.7 | 87.5 / 74.9 / 184.7；81.8 / 67.8 / 184.2 |
+| `latency_single` 1T / 4T（mean / p50 / p99，ns） | 166.0 / 89.0 / 806.8；174.7 / 141.1 / 549.0 | 162.3 / 84.6 / 750.3；175.9 / 134.0 / 570.8 |
+| `disabled`（mean / p50 / p99，ns） | 0.689 / 0.652 / 0.677 | 0.632 / 0.611 / 0.646 |
+| `throughput` 1T / 4T（total ms / producer ms / rec/s / RSS KB） | 122.9 / 24.4 / 8.14M / 58,832；468.0 / 53.8 / 8.55M / 218,556 | 156.9 / 58.5 / 6.38M / 61,640；627.4 / 63.2 / 6.38M / 281,660 |
 
 ### 行情列式数据层（tickcol）
 

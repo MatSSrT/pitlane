@@ -1,29 +1,36 @@
 # pitlane 日志模块基准（LOG_BENCHMARK）
 
-本文说明 pitlane 日志模块（`WireLog`）性能基准的测试机制、场景定义、统计口径与当前基线。日志基准采用**仓库外独立基准工程**，当前工作区为 `/root/logbench`；仓库内保留测试机制文档与 pitlane 侧基线，不复制第三方对照代码与完整对照报告。
+本文说明 pitlane 日志模块（`WireLog`）的性能基准：pitlane 侧实现与设计取舍、与外部日志库的对比、统一测试机制、场景定义、统计口径与基线数据。日志基准在独立基准工程中运行，用同一负载、主机和驱动脚本对比 pitlane、Quill、Binlog 与 BqLog。
 
-## 1. 为什么基准工程在仓库外
+## 1. 被测模块与对比对象
 
-T2T、订单簿与 tickcol 基准只驱动 pitlane 自有目标和数据，因此脚本、基线 JSON 与报告都放在仓库内（`scripts/`、`doc/benchmarks/`、`doc/*_BENCHMARK*.md`）。日志基准不同：
+### 1.1 pitlane `WireLog` 设计要点
 
-- 需要在同一进程、同一消息模板、同一主机与同一驱动脚本下与多个外部日志库对照；
-- 对照工程包含外部第三方源码副本、许可证文件与适配器（约 66 MiB），不适合并入核心仓库，也不应让核心构建引入这些第三方代码；
-- 完整对照报告与原始结果包含第三方名称、版本和配置，按项目文档约定不写入仓库文档。
+`WireLog` 是 pitlane 交易系统使用的异步日志模块，目标是在低延迟交易热路径上尽量少做工作，同时保留崩溃恢复、优先级通道、轮转和运行指标：
 
-因此 `/root/logbench` 保存基准脚本、适配器源码、第三方对照实现与原始结果；仓库内用本文把测试机制、口径、复现方式与 pitlane 基线说清楚。
+- 线程模式（`WireLog::kThread`）使用 16 个普通分片 + 1 个高优先级分片 + 1 个共享溢出分片，每分片 52 MiB；
+- 普通分片使用 24 字节紧凑描述符头 + 最多 512 字节负载（8 字节对齐、不跨分片边界），描述符与字面量持久化到 `.rec` 版本 7 侧车；高优先级与溢出分片沿用 `PackedLine` 并携带 CRC32C；
+- 热路径 `log()` 只读一次 `rdtsc` 写入原始 TSC 周期，不格式化、不分配堆、不取锁；快路径每 32 条记录更新独立缓存行通知位置；后台线程先短暂自旋，再以 50 µs 短休眠轮询，并以 1 ms 周期回扫分片尾指针；
+- 构造阶段用 `pwrite` 预热各普通分片前 4 页，后台在低批量排空时按 128 KiB 分块推进预热；
+- 普通快速路径把 CRC32C 延迟到后台排空时计算回写，warn/error 与溢出分片入队前计算；原始 TSC 记录由后台换算纳秒；
+- 分片环大小固定，满载时按有界策略丢弃并计数，不会像无界队列那样随写入量持续增长内存。
 
-独立工程中的文件职责：
+### 1.2 对比对象与配置
 
-| 路径（`/root/logbench` 下） | 作用 |
-| --- | --- |
-| `run_bench.py` | 统一驱动：按配置执行场景、重复轮次、清理输出目录、解析 JSON 行、写入 `results/results.json` 与 `results/summary.md` |
-| `common/bench_common.hpp` | 公共计时、绑核、事件构造、`getrusage`/RSS 统计、分位计算 |
-| `src/bench_pitlane.cpp` | pitlane `WireLog` 适配器 |
-| `src/bench_*.cpp` | 外部对照实现的适配器（仅独立工程维护） |
-| `CMakeLists.txt` | 构建各基准可执行文件，统一编译选项 |
-| `results/results.json` | 原始逐轮结果与中位数 |
-| `results/summary.md` | 中位数汇总表 |
-| `REPORT_CN.md` | 完整对照报告（含第三方名称与版本，仅独立工程维护） |
+| 实现 | 形态与配置 | 对比关注点 |
+| --- | --- | --- |
+| pitlane `WireLog` | 线程模式，16 普通 + 1 高优先级 + 1 溢出分片，紧凑描述符 + `.rec` v7，恢复开启，stderr 镜像与大小轮转关闭 | 热路径延迟、禁用级别开销、持续吞吐与后台排空 |
+| Quill | 头文件异步日志库，TSC 时钟，FileSink，后台 busy-spin，默认 `UnboundedBlocking` 队列 | 主对比对象：同一 `order_accept` 模板下的调用延迟、吞吐与内存 |
+| Binlog | `Session` + 每线程 writer 队列，默认系统时钟与 TSC 两种配置，二进制输出 | 二进制日志形态的延迟与吞吐 |
+| BqLog | 快速路径 + 固定缓冲，文本与压缩两种 appender | 文本/压缩落盘形态的延迟、吞吐与内存 |
+
+基准同时覆盖四类场景（`latency_burst`、`latency_single`、`disabled`、`throughput`）、1/4 线程、延迟分位（`mean`/`p50`/`p90`/`p99`/`p99.9`/`max`）、吞吐（`producer_ms`、`total_ms`、`rec/s`、`MB/s`）、CPU、峰值 RSS、输出字节数与丢弃计数。
+
+### 1.3 对比结论摘要
+
+- **与 Quill 对比（主对比，同一轮 5 轮中位数）**：突发热路径延迟基本持平。`latency_burst` 1T 下 pitlane 的 mean/p50/p99 为 82.3/73.7/152.6 ns，Quill 为 87.5/74.9/184.7 ns；4T 下 pitlane 为 83.1/69.0/178.7 ns，Quill 为 81.8/67.8/184.2 ns。单次稀疏调用 pitlane 仍高于 Quill，`latency_single` 1T mean/p50 为 166.0/89.0 ns，Quill 为 162.3/84.6 ns；4T 为 174.7/141.1 ns，Quill 为 175.9/134.0 ns。禁用级别路径 Quill 略低（mean 0.632 ns 对 pitlane 0.689 ns）。
+- **吞吐与内存**：pitlane 文本落盘吞吐高于 Quill，`throughput` 1T 为 8.14M 条/秒（total 122.9 ms、producer 24.4 ms、RSS 58,832 KB），Quill 为 6.38M 条/秒（156.9 ms、58.5 ms、61,640 KB）；4T 下 pitlane 为 8.55M 条/秒（468.0 ms、53.8 ms、RSS 218,556 KB），Quill 为 6.38M 条/秒（627.4 ms、63.2 ms、RSS 281,660 KB）。Quill 使用无界阻塞队列，4T 下 RSS 更高；pitlane 使用固定分片和有界丢弃，内存上限固定。
+- **与 Binlog / BqLog 对比**：早期 3 轮完整对照中，Binlog 的二进制输出吞吐最高（TSC 配置约 22.7M 条/秒 1T、34.4M 条/秒 4T），BqLog 压缩模式约 25.0M/30.7M 条/秒且 RSS 约 6 MB；但两者的热路径延迟高于 pitlane 和 Quill（该轮 `latency_burst` p50：Binlog 121–154 ns、BqLog 100–118 ns，pitlane 67–78 ns、Quill 68–72 ns）。pitlane 的文本吞吐高于 Quill 与 BqLog 文本模式，同时保留恢复映射、CRC32C、高优先级通道和共享内存集成。
 
 ## 2. 被测对象与构建配置
 
@@ -32,10 +39,10 @@ T2T、订单簿与 tickcol 基准只驱动 pitlane 自有目标和数据，因�
 - 热路径：`log()` 只读一次 `rdtsc` 写入原始 TSC 周期，不格式化、不分配堆、不取锁；快路径每 32 条记录更新独立缓存行通知位置；后台线程先短暂自旋，再以 50 µs 短休眠轮询，并以 1 ms 周期回扫分片尾指针；
 - 页面预热：构造阶段用 `pwrite` 预热各普通分片前 4 页，后台在低批量排空时按 128 KiB 分块推进预热；
 - 基准环境变量：`PITLANE_LOG_STDERR=0`、`PITLANE_LOG_MAX_BYTES=0`；恢复默认开启；关闭 stderr 镜像和按大小轮转，避免输出目录外的额外写盘干扰；
-- 基准编译选项：`-O3 -DNDEBUG -march=native -pthread -Wall -Wextra -Wno-unused-parameter`，C++17；当前主机为 GCC 15.2.0；
-- pitlane 库由仓库源码单独构建到 `/root/logbench/build/pitlane/libpitlane.a`，基准可执行文件链接该静态库；修改仓库头文件或源码后必须同时重建 pitlane 库和基准可执行文件，否则会出现接口或记录格式不一致。
+- 基准编译选项：`-O3 -DNDEBUG -march=native -pthread -Wall -Wextra -Wno-unused-parameter`，C++17；基准构建使用 GCC 15.2.0；
+- pitlane 库由仓库源码按相同编译选项单独构建为静态库，基准可执行文件链接该静态库；修改仓库头文件或源码后必须同时重建 pitlane 库和基准可执行文件，否则会出现接口或记录格式不一致。
 
-测试主机与 T2T 基准相同：Intel Core Ultra 5 225H，8 逻辑 CPU（虚拟化拓扑报告 8 socket × 1 物理核），NUMA 0，Ubuntu 26.04.1 LTS，Linux `7.0.0-56-generic`，root 虚拟机（`CapEff=000001ffffffffff`），THP `never`，显式大页 75（空闲 0），`RLIMIT_MEMLOCK` 8 MiB，无 cpufreq governor 接口。共享虚拟化主机存在宿主机调度抖动。
+测试主机：Intel Core Ultra 5 225H，8 逻辑 CPU（虚拟化拓扑报告 8 socket × 1 物理核），NUMA 0，Ubuntu 26.04.1 LTS，Linux `7.0.0-56-generic`，root 虚拟机（`CapEff=000001ffffffffff`），THP `never`，显式大页 75（空闲 0），`RLIMIT_MEMLOCK` 8 MiB，无 cpufreq governor 接口。共享虚拟化主机存在宿主机调度抖动。
 
 ## 3. 统一负载与事件模板
 
@@ -75,7 +82,7 @@ pitlane 侧使用 `lit("...")` 编译期字面量；其他字段按实际类型�
 - 每线程 20000 个样本，样本间隔 100 µs；
 - 主线程先写 1000 条预热并 `flush()`，生产者等待 100 ms 启动时间；
 - 每次采样用串行化 `rdtsc` 包住单条调用，报告原始 `mean`、`p50`、`p90`、`p99`、`p99.9`、`max` 与扣除计时基线后的 `net_mean`、`net_p50`；
-- 本机空计时间隔基线约 15–22 ns，原始值包含该计时开销。
+- 测试主机空计时间隔基线约 15–22 ns，原始值包含该计时开销。
 
 ### 4.3 `disabled`
 
@@ -99,14 +106,14 @@ pitlane 侧使用 `lit("...")` 编译期字面量；其他字段按实际类型�
 - 计时：`lfence; rdtsc; lfence` 串行化读取 TSC；进程启动时在绑定的 CPU 0 上校准 TSC 频率（先预热 20 ms，再采样 200 ms）；空计时间隔基线取 2000 次空测量中位数；
 - 分位数：对排序后的样本做线性插值（`idx = p × (n - 1)`），`p = 0.5 / 0.9 / 0.99 / 0.999`；`mean` 为算术平均；多线程样本合并后统一计算；
 - 绑核：基准进程主线程绑定 CPU 0；构造日志器后把已有后台线程绑定 CPU 4；每个生产者线程绑定 CPU `t`（`t = 0..T-1`）；主线程在生产者运行期间保持空闲；
-- 重复与汇总：`run_bench.py` 默认执行 3 轮，正式基线使用 `--rounds 5`；每个场景、线程数、实现配置的每个数值指标取 5 轮中位数；`results/results.json` 同时保留逐轮原始值和中位数；
+- 重复与汇总：基准驱动默认执行 3 轮，正式基线执行 5 轮；每个场景、线程数、实现配置的每个数值指标取 5 轮中位数，并保留逐轮原始值；
 - 运行隔离：每个样本独立进程执行，输出目录在运行前和运行后清理；单进程超时 240 s；吞吐场景运行前执行 `os.sync()`；
-- 结果采集：基准程序向 stdout 输出一行 JSON，驱动脚本取最后一行可解析 JSON，附加轮次与墙钟时间后汇总；完整对照运行会同时写入 `results/summary.md`；
-- 基线更新规则：日志热路径或后台排空策略调整后，重建 `build/pitlane` 与 `build/bench`，用同一驱动脚本执行 5 轮，更新本文基线表与外部工程结果；不要只改单个场景或手工挑选轮次。
+- 结果采集：基准程序向 stdout 输出一行 JSON，驱动脚本取最后一行可解析 JSON，附加轮次与墙钟时间后汇总逐轮结果与中位数；
+- 基线更新规则：日志热路径或后台排空策略调整后，按相同选项重建 pitlane 静态库与基准程序，用同一驱动脚本执行 5 轮，更新本文基线表与基准工程结果；不要只改单个场景或手工挑选轮次。
 
 ## 6. 当前基线（2027-01-02，5 轮中位数）
 
-以下为 pitlane 侧 5 轮正式结果（同一轮外部对照数据见独立工程 `/root/logbench/results/summary.md`，第三方名称与版本见 `REPORT_CN.md`）；所有场景 `dropped=0`。
+以下为 pitlane 侧 5 轮正式结果，以及同轮 Quill 对照结果；所有场景 `dropped=0`。Binlog 与 BqLog 的数据来自早期 3 轮完整对照，单独在 6.3 节说明，不与本轮 5 轮数据混用。
 
 ### 6.1 延迟（ns/次）
 
@@ -125,35 +132,30 @@ pitlane 侧使用 `lit("...")` 编译期字面量；其他字段按实际类型�
 | 1 | 1,000,000 | 1,000,000 | 0 | 122.9 | 24.4 | 152 | 58,832 | 163,897,802 | 8,137,748.6 | 1,272.0 |
 | 4 | 4,000,000 | 4,000,000 | 0 | 468.0 | 53.8 | 693 | 218,556 | 662,257,802 | 8,546,624.6 | 1,349.5 |
 
-### 6.3 口径说明
+### 6.3 与 Quill 的对比（同轮 5 轮中位数）
 
-- 延迟场景的原始值包含串行化 `rdtsc` 计时基线；`net_mean`/`net_p50` 由基准程序另行输出在 `results.json` 的逐轮记录中；
-- `latency_single` 的尾部分位受共享虚拟化主机调度影响明显，跨轮比较应看 5 轮中位数与 `results.json` 逐轮值；
+| 指标 | pitlane `WireLog` | Quill |
+| --- | --- | --- |
+| `latency_burst` 1T mean / p50 / p99 (ns) | 82.3 / 73.7 / 152.6 | 87.5 / 74.9 / 184.7 |
+| `latency_burst` 4T mean / p50 / p99 (ns) | 83.1 / 69.0 / 178.7 | 81.8 / 67.8 / 184.2 |
+| `latency_single` 1T mean / p50 / p99 (ns) | 166.0 / 89.0 / 806.8 | 162.3 / 84.6 / 750.3 |
+| `latency_single` 4T mean / p50 / p99 (ns) | 174.7 / 141.1 / 549.0 | 175.9 / 134.0 / 570.8 |
+| `disabled` mean / p50 / p99 (ns) | 0.689 / 0.652 / 0.677 | 0.632 / 0.611 / 0.646 |
+| `throughput` 1T total / producer (ms) | 122.9 / 24.4 | 156.9 / 58.5 |
+| `throughput` 1T rec/s / RSS (KB) | 8.14M / 58,832 | 6.38M / 61,640 |
+| `throughput` 4T total / producer (ms) | 468.0 / 53.8 | 627.4 / 63.2 |
+| `throughput` 4T rec/s / RSS (KB) | 8.55M / 218,556 | 6.38M / 281,660 |
+
+与 Binlog / BqLog 的早期 3 轮对照结果：
+
+- Binlog（二进制输出）吞吐最高，TSC 配置约 22.7M 条/秒（1T）与 34.4M 条/秒（4T）；`latency_burst` p50 约 121–154 ns，高于 pitlane 与 Quill；
+- BqLog 压缩模式约 25.0M/30.7M 条/秒，RSS 约 6 MB；文本模式约 6.1M/6.4M 条/秒；`latency_burst` p50 约 100–118 ns；
+- pitlane 在文本落盘形态下吞吐高于 Quill 与 BqLog 文本模式，同时保留恢复映射、CRC32C、高优先级通道、轮转与运行指标。
+
+### 6.4 口径说明
+
+- 延迟场景的原始值包含串行化 `rdtsc` 计时基线；`net_mean`/`net_p50` 由基准程序另行输出逐轮记录；
+- `latency_single` 的尾部分位受共享虚拟化主机调度影响明显，跨轮比较应看 5 轮中位数与逐轮值；
 - 吞吐为固定大小分片环、有界丢弃，`delivered=offered` 表示本轮无丢弃；输出字节数只反映 pitlane 文本格式，不与外部二进制/压缩实现直接比较；
-- 日志落盘与恢复文件不参与延迟场景的测量段（延迟只计 `log()` 调用本身），但吞吐场景包含后台格式化、写盘与 `.rec` 映射维护。
-
-## 7. 复现方式
-
-在独立基准工程中重建 pitlane 库与基准程序并执行正式 5 轮：
-
-```bash
-cd /root/logbench
-cmake --build build/pitlane -j8 --target pitlane
-cmake --build build/bench -j8 --target bench_pitlane
-python3 run_bench.py --rounds 5
-```
-
-只调试单个场景时可直接运行基准程序，例如：
-
-```bash
-./build/bench/bench_pitlane --scenario latency_burst --threads 4 --bursts 2000 --burst-size 20 --gap-us 2000 --out-dir /root/logbench/out/test
-./build/bench/bench_pitlane --scenario latency_single --threads 1 --samples 20000 --gap-us 100 --out-dir /root/logbench/out/test
-./build/bench/bench_pitlane --scenario disabled --threads 1 --samples 2000 --batch 1000 --out-dir /root/logbench/out/test
-./build/bench/bench_pitlane --scenario throughput --threads 4 --messages 1000000 --out-dir /root/logbench/out/test
-```
-
-注意：
-
-- `run_bench.py` 中 `ROOT` 固定为 `/root/logbench`；如果独立工程移动位置，需要同步修改脚本中的 `ROOT` 和 `CMakeLists.txt` 中的 pitlane 路径；
-- `run_bench.py` 按 `CONFIGS` 列表执行全部已配置对象；`--only` 可筛选对象，但会覆盖 `results/results.json` 与 `summary.md`，保留完整对照结果时应先备份或直接跑全量；
-- 基准结果只对应当前主机、当前编译器与当前构建选项；更换主机或编译器后应重新采集，不要混用不同环境的数字。
+- 日志落盘与恢复文件不参与延迟场景的测量段（延迟只计 `log()` 调用本身），但吞吐场景包含后台格式化、写盘与 `.rec` 映射维护；
+- 不同日志库的队列策略不同：Quill 使用无界阻塞队列，pitlane 使用固定分片和有界丢弃；吞吐与 RSS 的差异需要结合这一前提理解。
