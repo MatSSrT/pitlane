@@ -2382,15 +2382,22 @@ WireLog::WireLog(const char* path, int min_level, int mode, const char* module, 
             im->hot.shards[i].shard_bytes = im->shard_bytes;
             im->hot.shards[i].data = shard_data(im, i);
         }
-        // Warm the first pages of each normal shard before producers attach:
-        // the recovery file may live on a block filesystem where the very
-        // first write fault into a sparse shard can stall for milliseconds.
-        // Four pages cover several hundred records, long enough for the
-        // backend to populate the rest of the active window asynchronously.
-        for (uint32_t i = 0; i < kWireNormalShards; ++i) {
-            if (im->hot.shards[i].head == 0 && im->hot.shards[i].tail == 0) {
-                uint8_t* d = shard_data(im, i);
-                for (uint32_t pg = 0; pg < 4u; ++pg) d[static_cast<std::size_t>(pg) * 4096u] = 0;
+        // Populate the first pages of each normal shard before producers attach:
+        // the recovery file may live on a block filesystem where the first mmap
+        // write fault into a sparse shard can stall for milliseconds. Using
+        // pwrite warms the page cache without paying those mmap faults here;
+        // four pages cover several hundred records, long enough for the backend
+        // to populate the rest of the active window asynchronously.
+        if (im->rec_fd >= 0) {
+            static constexpr uint8_t kZeroPage[4u * 4096u] = {};
+            for (uint32_t i = 0; i < kWireNormalShards; ++i) {
+                if (im->hot.shards[i].head == 0 && im->hot.shards[i].tail == 0) {
+                    const off_t off = static_cast<off_t>(kRecOffData) +
+                                      static_cast<off_t>(i) * static_cast<off_t>(im->shard_bytes);
+                    if (::pwrite(im->rec_fd, kZeroPage, sizeof kZeroPage, off) !=
+                        static_cast<ssize_t>(sizeof kZeroPage)) {
+                    }
+                }
             }
         }
     }
