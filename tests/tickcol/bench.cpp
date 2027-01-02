@@ -19,6 +19,7 @@
 #include "pitlane/tickcol/store.hpp"
 #include "pitlane/tickcol/tensor.hpp"
 #include "pitlane/util/hint.hpp"
+#include "pitlane/util/wirelog.hpp"
 
 #include <cerrno>
 #include <chrono>
@@ -189,13 +190,40 @@ uint64_t wall_ns() {
 }
 
 uint64_t float_checksum(const float* p, int64_t n) noexcept {
-    uint64_t h = 1469598103934665603ull;
+    // Sink digest over the tensor bytes. Four interleaved CRC32C streams (the
+    // table fallback computes the same values) keep the per-query verification
+    // cost small relative to the feature operator under test while still
+    // covering every byte.
     const auto* b = reinterpret_cast<const unsigned char*>(p);
-    const std::size_t bytes = static_cast<std::size_t>(n) * sizeof(float);
-    for (std::size_t i = 0; i < bytes; ++i) {
-        h ^= b[i];
-        h *= 1099511628211ull;
+    std::size_t left = static_cast<std::size_t>(n) * sizeof(float);
+    uint32_t c0 = 0, c1 = 0, c2 = 0, c3 = 0;
+#if defined(__SSE4_2__) && defined(__x86_64__)
+    while (left >= 32) {
+        uint64_t v0 = 0, v1 = 0, v2 = 0, v3 = 0;
+        std::memcpy(&v0, b, 8);
+        std::memcpy(&v1, b + 8, 8);
+        std::memcpy(&v2, b + 16, 8);
+        std::memcpy(&v3, b + 24, 8);
+        c0 = static_cast<uint32_t>(_mm_crc32_u64(c0, v0));
+        c1 = static_cast<uint32_t>(_mm_crc32_u64(c1, v1));
+        c2 = static_cast<uint32_t>(_mm_crc32_u64(c2, v2));
+        c3 = static_cast<uint32_t>(_mm_crc32_u64(c3, v3));
+        b += 32;
+        left -= 32;
     }
+#endif
+    uint32_t tail = 0;
+    const uint8_t* t = b;
+    std::size_t tl = left;
+    while (tl > 0) {
+        tail = pitlane::kWireCrcTable.t[(tail ^ *t++) & 0xFFu] ^ (tail >> 8);
+        --tl;
+    }
+    uint64_t h = static_cast<uint64_t>(c0) | (static_cast<uint64_t>(c1) << 32);
+    h ^= static_cast<uint64_t>(c2) * 0x9E3779B97F4A7C15ull;
+    h = (h ^ static_cast<uint64_t>(c3)) * 0xC2B2AE3D27D4EB4Full;
+    h ^= static_cast<uint64_t>(tail) * 0x9E3779B185EBCA87ull;
+    h ^= static_cast<uint64_t>(n) * sizeof(float);
     return h;
 }
 

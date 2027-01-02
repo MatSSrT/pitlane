@@ -86,10 +86,34 @@ struct LineOut {
         if (!s || n == 0) return;
         const std::size_t room = static_cast<std::size_t>(end - p);
         if (n > room) n = room;
-        if (n) {
-            std::memcpy(p, s, n);
-            p += n;
+        if (n == 0) return;
+        char* d = p;
+        if (n >= 16) {
+            if (n <= 32) {
+                std::memcpy(d, s, 16);
+                std::memcpy(d + n - 16, s + n - 16, 16);
+            } else if (n <= 64) {
+                std::memcpy(d, s, 32);
+                std::memcpy(d + n - 32, s + n - 32, 32);
+            } else {
+                std::memcpy(d, s, n);
+            }
+            p = d + n;
+            return;
         }
+        if (n >= 8) {
+            std::memcpy(d, s, 8);
+            std::memcpy(d + n - 8, s + n - 8, 8);
+        } else if (n >= 4) {
+            std::memcpy(d, s, 4);
+            std::memcpy(d + n - 4, s + n - 4, 4);
+        } else if (n >= 2) {
+            std::memcpy(d, s, 2);
+            if (n == 3) d[2] = s[2];
+        } else {
+            d[0] = s[0];
+        }
+        p = d + n;
     }
     void str(const char* s) noexcept {
         if (s) bytes(s, static_cast<std::size_t>(std::strlen(s)));
@@ -113,9 +137,14 @@ PITLANE_INLINE void put_u64(LineOut& o, uint64_t v) noexcept {
         return;
     }
     if (v < 100) {
-        const char* d = kDigits.s + v * 2;
-        o.ch(d[0]);
-        o.ch(d[1]);
+        o.bytes(kDigits.s + v * 2, 2);
+        return;
+    }
+    if (v < 1000) {
+        const uint32_t h = static_cast<uint32_t>(v) / 100u;
+        const uint32_t r = static_cast<uint32_t>(v) - h * 100u;
+        o.ch(static_cast<char>('0' + h));
+        o.bytes(kDigits.s + r * 2, 2);
         return;
     }
     char tmp[20];
@@ -151,6 +180,8 @@ PITLANE_INLINE void put_i64(LineOut& o, int64_t v) noexcept {
 struct TimeFmt {
     int64_t sec{-1};
     char date[19]{};
+    int64_t last_ts{-1};
+    uint32_t last_frac{0};
 };
 
 // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm). No libc
@@ -205,20 +236,35 @@ void format_date_cached(TimeFmt& tc, int64_t sec) noexcept {
 }
 
 PITLANE_INLINE void append_ts(LineOut& o, int64_t ts_ns, TimeFmt& tc) noexcept {
-    int64_t sec = ts_ns / 1000000000ll;
-    int64_t ns = ts_ns - sec * 1000000000ll;
-    if (ns < 0) {
-        ns += 1000000000ll;
-        --sec;
-    }
-    if (sec < 0) {
-        sec = 0;
-        ns = 0;
+    int64_t sec = 0;
+    uint32_t frac = 0;
+    if (likely(tc.last_ts >= 0 && ts_ns >= tc.last_ts && ts_ns - tc.last_ts < 2000000000ll)) {
+        const uint64_t f = static_cast<uint64_t>(tc.last_frac) + static_cast<uint64_t>(ts_ns - tc.last_ts);
+        if (likely(f < 1000000000ull)) {
+            sec = tc.sec;
+            frac = static_cast<uint32_t>(f);
+        } else {
+            const uint64_t add = f / 1000000000ull;
+            sec = tc.sec + static_cast<int64_t>(add);
+            frac = static_cast<uint32_t>(f - add * 1000000000ull);
+        }
+    } else {
+        sec = ts_ns / 1000000000ll;
+        int64_t ns = ts_ns - sec * 1000000000ll;
+        if (ns < 0) {
+            ns += 1000000000ll;
+            --sec;
+        }
+        if (sec < 0) {
+            sec = 0;
+            ns = 0;
+        }
+        frac = static_cast<uint32_t>(ns);
     }
     if (unlikely(sec != tc.sec)) format_date_cached(tc, sec);
-    o.bytes(tc.date, 19);
-    o.ch('.');
-    uint32_t f = static_cast<uint32_t>(ns);
+    tc.last_ts = ts_ns;
+    tc.last_frac = frac;
+    uint32_t f = frac;
     const uint32_t d0 = f / 100000000u;
     f -= d0 * 100000000u;
     const uint32_t p1 = f / 1000000u;
@@ -228,21 +274,38 @@ PITLANE_INLINE void append_ts(LineOut& o, int64_t ts_ns, TimeFmt& tc) noexcept {
     const uint32_t p3 = f / 100u;
     f -= p3 * 100u;
     const uint32_t p4 = f;
-    char frac[9];
-    frac[0] = static_cast<char>('0' + d0);
     const char* t1 = kDigits.s + p1 * 2;
-    frac[1] = t1[0];
-    frac[2] = t1[1];
     const char* t2 = kDigits.s + p2 * 2;
-    frac[3] = t2[0];
-    frac[4] = t2[1];
     const char* t3 = kDigits.s + p3 * 2;
-    frac[5] = t3[0];
-    frac[6] = t3[1];
     const char* t4 = kDigits.s + p4 * 2;
-    frac[7] = t4[0];
-    frac[8] = t4[1];
-    o.bytes(frac, 9);
+    if (likely(o.end - o.p >= 30)) {
+        char* d = o.p;
+        std::memcpy(d, tc.date, 19);
+        d[19] = '.';
+        d[20] = static_cast<char>('0' + d0);
+        d[21] = t1[0];
+        d[22] = t1[1];
+        d[23] = t2[0];
+        d[24] = t2[1];
+        d[25] = t3[0];
+        d[26] = t3[1];
+        d[27] = t4[0];
+        d[28] = t4[1];
+        d[29] = 'Z';
+        o.p = d + 30;
+        return;
+    }
+    o.bytes(tc.date, 19);
+    o.ch('.');
+    o.ch(static_cast<char>('0' + d0));
+    o.ch(t1[0]);
+    o.ch(t1[1]);
+    o.ch(t2[0]);
+    o.ch(t2[1]);
+    o.ch(t3[0]);
+    o.ch(t3[1]);
+    o.ch(t4[0]);
+    o.ch(t4[1]);
     o.ch('Z');
 }
 
@@ -300,6 +363,19 @@ PITLANE_INLINE int64_t record_ts_ns(const PackedLine& rec) noexcept {
     return rec.raw_tsc() ? wire_ticks_to_ns(static_cast<uint64_t>(rec.ts_ns)) : rec.ts_ns;
 }
 
+PITLANE_NOINLINE void append_double_out(LineOut& o, double v, bool signal_safe) noexcept {
+    if (signal_safe) {
+        append_double_safe(o, v);
+        return;
+    }
+    char num[64];
+    const int k = std::snprintf(num, sizeof num, "%.6f", v);
+    if (k > 0) {
+        const std::size_t n = k < static_cast<int>(sizeof num) ? static_cast<std::size_t>(k) : sizeof num - 1;
+        o.bytes(num, n);
+    }
+}
+
 std::size_t format_line(const PackedLine& rec, char* out, std::size_t cap, FormatCtx& fc,
                         bool signal_safe) noexcept {
     if (!out || cap < 2) return 0;
@@ -313,15 +389,15 @@ std::size_t format_line(const PackedLine& rec, char* out, std::size_t cap, Forma
         o.bytes(fc.tid_text, fc.tid_len);
     } else {
         LineOut to{fc.tid_text, fc.tid_text + sizeof(fc.tid_text)};
-        to.str(" tid=");
+        to.bytes(" tid=", 5);
         put_u64(to, rec.tid);
         fc.tid_len = static_cast<uint32_t>(to.p - fc.tid_text);
         fc.last_tid = rec.tid;
         o.bytes(fc.tid_text, fc.tid_len);
     }
-    o.str(" seq=");
+    o.bytes(" seq=", 5);
     put_u64(o, rec.seq);
-    o.str(" | ");
+    o.bytes(" | ", 3);
     const uint8_t* p = rec.b;
     const uint8_t* end = rec.b + (rec.used <= PackedLine::Cap ? rec.used : PackedLine::Cap);
     for (uint8_t i = 0; i < rec.nargs; ++i) {
@@ -387,13 +463,7 @@ std::size_t format_line(const PackedLine& rec, char* out, std::size_t cap, Forma
             double v = 0;
             std::memcpy(&v, p, 8);
             p += 8;
-            if (signal_safe) {
-                append_double_safe(o, v);
-            } else {
-                char num[64];
-                const int k = std::snprintf(num, sizeof num, "%.6f", v);
-                if (k > 0) o.bytes(num, static_cast<std::size_t>(k));
-            }
+            append_double_out(o, v, signal_safe);
             break;
         }
         case 5: {
@@ -549,7 +619,7 @@ struct alignas(kCacheLine) RecoveryHeader {
 static_assert(sizeof(RecoveryHeader) == kCacheLine, "recovery header layout");
 
 constexpr uint32_t kRecMagic = 0x574c5234u;  // WLR4
-constexpr uint32_t kRecVersion = 4u;
+constexpr uint32_t kRecVersion = 5u;
 constexpr std::size_t kRecOffShards = sizeof(RecoveryHeader);
 constexpr std::size_t kRecOffData = 4096;
 constexpr std::size_t kRecLitOff = kRecOffData + static_cast<std::size_t>(kWireShards) * kWireShardBytes;
@@ -566,6 +636,18 @@ std::atomic<WireLogImpl*> g_loggers[kMaxLoggers];
 std::atomic<uint64_t> g_logger_gen{0};
 
 volatile sig_atomic_t g_in_crash = 0;
+
+void prefault_range(void* p, std::size_t n) noexcept {
+    if (!p || n == 0) return;
+#if defined(__linux__) && defined(MADV_POPULATE_WRITE)
+    const uintptr_t a = reinterpret_cast<uintptr_t>(p) & ~static_cast<uintptr_t>(4095);
+    const uintptr_t end = (reinterpret_cast<uintptr_t>(p) + n + 4095) & ~static_cast<uintptr_t>(4095);
+    (void)::madvise(reinterpret_cast<void*>(a), static_cast<std::size_t>(end - a), MADV_POPULATE_WRITE);
+#else
+    (void)p;
+    (void)n;
+#endif
+}
 
 void wake_fd_signal(WireLogImpl* im) noexcept;
 void crash_handler(int sig) noexcept;
@@ -591,6 +673,7 @@ struct WireLogImpl {
     uint64_t max_bytes{64ull * 1024ull * 1024ull};
     int rotate_keep{5};
     uint64_t spin_us{5000};
+    uint8_t spin_wait{0};
     uint32_t poll_pauses{64};
     std::atomic<int> fd{-1};
     uint64_t file_bytes{0};
@@ -607,7 +690,9 @@ struct WireLogImpl {
     int wake_fd{-1};
     pthread_t thr{};
     std::atomic<uint8_t> running{0};
-    std::atomic<uint64_t> drained{0};
+    // Backend-written statistics live on their own cache line so producer
+    // sequence refills never share a line with per-batch backend updates.
+    alignas(64) std::atomic<uint64_t> drained{0};
     std::atomic<uint64_t> write_errors{0};
     std::atomic<uint64_t> bytes_written{0};
     std::atomic<uint64_t> batches{0};
@@ -618,8 +703,8 @@ struct WireLogImpl {
     std::atomic<uint64_t> reopens{0};
     std::atomic<uint64_t> fsyncs{0};
     std::atomic<uint64_t> high_dropped_stat{0};
-    std::atomic<uint64_t> next_seq{0};
-    std::atomic<uint64_t> dropped_overflow{0};
+    alignas(64) std::atomic<uint64_t> next_seq{0};
+    alignas(64) std::atomic<uint64_t> dropped_overflow{0};
     std::atomic<uint64_t> filtered_overflow{0};
     FormatCtx fmt;
     char outbuf[65536];
@@ -690,9 +775,19 @@ void wake_fd_signal(WireLogImpl* im) noexcept {
     (void)ignored;
 }
 
+void set_sleep_flags(WireLogImpl* im, uint64_t v, std::memory_order order) noexcept {
+    im->hot.sleeping.store(static_cast<uint8_t>(v), order);
+    for (uint32_t i = 0; i < kWireShards; ++i)
+        __atomic_store_n(&im->hot.shards[i].sleeping, v, order);
+}
+
 void poke_backend(WireLogImpl* im) noexcept {
     if (im->hot.mode != WireLog::kThread || im->hot.thr_active.load(std::memory_order_relaxed) == 0) return;
-    if (im->hot.sleeping.exchange(0, std::memory_order_acq_rel) != 0) wake_fd_signal(im);
+    if (im->hot.sleeping.exchange(0, std::memory_order_acq_rel) != 0) {
+        for (uint32_t i = 0; i < kWireShards; ++i)
+            __atomic_store_n(&im->hot.shards[i].sleeping, 0ull, std::memory_order_relaxed);
+        wake_fd_signal(im);
+    }
 }
 
 void consume_wake(WireLogImpl* im) noexcept {
@@ -1052,13 +1147,13 @@ void* thread_entry(void* arg) {
                 sleep_now = true;
                 break;
             }
-            if (loop_us < busy_deadline) {
+            if (loop_us < busy_deadline || im->spin_wait != 0) {
                 for (uint32_t i = 0; i < im->poll_pauses; ++i) cpu_relax();
             } else {
-                // After a short busy window poll in small sleeps instead of
-                // burning a core: sleeping stays 0 so producers keep the
-                // syscall-free fast path, while constrained hosts keep CPU for
-                // the trading roles instead of one spinning thread per logger.
+                // On small hosts poll in short sleeps instead of burning a core:
+                // sleeping stays 0 so producers keep the syscall-free fast path,
+                // while constrained hosts keep CPU for the trading roles instead
+                // of one spinning thread per logger.
                 struct timespec ts {};
                 ts.tv_nsec = 50000;
                 (void)::nanosleep(&ts, nullptr);
@@ -1070,7 +1165,7 @@ void* thread_entry(void* arg) {
         }
         if (has_pending(im) || shards_have_data(im)) continue;
         if (sleep_now) {
-            im->hot.sleeping.store(1, std::memory_order_seq_cst);
+            set_sleep_flags(im, 1, std::memory_order_seq_cst);
             bool woke = false;
             for (int i = 0; i < 128; ++i) {
                 if (shards_have_data(im) || im->running.load(std::memory_order_acquire) == 0) {
@@ -1089,7 +1184,7 @@ void* thread_entry(void* arg) {
                 }
                 poll_wake(im, timeout_ms);
             }
-            im->hot.sleeping.store(0, std::memory_order_release);
+            set_sleep_flags(im, 0, std::memory_order_release);
         }
         const int64_t now = wire_realtime_ns();
         if (now - last_sync_ns >= 1000000000ll) {
@@ -1485,14 +1580,14 @@ void WireLog::note_drop(WireLogThreadCtx* ctx, bool high) noexcept {
 }
 
 void WireLog::refill_seq(WireLogThreadCtx* ctx) noexcept {
-    const uint64_t base = ctx->next_seq->fetch_add(64, std::memory_order_relaxed);
+    const uint64_t base = ctx->next_seq->fetch_add(256, std::memory_order_relaxed);
     ctx->seq_next = base + 1;
-    ctx->seq_end = base + 64;
+    ctx->seq_end = base + 256;
 }
 
-uint16_t WireLog::register_lit(WireLogThreadCtx* ctx, LogLit s) noexcept {
+uint16_t WireLog::register_lit_ref(WireLogThreadCtx* ctx, LogLit s) noexcept {
     WireLogImpl* im = (ctx && ctx->owner) ? ctx->owner->impl_ : nullptr;
-    uint16_t id = kWireLitInline;
+    uint16_t ref = kWireLitInline;
     if (im && im->lit_entries && im->lit_arena && im->lit_hdr && s.p && s.hash != 0 &&
         s.len <= kWireLitMaxLen) {
         while (im->lit_lock.exchange(1, std::memory_order_acquire) != 0) cpu_relax();
@@ -1514,23 +1609,41 @@ uint16_t WireLog::register_lit(WireLogThreadCtx* ctx, LogLit s) noexcept {
                     // accounting are in place, so a crash can waste arena space
                     // but can never expose a reference to overwritten text.
                     __atomic_store_n(&e.hash, s.hash, __ATOMIC_RELEASE);
-                    id = static_cast<uint16_t>(idx);
+                    ref = static_cast<uint16_t>((0x80u | ((idx >> 8) & 0x03u)) | ((idx & 0xFFu) << 8));
                 }
                 break;
             }
             if (h == s.hash && e.len == s.len && std::memcmp(im->lit_arena + e.off, s.p, s.len) == 0) {
-                id = static_cast<uint16_t>(idx);
+                ref = static_cast<uint16_t>((0x80u | ((idx >> 8) & 0x03u)) | ((idx & 0xFFu) << 8));
                 break;
             }
         }
         im->lit_lock.store(0, std::memory_order_release);
     }
-    if (ctx) {
-        WireLitCacheEnt& ce = ctx->lit_cache[static_cast<uint32_t>(s.hash) & (kWireLitCacheSize - 1u)];
-        ce.hash = s.hash;
-        ce.id = id;
+    return ref;
+}
+
+uint16_t WireLog::resolve_lit_ref_slow(WireLogThreadCtx* ctx, const char* p, uint32_t len,
+                                       uint64_t hash) noexcept {
+    if (hash == 0 || p == nullptr) return kWireLitInline;
+    const uint64_t key = wire_lit_key(hash);
+    const uint32_t s8 = wire_lit_slot8(hash);
+    uint64_t& ce = ctx->lit_primary[s8];
+    if ((ce >> 16) == key) return static_cast<uint16_t>(ce);
+    uint64_t& ce2 = ctx->lit_secondary[wire_lit_slot16(hash)];
+    if ((ce2 >> 16) == key) {
+        ce = ce2;
+        return static_cast<uint16_t>(ce2);
     }
-    return id;
+    const uint16_t ref = register_lit_ref(ctx, LogLit{p, len, 0u, hash});
+    // Inline-only literals stay out of the cache so the fast-path hash match
+    // alone is a valid reference; they fall through to the slow copy path.
+    if (ref != kWireLitInline) {
+        const uint64_t w = (key << 16) | ref;
+        ce = w;
+        ce2 = w;
+    }
+    return ref;
 }
 
 WireLogThreadCtx* wire_attach_ctx(WireLog* log) noexcept {
@@ -1568,7 +1681,7 @@ WireLogThreadCtx* wire_attach_ctx(WireLog* log) noexcept {
         }
         c.high_dropped = &im->high_dropped_stat;
         c.next_seq = &im->next_seq;
-        c.sleeping = &im->hot.sleeping;
+        c.use_tsc = g_wire_clock.ready.load(std::memory_order_acquire) != 0 ? 1 : 0;
         if (slot < kWireNormalShards) {
             c.shard = slot;
             c.shared_shard = 0;
@@ -1578,13 +1691,17 @@ WireLogThreadCtx* wire_attach_ctx(WireLog* log) noexcept {
         }
         c.meta = &im->hot.shards[c.shard];
         c.data = shard_data(im, c.shard);
+        // Fault this shard's mapping pages once at attach instead of paying a
+        // page fault inside a later hot log call.
+        prefault_range(c.data, kWireShardBytes);
         c.tail = wire_load_rlx(&c.meta->tail);
         c.head_cache = wire_load_rlx(&c.meta->head);
         c.seq_next = 0;
         c.seq_end = 0;
         c.notify_count = 0;
         c.notify_pad = 0;
-        std::memset(c.lit_cache, 0, sizeof c.lit_cache);
+        std::memset(c.lit_primary, 0, sizeof c.lit_primary);
+        std::memset(c.lit_secondary, 0, sizeof c.lit_secondary);
         im->hot.active_mask.fetch_or(1u << c.shard, std::memory_order_relaxed);
     }
     tls.gen = log->gen_;
@@ -1606,14 +1723,20 @@ bool wire_enqueue_slow(WireLog* log, WireLogThreadCtx* ctx, PackedLine& rec, boo
         if (wire_push_mpsc(hm, hd, rec, size, new_tail)) {
             __atomic_fetch_add(&hm->published, 1ull, __ATOMIC_RELAXED);
             wire_store_rel(&hm->notify, new_tail);
-            if (im->hot.sleeping.load(std::memory_order_relaxed) != 0) wire_notify(log);
+            if (__atomic_load_n(&hm->sleeping, __ATOMIC_SEQ_CST) != 0) {
+                __atomic_store_n(&hm->sleeping, 0, __ATOMIC_RELAXED);
+                wire_notify(log);
+            }
             return true;
         }
         if (wire_push_mpsc(ctx->meta, ctx->data, rec, size, new_tail)) {
             __atomic_fetch_add(&ctx->meta->published, 1ull, __ATOMIC_RELAXED);
             if (ctx->exclusive) ctx->tail = new_tail;
             wire_store_rel(&ctx->meta->notify, new_tail);
-            if (im->hot.sleeping.load(std::memory_order_relaxed) != 0) wire_notify(log);
+            if (__atomic_load_n(&ctx->meta->sleeping, __ATOMIC_SEQ_CST) != 0) {
+                __atomic_store_n(&ctx->meta->sleeping, 0, __ATOMIC_RELAXED);
+                wire_notify(log);
+            }
             return true;
         }
         WireLog::note_drop(ctx, true);
@@ -1624,7 +1747,10 @@ bool wire_enqueue_slow(WireLog* log, WireLogThreadCtx* ctx, PackedLine& rec, boo
         if (ctx->exclusive) ctx->tail = new_tail;
         ctx->notify_count = 0;
         wire_store_rel(&ctx->meta->notify, new_tail);
-        if (im->hot.sleeping.load(std::memory_order_relaxed) != 0) wire_notify(log);
+        if (__atomic_load_n(&ctx->meta->sleeping, __ATOMIC_SEQ_CST) != 0) {
+            __atomic_store_n(&ctx->meta->sleeping, 0, __ATOMIC_RELAXED);
+            wire_notify(log);
+        }
         return true;
     }
     WireLog::note_drop(ctx, false);
@@ -1634,7 +1760,11 @@ bool wire_enqueue_slow(WireLog* log, WireLogThreadCtx* ctx, PackedLine& rec, boo
 void wire_notify(WireLog* log) noexcept {
     WireLogImpl* im = log->impl_;
     if (!im) return;
-    if (im->hot.sleeping.exchange(0, std::memory_order_acq_rel) != 0) wake_fd_signal(im);
+    if (im->hot.sleeping.exchange(0, std::memory_order_acq_rel) != 0) {
+        for (uint32_t i = 0; i < kWireShards; ++i)
+            __atomic_store_n(&im->hot.shards[i].sleeping, 0ull, std::memory_order_relaxed);
+        wake_fd_signal(im);
+    }
 }
 
 WireLog::WireLog(const char* path, int min_level, int mode, const char* module, bool mirror_stderr) {
@@ -1671,6 +1801,9 @@ WireLog::WireLog(const char* path, int min_level, int mode, const char* module, 
     if (const char* sp = std::getenv("PITLANE_LOG_SPIN_US"); sp && sp[0]) {
         im->spin_us = env_u64("PITLANE_LOG_SPIN_US", im->spin_us);
         if (im->spin_us > 60000000ull) im->spin_us = 60000000ull;
+        const long ncpu = ::sysconf(_SC_NPROCESSORS_ONLN);
+        const uint64_t default_spin = ncpu >= 8 ? 1u : 0u;
+        im->spin_wait = static_cast<uint8_t>(env_u64("PITLANE_LOG_SPIN_WAIT", default_spin) != 0);
     }
     if (const char* pp = std::getenv("PITLANE_LOG_POLL_PAUSES"); pp && pp[0]) {
         const uint64_t v = env_u64("PITLANE_LOG_POLL_PAUSES", im->poll_pauses);
@@ -1749,8 +1882,10 @@ WireLog::WireLog(const char* path, int min_level, int mode, const char* module, 
         }
         im->fmt.lit_entries = im->lit_entries;
         im->fmt.lit_arena = im->lit_arena;
+        prefault_range(im->lit_hdr, kRecLitBytes);
         for (uint32_t i = 0; i < kWireShards; ++i) {
             im->hot.shards[i].notify = im->hot.shards[i].head;
+            im->hot.shards[i].sleeping = 0;
         }
     }
     if (create_wake_fd(im) != 0) {

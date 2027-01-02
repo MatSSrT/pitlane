@@ -276,11 +276,11 @@ cd build && ctest --output-on-failure
 
 测试环境：Ubuntu 26.04.1 LTS、内核 `7.0.0-56-generic`、root 虚拟机（`CapEff=000001ffffffffff`）；Intel Core Ultra 5 225H，8 逻辑 CPU（虚拟化拓扑报告 8 socket × 1 物理核）、NUMA 0，无 cpufreq governor 接口，THP `never`，显式大页 75（空闲 0），`RLIMIT_MEMLOCK` 8 MiB；GCC 15.2.0 `Release`（`-O3 -DNDEBUG`），`PITLANE_ENABLE_PERF=ON`、`LTO=ON`、`NATIVE=ON`，`RELAX_LATENCY=ON`、`SANITIZE/PGO=OFF`。共享虚拟化主机存在宿主机调度抖动，按主机调优规则使用 relax 门限采集并照常记录实际纳秒值；完整环境元数据见 [doc/benchmarks/t2t_baseline.json](doc/benchmarks/t2t_baseline.json)。
 
-| 标准 T2T | 2027-01-01 中位数（5 次运行 × 5 批 × 2000 样本） |
+| 标准 T2T | 2027-01-02 中位数（5 次运行 × 5 批 × 2000 样本） |
 | --- | --- |
-| `t2t` | p50 379 ns · p90 711 ns · p99 1995 ns · p999 2989 ns · raw p999 231783 ns · max 3046 ns · stalls 131 |
+| `t2t` | p50 309 ns · p90 522 ns · p99 1325 ns · p999 2192 ns · raw p999 118338 ns · max 2384 ns · stalls 62 |
 
-5 次独立运行全部通过 relax 门限，逐次 p99 为 2216 / 1832 / 2136 / 1995 / 1981 ns，其中 4 次 ≤ 2 µs，中位 p99 为 1995 ns。本轮把引擎立即委托路径移到策略行情镜像、信号转发与因子 bookkeeping 之前，行情/委托直连环改用零拷贝 `poll_single_view` 接收，立即委托分支复用行情本地时间戳；清理残留基准进程后在空闲宿主机上复测得到上述结果。共享虚拟化主机无调频/隔离控制，宿主机抢占仍使 `raw_p999` 达到 232 µs（`max` 3046 ns），单次运行偶有超过 2 µs；专用主机上请用严格构建复测（`cmake -S . -B build-strict -DCMAKE_BUILD_TYPE=Release -DPITLANE_ENABLE_PERF=ON` 后运行 `scripts/t2t_bench.py --build build-strict --runs 5`）。T2T 探针在虚拟化拓扑下使用全部在线 CPU（`pinned_cpus=0..7`），日志落盘不参与测量（热路径仅做无锁分片入队）。
+5 次独立运行全部通过 relax 门限，逐次 p99 为 1469 / 1463 / 1325 / 1305 / 1300 ns，5 次均 ≤ 2 µs，中位 p99 为 1325 ns。T2T 路径沿用槽位布局优化轮次：大行情槽位把发布字、热字段前缀与探针时间戳放在同一行，小委托槽位保持消息体与发布字同处一行；生产者在发布后对下一槽位第二行做写意图预取；OMS 以单次哈希探测完成查重、插入、查找与删除；tag 生成避开本地时间与取模除法，资金预算在倍数为 1 时跳过除法。本轮在 tickcol、EMA、订单簿与日志环缓存行优化后于同一共享主机复测，p50 335→309 ns、p99 1880→1325 ns、p999 2617→2192 ns，5 次运行均低于 2 µs；宿主机抢占仍使 `raw_p999` 达到 118 µs（`max` 2384 ns）；专用主机上请用严格构建复测（`cmake -S . -B build-strict -DCMAKE_BUILD_TYPE=Release -DPITLANE_ENABLE_PERF=ON` 后运行 `scripts/t2t_bench.py --build build-strict --runs 5`）。T2T 探针在虚拟化拓扑下使用全部在线 CPU（`pinned_cpus=0..7`），日志落盘不参与测量（热路径仅做无锁分片入队）。
 
 ```bash
 cmake -S . -B build-perf -DCMAKE_BUILD_TYPE=Release -DPITLANE_ENABLE_PERF=ON
@@ -296,8 +296,8 @@ python3 scripts/t2t_bench.py --build build-perf --runs 5 --out doc/benchmarks/t2
 
 | 操作（10 万事件 + 20 万 query，5 次运行中位数） | p50 ns | p99 ns |
 | --- | ---: | ---: |
-| `mutation_all`（add/modify/cancel/trade） | 28 | 65 |
-| `query_all`（best/depth/metrics/level） | 30 | 69 |
+| `mutation_all`（add/modify/cancel/trade） | 30 | 112 |
+| `query_all`（best/depth/metrics/level） | 35 | 139 |
 
 ```bash
 cmake --build build -j --target pitlane_book_bench

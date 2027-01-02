@@ -31,9 +31,14 @@ public:
     IdMint(uint16_t site, uint8_t kind) noexcept : site_(site), kind_(kind) {}
 
     uint64_t next(int day_index, int sec_of_day) noexcept {
-        const uint32_t serial = serial_.fetch_add(1, std::memory_order_relaxed) & 0x00ffffffu;
         const uint8_t day_mod = uint8_t((day_index % 10 + 10) % 10);
-        return seal_id(site_, kind_, day_mod, ten_sec_slot(sec_of_day), serial);
+        return next_parts(day_mod, ten_sec_slot(sec_of_day));
+    }
+
+    // Caller already split the wall clock into its two id fields.
+    uint64_t next_parts(uint8_t day_mod, uint16_t ten_sec) noexcept {
+        const uint32_t serial = serial_.fetch_add(1, std::memory_order_relaxed) & 0x00ffffffu;
+        return seal_id(site_, kind_, day_mod, ten_sec, serial);
     }
 
     // Moves the serial base before the first next(). A restarted engine reserves

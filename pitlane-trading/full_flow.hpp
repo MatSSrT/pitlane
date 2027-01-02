@@ -1725,13 +1725,14 @@ private:
                 if (i + 1 > child_high_) child_high_ = i + 1;
                 return i;
             }
-            const OmsOrder* o = oms_.find_local(child_[i].local);
+            int oms_index = -1;
+            const OmsOrder* o = oms_.find_local_index(child_[i].local, oms_index);
             if (o && (o->phase == static_cast<uint8_t>(Phase::Filled) ||
                       o->phase == static_cast<uint8_t>(Phase::Cancelled) ||
                       o->phase == static_cast<uint8_t>(Phase::Denied) ||
                       o->phase == static_cast<uint8_t>(Phase::Expired))) {
                 settle_cash(i);
-                (void)oms_.drop(child_[i].local);
+                (void)oms_.drop_at(oms_index, child_[i].local);
                 child_[i] = Child{};
                 return i;
             }
@@ -2343,6 +2344,8 @@ private:
                     base = denom > 0 && counter_cash <= INT64_MAX / 10000000000ll
                                ? counter_cash * 10000000000ll / denom
                                : INT64_MAX;
+                } else if (m == 1) {
+                    base = counter_cash > INT64_MAX / 10000 ? INT64_MAX : counter_cash * 10000;
                 } else {
                     base = counter_cash > INT64_MAX / 10000 ? INT64_MAX : counter_cash * 10000 / m;
                 }

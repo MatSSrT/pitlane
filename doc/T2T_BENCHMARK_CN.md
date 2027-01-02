@@ -59,7 +59,7 @@ t2t_meta scenario=t2t pinned_cpus=<csv>
 
 JSON schema 为 `pitlane-t2t-benchmark/2`，包含 `generated`、`git`（commit/branch/dirty）、`environment`（CPU 型号、逻辑 CPU、socket/物理核、NUMA、调频、THP/大页、`RLIMIT_MEMLOCK`、容器与 `CapEff`）、`build`（编译器、构建类型、PERF/RELAX/SANITIZE/NATIVE/LTO/PGO）、`standard`（分位/停顿/聚合定义）以及唯一 `result`（`passed`、逐运行逐批、`summary`、`worst_run`、`protocol`）。更新基线时重新运行同一命令写入 `doc/benchmarks/t2t_baseline.json`，并在下方记录表追加一行。
 
-## 4. 当前基线（2027-01-01，唯一标准 `t2t`）
+## 4. 当前基线（2027-01-02，唯一标准 `t2t`）
 
 - 主机/环境：Ubuntu 26.04.1 LTS，内核 `7.0.0-56-generic`，root 虚拟机（`CapEff=000001ffffffffff`）；Intel Core Ultra 5 225H，8 逻辑 CPU（虚拟化拓扑报告 8 socket × 1 物理核），NUMA 0；无 cpufreq governor 接口，THP `never`，显式大页 75（空闲 0），`RLIMIT_MEMLOCK` 8 MiB。共享虚拟化主机存在宿主机调度抖动，按主机调优规则使用 `PITLANE_RELAX_LATENCY=ON` 采集正式基线，实际纳秒值照常记录。
 - 构建：`Release`，GCC `15.2.0`（`-O3 -DNDEBUG`），`PITLANE_ENABLE_PERF=ON`、`LTO=ON`、`NATIVE=ON`、`RELAX_LATENCY=ON`、`SANITIZE=OFF`、`PGO=OFF`。
@@ -67,9 +67,9 @@ JSON schema 为 `pitlane-t2t-benchmark/2`，包含 `generated`、`git`（commit/
 
 | 场景 | 运行×批×样本 | p50 (ns) | p90 (ns) | p99 (ns) | p999 (ns) | raw p999 (ns) | max (ns) | stalls（中位） | 结论 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `t2t` | 5 × 5 × 2000 | 379 | 711 | 1995 | 2989 | 231783 | 3046 | 131 | PASS（relax 门限） |
+| `t2t` | 5 × 5 × 2000 | 309 | 522 | 1325 | 2192 | 118338 | 2384 | 62 | PASS（relax 门限） |
 
-5 次独立运行全部通过 relax 门限（50 ms / 100 ms），逐次 p99 为 2216 / 1832 / 2136 / 1995 / 1981 ns，其中 4 次 ≤ 2 µs，中位 p99 为 1995 ns。本轮热路径把引擎立即委托路径移到策略镜像、信号转发和因子 bookkeeping 之前，行情/委托直连环改用零拷贝 `poll_single_view` 接收，引擎在立即委托分支复用行情本地时间戳而不再先调用时钟接口；清理残留基准进程后在空闲宿主机上复测得到上述结果。共享虚拟化主机无调频/隔离控制，宿主机抢占仍使 `raw_p999` 达到 232 µs（`max` 3046 ns），单次运行 p99 偶有超过 2 µs；专用主机上按严格构建复测的命令如下：
+5 次独立运行全部通过 relax 门限（50 ms / 100 ms），逐次 p99 为 1469 / 1463 / 1325 / 1305 / 1300 ns，5 次均 ≤ 2 µs，中位 p99 为 1325 ns。T2T 路径本身沿用槽位布局优化轮次：大行情槽位把发布字、热字段前缀与探针时间戳放在同一行，小委托槽位保持消息体与发布字同处一行；生产者在发布后对下一槽位第二行做写意图预取；OMS 以单次哈希探测完成查重、插入、查找与删除；tag 生成避开本地时间与取模除法，资金预算在倍数为 1 时跳过除法。本轮在完成 tickcol、EMA、订单簿与日志环缓存行优化后于同一共享主机复测：p50 335→309 ns、p99 1880→1325 ns、p999 2617→2192 ns，5 次运行均低于 2 µs；宿主机抢占仍使 `raw_p999` 达到 118 µs（`max` 2384 ns）。专用主机上按严格构建复测的命令如下：
 
 ```bash
 cmake -S . -B build-strict -DCMAKE_BUILD_TYPE=Release -DPITLANE_ENABLE_PERF=ON
@@ -95,3 +95,6 @@ python3 scripts/t2t_bench.py --build build-strict --runs 5
 | 2027-01-01 | `t2t` 本机复测（5×5×2000，10000 预热，relax 门限） | 419 ns | 2236 ns | 3312 ns | stalls 中位 113，`raw_p999` 192513 ns；Intel Core Ultra 5 225H 8 vCPU 共享虚拟机、GCC 15.2.0，`PITLANE_RELAX_LATENCY=ON`；逐次 p99 2201/2420/2109/2236/2337 ns；去掉引擎行情循环中 `poll_single` 前多余的 88 字节清零，虚拟化拓扑下 T2T 探针改用全部在线 CPU；p50 与旧主机 403 ns 持平，p99 受宿主机调度抖动影响高于严格门限，基线 JSON 记录本机环境 |
 | 2027-01-01 | `t2t` 立即委托优先 + 零拷贝收包（5×5×2000，10000 预热，relax 门限） | 434 ns | 2538 ns | 3459 ns | stalls 中位 151，`raw_p999` 289264 ns；引擎立即委托路径先于策略镜像/信号转发/因子 bookkeeping，行情与委托直连环使用 `poll_single_view` 零拷贝接收，立即委托分支复用行情本地时间戳；逐次 p99 2487/2419/2560/2538/3234 ns；共享虚拟机宿主机调度尾抖动仍高于 2 µs 严格门限，专用主机需按严格构建复测 |
 | 2027-01-01 | `t2t` 清理残留进程后空闲宿主机复测（5×5×2000，10000 预热，relax 门限） | 379 ns | 1995 ns | 2989 ns | stalls 中位 131，`raw_p999` 231783 ns；逐次 p99 2216/1832/2136/1995/1981 ns，4/5 次 ≤2 µs，中位进入 2 µs 以内；共享虚拟机仍存在宿主机调度长尾，基线 JSON 已更新 |
+| 2027-01-01 | `t2t` 槽位缓存行布局 + 第二行写意图预取 + 单探测 OMS/资金快速路径（5×5×2000，10000 预热，relax 门限） | 336 ns | 1817 ns | 2592 ns | stalls 中位 101，`raw_p999` 147221 ns；逐次 p99 1730/2155/1689/1817/1838 ns，4/5 次 ≤2 µs；行情大消息把发布字与名称/价格/时间戳前缀及探针时间戳放在同一行，小消息保持消息体与发布字同一行，生产者对下一槽位第二行写意图预取，OMS 单次探测查重插入/查找删除，tag 生成避开本地时间与除法，资金预算倍数为 1 时跳过除法；p50 379→336 ns、p99 1995→1817 ns、p999 2989→2592 ns |
+| 2027-01-02 | `t2t` tickcol/订单簿优化后复测（5×5×2000，10000 预热，relax 门限） | 335 ns | 1880 ns | 2617 ns | stalls 中位 119，`raw_p999` 186886 ns；逐次 p99 2003/1880/1900/1801/1873 ns，4/5 次 ≤2 µs；T2T 路径未改动，结果处于共享宿主机抖动范围；基线 JSON 刷新 |
+| 2027-01-02 | `t2t` 最终热路径轮次复测（5×5×2000，10000 预热，relax 门限） | 309 ns | 1325 ns | 2192 ns | stalls 中位 62，`raw_p999` 118338 ns；逐次 p99 1469/1463/1325/1305/1300 ns，5/5 次 ≤2 µs；T2T 路径未改动，在日志环缓存行对齐与 tickcol/EMA/订单簿快路径之后复测；基线 JSON 刷新 |

@@ -95,7 +95,7 @@ per-run batches, `summary`, `worst_run`, `protocol`). To refresh the baseline,
 run the same command into `doc/benchmarks/t2t_baseline.json` and append one row
 to the history table below.
 
-## 4. Current baseline (2027-01-01, the only standard `t2t`)
+## 4. Current baseline (2027-01-02, the only standard `t2t`)
 
 - Host/environment: Ubuntu 26.04.1 LTS, kernel `7.0.0-56-generic`, root VM
   (`CapEff=000001ffffffffff`); Intel Core Ultra 5 225H, 8 logical CPUs
@@ -111,19 +111,21 @@ to the history table below.
 
 | Scenario | Runs × batches × samples | p50 (ns) | p90 (ns) | p99 (ns) | p999 (ns) | raw p999 (ns) | max (ns) | stalls (median) | Result |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `t2t` | 5 × 5 × 2000 | 379 | 711 | 1995 | 2989 | 231783 | 3046 | 131 | PASS (relax gate) |
+| `t2t` | 5 × 5 × 2000 | 309 | 522 | 1325 | 2192 | 118338 | 2384 | 62 | PASS (relax gate) |
 
 All five independent runs passed the relax gates (50 ms / 100 ms); per-run p99
-was 2216 / 1832 / 2136 / 1995 / 1981 ns, with four of five runs at or below
-2 µs and a median p99 of 1995 ns. The hot path runs the engine's immediate order
-path before strategy mirroring, signal forwarding, and factor bookkeeping,
-receives quote/order direct rings with zero-copy `poll_single_view`, and reuses
-the quote's local timestamp on the immediate branch instead of reading the clock
-first. These values were collected on an idle host after clearing residual
-benchmark processes. The shared virtualized host has no frequency/isolation
-control, so host preemption still pushes `raw_p999` to 232 µs (`max` 3046 ns)
-and individual runs can occasionally exceed 2 µs; on a dedicated host rerun
-with the strict build as follows:
+was 1469 / 1463 / 1325 / 1305 / 1300 ns, all five runs at or below 2 µs, with a
+median p99 of 1325 ns. The T2T path itself is unchanged from the slot-layout
+round (large quote slots keep the publish word, hot body prefix and probe
+timestamp on one line; small intent slots keep body and publish word together;
+producers write-prefetch the next slot's second line; OMS does duplicate
+check/insert/lookup/remove in one hash probe; tag generation avoids localtime
+and modulo division; the cash budget skips division when the multiplier is
+one). This round re-measured on the same shared host after the tickcol, EMA,
+order-book and log-ring cache-line work: p50 335→309 ns, p99 1880→1325 ns,
+p999 2617→2192 ns, with all runs below 2 µs; host preemption still pushes
+`raw_p999` to 118 µs (`max` 2384 ns). On a dedicated host rerun with the strict
+build as follows:
 
 ## 5. Standard-protocol history
 
@@ -141,3 +143,5 @@ Re-run `t2t` after every hot-path adjustment and append here.
 | 2027-01-01 | `t2t` host re-measurement (5×5×2000, 10000 warmup, relax gate) | 419 ns | 2236 ns | 3312 ns | Median stalls 113, `raw_p999` 192513 ns; Intel Core Ultra 5 225H 8-vCPU shared VM, GCC 15.2.0, `PITLANE_RELAX_LATENCY=ON`; per-run p99 2201/2420/2109/2236/2337 ns; removed the redundant 88-byte clear before `poll_single` in the engine quote loop and made the T2T probe use all online CPUs on virtualized topologies; p50 matches the previous host's 403 ns while p99 reflects host jitter; baseline JSON records this host's environment |
 | 2027-01-01 | `t2t` immediate order first + zero-copy receive (5×5×2000, 10000 warmup, relax gate) | 434 ns | 2538 ns | 3459 ns | median stalls 151, `raw_p999` 289264 ns; engine immediate order runs before strategy mirror/signal forward/factor bookkeeping, quote and order direct rings use zero-copy `poll_single_view`, immediate branch reuses the quote local timestamp; per-run p99 2487/2419/2560/2538/3234 ns; shared-VM host jitter still exceeds the 2 µs strict gate, rerun on a dedicated host with the strict build |
 | 2027-01-01 | `t2t` idle-host rerun after clearing residual processes (5×5×2000, 10000 warmup, relax gate) | 379 ns | 1995 ns | 2989 ns | median stalls 131, `raw_p999` 231783 ns; per-run p99 2216/1832/2136/1995/1981 ns, 4/5 runs ≤ 2 µs and median under 2 µs; shared-VM host scheduling tail remains, baseline JSON refreshed |
+| 2027-01-01 | `t2t` slot cache-line layout + second-line write prefetch + single-probe OMS/cash fast path (5×5×2000, 10000 warmup, relax gate) | 336 ns | 1817 ns | 2592 ns | median stalls 101, `raw_p999` 147221 ns; per-run p99 1730/2155/1689/1817/1838 ns, 4/5 runs ≤ 2 µs; large quote slots place publish word, hot body prefix and probe timestamp on one line while small slots keep body and publish word together, producers write-prefetch the next slot's second line, OMS does duplicate check/insert/lookup/remove in one probe, tag generation avoids localtime and modulo division, cash budget skips division when multiplier is one; p50 379→336 ns, p99 1995→1817 ns, p999 2989→2592 ns |
+| 2027-01-02 | `t2t` re-measurement after tickcol/order-book optimization (5×5×2000, 10000 warmup, relax gate) | 335 ns | 1880 ns | 2617 ns | median stalls 119, `raw_p999` 186886 ns; per-run p99 2003/1880/1900/1801/1873 ns, 4/5 runs ≤ 2 µs; T2T path unchanged, values within shared-host jitter; baseline JSON refreshed |

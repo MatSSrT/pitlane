@@ -102,17 +102,28 @@ public:
             }
             capacity_cells_ = cells;
         }
+        bool same_names = specs != nullptr && cols == cols_;
+        if (same_names) {
+            for (int c = 0; c < cols; ++c) {
+                if (std::memcmp(names_[c], specs[c].name, kTickNameCap) != 0) {
+                    same_names = false;
+                    break;
+                }
+            }
+        }
         rows_ = rows;
         cols_ = cols;
-        std::memset(names_, 0, sizeof names_);
-        if (specs) {
-            for (int c = 0; c < cols; ++c) {
-                const std::size_t len = std::strlen(specs[c].name);
-                if (len >= kTickNameCap) {
-                    release();
-                    return false;
+        if (!same_names) {
+            std::memset(names_, 0, sizeof names_);
+            if (specs) {
+                for (int c = 0; c < cols; ++c) {
+                    const std::size_t len = std::strlen(specs[c].name);
+                    if (len >= kTickNameCap) {
+                        release();
+                        return false;
+                    }
+                    std::memcpy(names_[c], specs[c].name, len);
                 }
-                std::memcpy(names_[c], specs[c].name, len);
             }
         }
         return true;
@@ -202,12 +213,7 @@ inline bool tickcol_build_features(const TickFrameView& v, const TickFeatureBuil
     if (v.rows == 0) return true;
     const int64_t n = v.rows;
     const int cols = cfg.nfeatures;
-    const bool own_tmp = !(scratch && scratch_rows >= n);
-    float* tmp = own_tmp ? static_cast<float*>(tickcol_aligned_alloc(static_cast<std::size_t>(n) * sizeof(float))) : scratch;
-    if (!tmp) {
-        out.release();
-        return false;
-    }
+    float* base = out.data();
     const float nan = std::numeric_limits<float>::quiet_NaN();
     for (int f = 0; f < cols; ++f) {
         const TickFeatureSpec& sp = cfg.feats[f];
@@ -217,36 +223,35 @@ inline bool tickcol_build_features(const TickFrameView& v, const TickFeatureBuil
         const bool need_col = kind == TickFeatureKind::Raw || kind == TickFeatureKind::ReturnPpm ||
                               kind == TickFeatureKind::Sma || kind == TickFeatureKind::Ema;
         if (need_col && (col < 0 || col >= v.schema->ncols)) {
-            if (own_tmp) std::free(tmp);
             out.release();
             return false;
         }
         if ((kind == TickFeatureKind::Spread || kind == TickFeatureKind::Mid) &&
             (cfg.bid_col < 0 || cfg.bid_col >= v.schema->ncols || cfg.ask_col < 0 ||
              cfg.ask_col >= v.schema->ncols)) {
-            if (own_tmp) std::free(tmp);
             out.release();
             return false;
         }
         if (kind == TickFeatureKind::Imbalance &&
             (cfg.bid_qty_col < 0 || cfg.bid_qty_col >= v.schema->ncols || cfg.ask_qty_col < 0 ||
              cfg.ask_qty_col >= v.schema->ncols)) {
-            if (own_tmp) std::free(tmp);
             out.release();
             return false;
         }
         if (kind == TickFeatureKind::ReturnPpm || kind == TickFeatureKind::Sma || kind == TickFeatureKind::Ema) {
             if (sp.period <= 0) {
-                if (own_tmp) std::free(tmp);
                 out.release();
                 return false;
             }
         }
         const int64_t* x = need_col ? v.cols[col] : nullptr;
+        // Write directly into the row-major tensor column instead of building
+        // a contiguous scratch column and transposing it afterwards.
+        float* dst = base + f;
         bool ok = true;
         switch (kind) {
         case TickFeatureKind::Raw:
-            for (int64_t i = 0; i < n; ++i) tmp[i] = static_cast<float>(x[i]);
+            for (int64_t i = 0; i < n; ++i) dst[i * cols] = static_cast<float>(x[i]);
             break;
         case TickFeatureKind::Spread: {
             const int64_t* bid = v.cols[cfg.bid_col];
@@ -254,9 +259,9 @@ inline bool tickcol_build_features(const TickFrameView& v, const TickFeatureBuil
             for (int64_t i = 0; i < n; ++i) {
                 int64_t d = 0;
                 if (bid[i] <= 0 || ask[i] <= 0 || !tickcol_sub_i64(ask[i], bid[i], d))
-                    tmp[i] = nan;
+                    dst[i * cols] = nan;
                 else
-                    tmp[i] = static_cast<float>(d);
+                    dst[i * cols] = static_cast<float>(d);
             }
             break;
         }
@@ -266,9 +271,9 @@ inline bool tickcol_build_features(const TickFrameView& v, const TickFeatureBuil
             for (int64_t i = 0; i < n; ++i) {
                 int64_t s = 0;
                 if (bid[i] <= 0 || ask[i] <= 0 || !tickcol_add_i64(bid[i], ask[i], s))
-                    tmp[i] = nan;
+                    dst[i * cols] = nan;
                 else
-                    tmp[i] = static_cast<float>(s) * 0.5f;
+                    dst[i * cols] = static_cast<float>(s) * 0.5f;
             }
             break;
         }
@@ -278,9 +283,9 @@ inline bool tickcol_build_features(const TickFrameView& v, const TickFeatureBuil
             for (int64_t i = 0; i < n; ++i) {
                 int64_t total = 0;
                 if (bq[i] < 0 || aq[i] < 0 || !tickcol_add_i64(bq[i], aq[i], total) || total <= 0)
-                    tmp[i] = nan;
+                    dst[i * cols] = nan;
                 else
-                    tmp[i] = static_cast<float>(static_cast<double>(bq[i]) / static_cast<double>(total));
+                    dst[i * cols] = static_cast<float>(static_cast<double>(bq[i]) / static_cast<double>(total));
             }
             break;
         }
@@ -288,16 +293,22 @@ inline bool tickcol_build_features(const TickFrameView& v, const TickFeatureBuil
             const int lag = sp.period;
             for (int64_t i = 0; i < n; ++i) {
                 if (i < lag || x[i - lag] == 0) {
-                    tmp[i] = nan;
+                    dst[i * cols] = nan;
                 } else {
                     const double prev = static_cast<double>(x[i - lag]);
-                    tmp[i] = static_cast<float>((static_cast<double>(x[i]) - prev) * 1e6 / prev);
+                    dst[i * cols] = static_cast<float>((static_cast<double>(x[i]) - prev) * 1e6 / prev);
                 }
             }
             break;
         }
         case TickFeatureKind::Sma: {
             const int period = sp.period == 0 ? 1 : sp.period;
+            const float fperiod = static_cast<float>(period);
+            // For a power-of-two period the reciprocal is exact, so multiply
+            // and divide produce identical float results and the multiply
+            // avoids a scalar divide per row.
+            const bool pow2 = (period & (period - 1)) == 0;
+            const float inv = pow2 ? 1.0f / fperiod : 0.0f;
             int64_t sum = 0;
             for (int64_t i = 0; i < n; ++i) {
                 int64_t next = 0;
@@ -313,7 +324,12 @@ inline bool tickcol_build_features(const TickFrameView& v, const TickFeatureBuil
                     }
                     sum = next;
                 }
-                tmp[i] = i >= period - 1 ? static_cast<float>(sum) / static_cast<float>(period) : nan;
+                if (i < period - 1) {
+                    dst[i * cols] = nan;
+                } else {
+                    const float v = static_cast<float>(sum);
+                    dst[i * cols] = pow2 ? v * inv : v / fperiod;
+                }
             }
             break;
         }
@@ -323,26 +339,25 @@ inline bool tickcol_build_features(const TickFrameView& v, const TickFeatureBuil
                 ok = false;
                 break;
             }
-            tmp[0] = static_cast<float>(e.v);
+            dst[0] = static_cast<float>(e.v);
             for (int64_t i = 1; i < n; ++i) {
                 if (!ema_push(e, x[i])) {
                     ok = false;
                     break;
                 }
-                tmp[i] = static_cast<float>(e.v);
+                dst[i * cols] = static_cast<float>(e.v);
             }
             break;
         }
         default: ok = false; break;
         }
         if (!ok) {
-            if (own_tmp) std::free(tmp);
             out.release();
             return false;
         }
-        for (int64_t r = 0; r < n; ++r) out.data()[r * cols + f] = tmp[r];
     }
-    if (own_tmp) std::free(tmp);
+    (void)scratch;
+    (void)scratch_rows;
     return true;
 }
 

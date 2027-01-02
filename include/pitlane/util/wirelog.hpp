@@ -182,8 +182,134 @@ private:
     }
 };
 
+// Compact payload writer for the inline hot path. It encodes the same bytes
+// as PackedLine::put but keeps the cursor and argument count in registers and
+// writes directly into a ring slot (or a stack record on the slow lanes), so
+// the hot path never builds a stack record and copies it afterwards.
+struct WirePacker {
+    uint8_t* p;
+    uint32_t used;
+    uint16_t nargs;
+    uint8_t ok;
+    uint8_t pad;
+
+    PITLANE_INLINE void fail() noexcept {
+        ok = 0;
+        used = PackedLine::Cap + 1u;
+    }
+    PITLANE_INLINE void append(uint8_t tag, const void* src, uint32_t n) noexcept {
+        // A failed pack parks the cursor past Cap, so the remaining appends
+        // fail on the same single comparison without checking ok again.
+        if (unlikely(used > PackedLine::Cap - 1u - n)) {
+            fail();
+            return;
+        }
+        p[used] = tag;
+        std::memcpy(p + used + 1, src, n);
+        used += 1u + n;
+        ++nargs;
+    }
+    PITLANE_INLINE void append_ref(uint16_t ref) noexcept {
+        if (unlikely(used > PackedLine::Cap - 2u)) {
+            fail();
+            return;
+        }
+        std::memcpy(p + used, &ref, sizeof ref);
+        used += 2u;
+        ++nargs;
+    }
+    PITLANE_INLINE void append_str(const char* s, uint32_t len) noexcept {
+        if (len <= 63u) {
+            if (unlikely(used > PackedLine::Cap - 1u || len > PackedLine::Cap - used - 1u)) {
+                fail();
+                return;
+            }
+            p[used] = static_cast<uint8_t>(0x40u | len);
+            if (len) std::memcpy(p + used + 1, s, len);
+            used += 1u + len;
+        } else {
+            if (unlikely(used > PackedLine::Cap - 3u || len > PackedLine::Cap - used - 3u)) {
+                fail();
+                return;
+            }
+            p[used] = 9;
+            const uint16_t l = static_cast<uint16_t>(len);
+            std::memcpy(p + used + 1, &l, sizeof l);
+            if (l) std::memcpy(p + used + 3, s, l);
+            used += 3u + l;
+        }
+        ++nargs;
+    }
+    // Unchecked variants for the fast lane: the caller has already verified
+    // that the summed encoded size of every argument fits in the payload, so
+    // each argument is written without a per-argument bounds branch.
+    PITLANE_INLINE void append_nc(uint8_t tag, const void* src, uint32_t n) noexcept {
+        p[used] = tag;
+        std::memcpy(p + used + 1, src, n);
+        used += 1u + n;
+        ++nargs;
+    }
+    PITLANE_INLINE void append_ref_nc(uint16_t ref) noexcept {
+        std::memcpy(p + used, &ref, sizeof ref);
+        used += 2u;
+        ++nargs;
+    }
+    PITLANE_INLINE void append_str_nc(const char* s, uint32_t len) noexcept {
+        if (len <= 63u) {
+            p[used] = static_cast<uint8_t>(0x40u | len);
+            if (len) std::memcpy(p + used + 1, s, len);
+            used += 1u + len;
+        } else {
+            p[used] = 9;
+            const uint16_t l = static_cast<uint16_t>(len);
+            std::memcpy(p + used + 1, &l, sizeof l);
+            if (l) std::memcpy(p + used + 3, s, l);
+            used += 3u + l;
+        }
+        ++nargs;
+    }
+    // Runtime-length string for the fast lane: reserves `reserve` bytes for the
+    // fixed-size arguments that follow, so a failure never lets later unchecked
+    // writes pass the payload end; the whole call then falls back to log_slow.
+    PITLANE_INLINE void append_str_fast(const char* s, uint32_t reserve) noexcept {
+        const uint32_t len = static_cast<uint32_t>(std::strlen(s));
+        const uint64_t need = (len <= 63u ? 1ull : 3ull) + len + reserve;
+        if (unlikely(len > 65535u || need > PackedLine::Cap || used > PackedLine::Cap - need)) {
+            ok = 0;
+            return;
+        }
+        append_str_nc(s, len);
+    }
+
+    template <class T>
+    PITLANE_INLINE void put(T v) noexcept {
+        using D = std::remove_cv_t<std::remove_reference_t<T>>;
+        if constexpr (std::is_same<D, bool>::value) {
+            int32_t x = v ? 1 : 0;
+            append(0, &x, sizeof x);
+        } else if constexpr (std::is_integral<D>::value && std::is_signed<D>::value && sizeof(D) <= 4) {
+            int32_t x = static_cast<int32_t>(v);
+            append(0, &x, sizeof x);
+        } else if constexpr (std::is_integral<D>::value && std::is_unsigned<D>::value && sizeof(D) <= 4) {
+            uint32_t x = static_cast<uint32_t>(v);
+            append(1, &x, sizeof x);
+        } else if constexpr (std::is_integral<D>::value && std::is_signed<D>::value) {
+            int64_t x = static_cast<int64_t>(v);
+            append(2, &x, sizeof x);
+        } else if constexpr (std::is_integral<D>::value && std::is_unsigned<D>::value) {
+            uint64_t x = static_cast<uint64_t>(v);
+            append(3, &x, sizeof x);
+        } else if constexpr (std::is_floating_point<D>::value) {
+            double x = static_cast<double>(v);
+            append(8, &x, sizeof x);
+        } else {
+            static_assert(sizeof(D) == 0, "unsupported wire type");
+        }
+    }
+};
+
 PITLANE_INLINE constexpr uint32_t wire_entry_size(uint32_t used) noexcept {
-    return 8u + ((PackedLine::kHeader + used + 7u) & ~7u);
+    return (8u + ((PackedLine::kHeader + used + 7u) & ~7u) + 63u) & ~63u;
 }
 static_assert(offsetof(PackedLine, used) == 24 && offsetof(PackedLine, nargs) == 26 &&
                   offsetof(PackedLine, flags) == 27,
@@ -291,7 +417,10 @@ struct alignas(kCacheLine) WireLogShardMeta {
     // on the next line, and the producer reads head only when the shard fills.
     uint64_t tail;
     uint64_t published;
-    uint64_t pad0[6];
+    // Mirror of the logger sleep state on the producer's hot line, so the hot
+    // path checks it without touching a separate shared cache line.
+    uint64_t sleeping;
+    uint64_t pad0[5];
     uint64_t head;
     uint64_t pad1[7];
     uint64_t notify;  // tail position announced to the backend every few records
@@ -304,7 +433,7 @@ inline constexpr uint32_t kWireHighShard = 16;
 inline constexpr uint32_t kWireOverflowShard = 17;
 inline constexpr uint32_t kWireShards = 18;
 inline constexpr uint32_t kWireShardBytes = 256u * 1024u;
-inline constexpr uint32_t kWireMaxRecord = 552;  // 8 stamp + 28 header + 512 payload, padded to 8
+inline constexpr uint32_t kWireMaxRecord = 576;  // max entry rounded to a 64-byte cache line
 inline constexpr uint32_t kWireSlots = 64;
 
 // Interned literal table persisted in the recovery sidecar. Records reference
@@ -453,15 +582,22 @@ PITLANE_INLINE void wire_copy_record(uint8_t* dst, const PackedLine& src, uint32
 class WireLog;
 struct WireLogImpl;
 
-struct WireLitCacheEnt {
-    uint64_t hash;
-    uint32_t id;
-    uint32_t pad;
-};
+// Direct-mapped literal cache entry packed into 8 bytes: high 48 bits hold the
+// literal hash fingerprint (top bit forced set so zero means empty), low 16
+// bits hold the packed 2-byte wire reference. A slot also contributes its own
+// index bits, so a hit matches 51 hash bits.
+PITLANE_INLINE uint32_t wire_lit_slot8(uint64_t hash) noexcept {
+    return static_cast<uint32_t>(hash >> 12) & 7u;
+}
+PITLANE_INLINE uint32_t wire_lit_slot16(uint64_t hash) noexcept {
+    return static_cast<uint32_t>(hash >> 12) & (kWireLitCacheSize - 1u);
+}
+PITLANE_INLINE uint64_t wire_lit_key(uint64_t hash) noexcept {
+    return (hash >> 16) | (1ull << 47);
+}
 
 struct WireLogThreadCtx {
-    WireLog* owner;
-    uint64_t gen;
+    // First cache line: every field read or written by the log() hot path.
     WireLogShardMeta* meta;
     uint8_t* data;
     uint64_t tail;
@@ -469,17 +605,24 @@ struct WireLogThreadCtx {
     uint64_t seq_next;
     uint64_t seq_end;
     uint32_t tid;
-    uint32_t shard;
-    uint8_t exclusive;
+    uint8_t use_tsc;
     uint8_t shared_shard;
+    uint8_t exclusive;
+    uint8_t pad0;
+    // Cold fields (attach, refill, drops, literal cache) follow.
+    WireLog* owner;
+    uint64_t gen;
+    uint32_t shard;
+    uint32_t notify_count;
     std::atomic<uint64_t>* filtered;
     std::atomic<uint64_t>* dropped;
     std::atomic<uint64_t>* high_dropped;
     std::atomic<uint64_t>* next_seq;
-    std::atomic<uint8_t>* sleeping;
-    uint32_t notify_count;
     uint32_t notify_pad;
-    WireLitCacheEnt lit_cache[kWireLitCacheSize];
+    // One-line primary cache for the hottest literals; a wider secondary cache
+    // absorbs misses before they reach the locked literal table.
+    alignas(64) uint64_t lit_primary[8];
+    uint64_t lit_secondary[kWireLitCacheSize];
 };
 
 struct WireLogTls {
@@ -547,14 +690,15 @@ public:
 
     template <class... Ts>
     PITLANE_HOT PITLANE_INLINE bool log(int level, Ts... xs) noexcept {
-        if (unlikely(level > min_.load(std::memory_order_relaxed))) {
-            note_filtered();
-            return false;
+        if (likely(level <= min_.load(std::memory_order_relaxed))) {
+            if (unlikely(!hot_)) return false;
+            WireLogThreadCtx* ctx = tls_ctx();
+            if (unlikely(!ctx)) return false;
+            if (likely(ctx->use_tsc != 0)) return log_at_impl(ctx, wire_tsc_ticks(), level, 1, xs...);
+            return log_at_impl(ctx, wire_sys_realtime_ns(), level, 0, xs...);
         }
-        if (likely(g_wire_clock.ready.load(std::memory_order_acquire) != 0)) {
-            return log_at_impl(wire_tsc_ticks(), level, 1, xs...);
-        }
-        return log_at_impl(wire_sys_realtime_ns(), level, 0, xs...);
+        note_filtered();
+        return false;
     }
 
     // Same as log() but with a caller-supplied event timestamp in nanoseconds,
@@ -565,7 +709,10 @@ public:
             note_filtered();
             return false;
         }
-        return log_at_impl(ts_ns, level, 0, xs...);
+        if (unlikely(!hot_)) return false;
+        WireLogThreadCtx* ctx = tls_ctx();
+        if (unlikely(!ctx)) return false;
+        return log_at_impl(ctx, ts_ns, level, 0, xs...);
     }
 
     void pump() noexcept;
@@ -587,7 +734,6 @@ private:
     }
 
     PITLANE_HOT PITLANE_INLINE void note_filtered() noexcept {
-        if (unlikely(!hot_)) return;
         if (likely(g_wire_tls.gen == gen_)) {
             wire_bump(g_wire_tls.filtered, g_wire_tls.exclusive);
             return;
@@ -597,39 +743,21 @@ private:
     }
 
     template <class... Ts>
-    PITLANE_HOT PITLANE_INLINE bool log_at_impl(int64_t ts, int level, uint8_t raw_tsc, Ts... xs) noexcept {
-        if (unlikely(!hot_)) return false;
-        WireLogThreadCtx* ctx = tls_ctx();
-        const uint8_t lvl = static_cast<uint8_t>(level < 0 ? 0 : (level > 255 ? 255 : level));
-        PackedLine rec;
-        rec.init(lvl, ts, ctx->tid);
-        rec.set_raw_tsc(raw_tsc != 0);
-        (put_arg(rec, ctx, xs), ...);
-        if (unlikely(!rec.is_ok())) {
-            note_drop(ctx, level <= 1);
-            return false;
-        }
+    PITLANE_HOT PITLANE_INLINE bool log_at_impl(WireLogThreadCtx* ctx, int64_t ts, int level, uint8_t raw_tsc,
+                                                Ts... xs) noexcept {
         if (unlikely(level <= 1 || ctx->shared_shard != 0)) {
-            // Slow/priority lanes are rare: pay the CRC32C here so warning and
-            // error records stay checksummed even if the process crashes before
-            // the backend drains them. The normal fast path defers CRC32C to
-            // the backend and keeps checksum == 0 in the ring.
-            if (unlikely(ctx->seq_next >= ctx->seq_end)) refill_seq(ctx);
-            rec.seq = ctx->seq_next++;
-            rec.checksum = wire_record_crc(&rec);
-            return wire_enqueue_slow(this, ctx, rec, level <= 1);
+            return log_slow(ctx, ts, level, raw_tsc, xs...);
         }
-        if (unlikely(ctx->seq_next >= ctx->seq_end)) refill_seq(ctx);
-        rec.seq = ctx->seq_next++;
-        const uint32_t used = rec.used;
-        const uint32_t size = wire_entry_size(used);
+        // Normal lane: reserve the slot first and encode the payload straight
+        // into the ring entry. Nothing becomes visible until the entry stamp
+        // and the shard tail are released below.
         WireLogShardMeta* meta = ctx->meta;
         uint64_t tail = ctx->tail;
         uint64_t head = ctx->head_cache;
-        if (unlikely(tail - head + size > kWireShardBytes)) {
+        if (unlikely(tail - head + kWireMaxRecord > kWireShardBytes)) {
             head = wire_load_acq(&meta->head);
             ctx->head_cache = head;
-            if (unlikely(tail - head + size > kWireShardBytes)) {
+            if (unlikely(tail - head + kWireMaxRecord > kWireShardBytes)) {
                 note_drop(ctx, false);
                 return false;
             }
@@ -638,55 +766,189 @@ private:
         if (unlikely(off + kWireMaxRecord > kWireShardBytes)) {
             tail += kWireShardBytes - off;
             off = 0;
-            if (unlikely(tail - head + size > kWireShardBytes)) {
+            if (unlikely(tail - head + kWireMaxRecord > kWireShardBytes)) {
                 head = wire_load_acq(&meta->head);
                 ctx->head_cache = head;
-                if (unlikely(tail - head + size > kWireShardBytes)) {
+                if (unlikely(tail - head + kWireMaxRecord > kWireShardBytes)) {
                     note_drop(ctx, false);
                     return false;
                 }
             }
         }
         uint8_t* entry = ctx->data + off;
-        wire_copy_record(entry + 8, rec, used);
-        __atomic_store_n(reinterpret_cast<uint64_t*>(entry), tail + 1, __ATOMIC_RELEASE);
-        wire_store_rel(&meta->tail, tail + size);
-        ctx->tail = tail + size;
-        wire_store_rlx(&meta->published, wire_load_rlx(&meta->published) + 1);
-        const uint32_t nc = ctx->notify_count + 1u;
-        if (unlikely(nc >= 8u)) {
-            ctx->notify_count = 0;
-            wire_store_rel(&meta->notify, tail + size);
-        } else {
-            ctx->notify_count = nc;
+        PackedLine* rec = reinterpret_cast<PackedLine*>(entry + 8);
+        // One capacity decision for the whole argument list; the fast packer
+        // then writes each argument at its running offset without per-argument
+        // bounds branches.
+        uint32_t fixed_total = 0;
+        ((fixed_total += wire_arg_size(xs)), ...);
+        if (unlikely(fixed_total > PackedLine::Cap)) return log_slow(ctx, ts, level, raw_tsc, xs...);
+        WirePacker pk{rec->b, 0, 0, 1, 0};
+        (pack_arg<false>(pk, ctx, xs, fixed_total), ...);
+        if (unlikely(!pk.ok)) {
+            // An unregistered literal (or an oversized payload) aborts the
+            // direct write and retries through the out-of-line lane, keeping
+            // the hot function free of calls inside the packing sequence.
+            return log_slow(ctx, ts, level, raw_tsc, xs...);
         }
-        if (unlikely(ctx->sleeping->load(std::memory_order_seq_cst) != 0)) wire_notify(this);
+        if (unlikely(ctx->seq_next >= ctx->seq_end)) refill_seq(ctx);
+        const uint64_t seq = ctx->seq_next++;
+        const uint32_t lvl = static_cast<uint32_t>(level < 0 ? 0 : (level > 3 ? 3 : level));
+        const uint32_t word = pk.used | (static_cast<uint32_t>(pk.nargs) << 16) |
+                              ((lvl | 4u | (raw_tsc != 0 ? 8u : 0u)) << 24);
+#if defined(__SSE2__) && defined(__x86_64__)
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(&rec->ts_ns), _mm_set_epi64x(
+            static_cast<long long>(seq), static_cast<long long>(ts)));
+        const uint64_t tid_ck = static_cast<uint64_t>(ctx->tid);
+        std::memcpy(&rec->tid, &tid_ck, sizeof tid_ck);
+        std::memcpy(&rec->used, &word, sizeof word);
+#else
+        rec->ts_ns = ts;
+        rec->seq = seq;
+        rec->tid = ctx->tid;
+        rec->checksum = 0;
+        std::memcpy(&rec->used, &word, sizeof word);
+#endif
+        const uint32_t size = wire_entry_size(pk.used);
+        const uint64_t next_tail = tail + size;
+        __atomic_store_n(reinterpret_cast<uint64_t*>(entry), tail + 1, __ATOMIC_RELEASE);
+        wire_store_rel(&meta->tail, next_tail);
+        ctx->tail = next_tail;
+        wire_store_rlx(&meta->published, wire_load_rlx(&meta->published) + 1);
+        if (unlikely((seq & 31u) == 0)) wire_store_rel(&meta->notify, next_tail);
+        if (unlikely(__atomic_load_n(&meta->sleeping, __ATOMIC_SEQ_CST) != 0)) {
+            __atomic_store_n(&meta->sleeping, 0, __ATOMIC_RELAXED);
+            wire_notify(this);
+        }
+        // Pull the next entry's lines into this core with write intent before
+        // returning; a sparse caller's sleep between log calls then starts
+        // from a warm line instead of a cold read-for-ownership miss.
+        uint32_t next_off = static_cast<uint32_t>(next_tail & (kWireShardBytes - 1u));
+        if (unlikely(next_off + kWireMaxRecord > kWireShardBytes)) next_off = 0;
+        __builtin_prefetch(ctx->data + next_off, 1, 3);
+        __builtin_prefetch(ctx->data + next_off + 64u, 1, 3);
+        __builtin_prefetch(ctx->data + next_off + 128u, 1, 3);
         return true;
     }
 
-    PITLANE_INLINE void put_arg(PackedLine& rec, WireLogThreadCtx* ctx, LogLit v) noexcept {
-        if (v.hash != 0 && rec.is_ok()) {
-            WireLitCacheEnt& e = ctx->lit_cache[static_cast<uint32_t>(v.hash) & (kWireLitCacheSize - 1u)];
-            if (likely(e.hash == v.hash)) {
-                if (likely(e.id != kWireLitInline)) rec.append_lit_ref(static_cast<uint16_t>(e.id));
-                else rec.put(v);
-                return;
-            }
-            const uint16_t id = register_lit(ctx, v);
-            if (id != kWireLitInline) {
-                rec.append_lit_ref(id);
-                return;
-            }
+    // Slow/priority lanes are rare: build a stack record, pay CRC32C here so
+    // warning/error records stay checksummed across a crash, and route through
+    // the multi-producer or reserved-lane path. Kept out of line so the normal
+    // hot path has no stack record, canary, or slow-path register pressure.
+    template <class... Ts>
+    PITLANE_NOINLINE bool log_slow(WireLogThreadCtx* ctx, int64_t ts, int level, uint8_t raw_tsc, Ts... xs) noexcept {
+        const uint8_t lvl = static_cast<uint8_t>(level < 0 ? 0 : (level > 255 ? 255 : level));
+        PackedLine rec;
+        WirePacker pk{rec.b, 0, 0, 1, 0};
+        (pack_arg<true>(pk, ctx, xs), ...);
+        if (unlikely(!pk.ok)) {
+            note_drop(ctx, level <= 1);
+            return false;
         }
-        rec.put(v);
+        rec.ts_ns = ts;
+        rec.tid = ctx->tid;
+        const uint32_t word = pk.used | (static_cast<uint32_t>(pk.nargs) << 16) |
+                              (static_cast<uint32_t>((lvl & 3u) | 4u | (raw_tsc != 0 ? 8u : 0u)) << 24);
+        std::memcpy(&rec.used, &word, sizeof word);
+        if (unlikely(ctx->seq_next >= ctx->seq_end)) refill_seq(ctx);
+        rec.seq = ctx->seq_next++;
+        rec.checksum = wire_record_crc(&rec);
+        return wire_enqueue_slow(this, ctx, rec, level <= 1);
     }
 
     template <class T>
-    PITLANE_INLINE void put_arg(PackedLine& rec, WireLogThreadCtx*, T v) noexcept {
-        rec.put(v);
+    static PITLANE_INLINE uint32_t wire_arg_size(const T& v) noexcept {
+        using D = std::remove_cv_t<std::remove_reference_t<T>>;
+        if constexpr (std::is_same<D, LogLit>::value) {
+            (void)v;
+            return 2u;
+        } else if constexpr (std::is_same<D, const char*>::value || std::is_same<D, char*>::value) {
+            // Runtime length: checked individually by append_str_fast, which
+            // reserves the fixed-size tail already accounted for here.
+            (void)v;
+            return 0u;
+        } else if constexpr (std::is_same<D, bool>::value) {
+            (void)v;
+            return 5u;
+        } else if constexpr (std::is_integral<D>::value && sizeof(D) <= 4) {
+            (void)v;
+            return 5u;
+        } else if constexpr (std::is_integral<D>::value) {
+            (void)v;
+            return 9u;
+        } else if constexpr (std::is_floating_point<D>::value) {
+            (void)v;
+            return 9u;
+        } else {
+            (void)v;
+            return 0u;
+        }
     }
 
-    static uint16_t register_lit(WireLogThreadCtx* ctx, LogLit s) noexcept;
+    template <bool Slow, class T>
+    PITLANE_INLINE void pack_arg(WirePacker& pk, WireLogThreadCtx* ctx, T v, uint32_t fixed_total = 0) noexcept {
+        using D = std::remove_cv_t<std::remove_reference_t<T>>;
+        if constexpr (std::is_same<D, LogLit>::value) {
+            if (likely(v.hash != 0)) {
+                const uint64_t key = wire_lit_key(v.hash);
+                const uint32_t s8 = wire_lit_slot8(v.hash);
+                const uint64_t w = ctx->lit_primary[s8];
+                if (likely((w >> 16) == key)) {
+                    const uint16_t ref = static_cast<uint16_t>(w);
+                    if constexpr (Slow) pk.append_ref(ref);
+                    else pk.append_ref_nc(ref);
+                    return;
+                }
+                if constexpr (!Slow) {
+                    const uint64_t w2 = ctx->lit_secondary[wire_lit_slot16(v.hash)];
+                    if ((w2 >> 16) == key) {
+                        ctx->lit_primary[s8] = w2;
+                        pk.append_ref_nc(static_cast<uint16_t>(w2));
+                        return;
+                    }
+                }
+            }
+            if constexpr (!Slow) {
+                pk.ok = 0;
+            } else {
+                const uint16_t ref = resolve_lit_ref_slow(ctx, v.p, v.len, v.hash);
+                if (ref != kWireLitInline) pk.append_ref(ref);
+                else pk.append_str(v.p ? v.p : "", v.len);
+            }
+        } else if constexpr (std::is_same<D, const char*>::value || std::is_same<D, char*>::value) {
+            const char* s = v ? v : "";
+            if constexpr (Slow) pk.append_str(s, static_cast<uint32_t>(std::strlen(s)));
+            else if (pk.ok) pk.append_str_fast(s, fixed_total);
+        } else {
+            if constexpr (Slow) {
+                pk.put(v);
+            } else if constexpr (std::is_same<D, bool>::value) {
+                const int32_t x = v ? 1 : 0;
+                pk.append_nc(0, &x, sizeof x);
+            } else if constexpr (std::is_integral<D>::value && std::is_signed<D>::value && sizeof(D) <= 4) {
+                const int32_t x = static_cast<int32_t>(v);
+                pk.append_nc(0, &x, sizeof x);
+            } else if constexpr (std::is_integral<D>::value && std::is_unsigned<D>::value && sizeof(D) <= 4) {
+                const uint32_t x = static_cast<uint32_t>(v);
+                pk.append_nc(1, &x, sizeof x);
+            } else if constexpr (std::is_integral<D>::value && std::is_signed<D>::value) {
+                const int64_t x = static_cast<int64_t>(v);
+                pk.append_nc(2, &x, sizeof x);
+            } else if constexpr (std::is_integral<D>::value && std::is_unsigned<D>::value) {
+                const uint64_t x = static_cast<uint64_t>(v);
+                pk.append_nc(3, &x, sizeof x);
+            } else if constexpr (std::is_floating_point<D>::value) {
+                const double x = static_cast<double>(v);
+                pk.append_nc(8, &x, sizeof x);
+            } else {
+                static_assert(sizeof(D) == 0, "unsupported wire type");
+            }
+        }
+    }
+
+    static PITLANE_NOINLINE uint16_t resolve_lit_ref_slow(WireLogThreadCtx* ctx, const char* p, uint32_t len,
+                                                          uint64_t hash) noexcept;
+    static uint16_t register_lit_ref(WireLogThreadCtx* ctx, LogLit s) noexcept;
     static PITLANE_NOINLINE void note_drop(WireLogThreadCtx* ctx, bool high) noexcept;
     static PITLANE_NOINLINE void refill_seq(WireLogThreadCtx* ctx) noexcept;
 

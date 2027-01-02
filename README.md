@@ -235,11 +235,11 @@ The project has exactly one standard T2T: the production `--mp` console topology
 
 Test environment: Ubuntu 26.04.1 LTS, kernel `7.0.0-56-generic`, root VM (`CapEff=000001ffffffffff`); Intel Core Ultra 5 225H, 8 logical CPUs (virtualized topology reports 8 sockets × 1 physical core), NUMA 0, no cpufreq governor interface, THP `never`, 75 hugepages (0 free), 8 MiB `RLIMIT_MEMLOCK`; GCC 15.2.0 `Release` (`-O3 -DNDEBUG`), `PITLANE_ENABLE_PERF=ON`, `LTO=ON`, `NATIVE=ON`, `RELAX_LATENCY=ON`, `SANITIZE/PGO=OFF`. The shared virtualized host has host-scheduler jitter, so the baseline follows the host-tuning rule with the relax gates while still recording the actual nanosecond values; full environment metadata is in [doc/benchmarks/t2t_baseline.json](doc/benchmarks/t2t_baseline.json).
 
-| Standard T2T | 2027-01-01 median (5 runs × 5 batches × 2000 samples) |
+| Standard T2T | 2027-01-02 median (5 runs × 5 batches × 2000 samples) |
 | --- | --- |
-| `t2t` | p50 379 ns · p90 711 ns · p99 1995 ns · p999 2989 ns · raw p999 231783 ns · max 3046 ns · stalls 131 |
+| `t2t` | p50 309 ns · p90 522 ns · p99 1325 ns · p999 2192 ns · raw p999 118338 ns · max 2384 ns · stalls 62 |
 
-All five independent runs passed the relax gates; per-run p99 was 2216 / 1832 / 2136 / 1995 / 1981 ns, with four of five runs at or below 2 µs and a median p99 of 1995 ns. This round moved the engine's immediate order path ahead of the strategy quote mirror, signal forward, and factor bookkeeping, switched the direct quote/order rings to zero-copy `poll_single_view` receive, and reused the quote's local timestamp in the immediate branch; these values were collected on an idle host after clearing residual benchmark processes. This shared virtualized host has no frequency/isolation control, so host preemption still pushes `raw_p999` to 232 µs (`max` 3046 ns) and individual runs can occasionally exceed 2 µs. On a dedicated host rerun the strict build (`cmake -S . -B build-strict -DCMAKE_BUILD_TYPE=Release -DPITLANE_ENABLE_PERF=ON`, then `scripts/t2t_bench.py --build build-strict --runs 5`). On virtualized topologies the T2T probe uses all online CPUs (`pinned_cpus=0..7`). Log persistence is outside the measured span and the hot path only enqueues into the lock-free sharded ring.
+All five independent runs passed the relax gates; per-run p99 was 1469 / 1463 / 1325 / 1305 / 1300 ns, all five runs at or below 2 µs, with a median p99 of 1325 ns. The T2T path is unchanged from the slot-layout round (large quote slots keep the publish word, hot body prefix and probe timestamp on one line; small intent slots keep body and publish word together; producers write-prefetch the next slot's second line; OMS does duplicate check/insert/lookup/remove in one hash probe; tag generation avoids localtime and modulo division; the cash budget skips division when the multiplier is one). This round re-measured on the same shared host after the tickcol, EMA, order-book and log-ring cache-line work; p50 335→309 ns, p99 1880→1325 ns, and p999 2617→2192 ns, with all runs below 2 µs. Host preemption still pushes `raw_p999` to 118 µs (`max` 2384 ns). On a dedicated host rerun the strict build (`cmake -S . -B build-strict -DCMAKE_BUILD_TYPE=Release -DPITLANE_ENABLE_PERF=ON`, then `scripts/t2t_bench.py --build build-strict --runs 5`). On virtualized topologies the T2T probe uses all online CPUs (`pinned_cpus=0..7`). Log persistence is outside the measured span and the hot path only enqueues into the lock-free sharded ring.
 
 ```bash
 cmake -S . -B build-perf -DCMAKE_BUILD_TYPE=Release -DPITLANE_ENABLE_PERF=ON
@@ -255,8 +255,8 @@ Strict-build gates: p99 ≤ 2 µs, p999 ≤ 5 µs; shared/virtualized hosts or s
 
 | Operation (100k events, 200k queries, 5-run median) | p50 ns | p99 ns |
 | --- | ---: | ---: |
-| `mutation_all` (add/modify/cancel/trade) | 28 | 65 |
-| `query_all` (best/depth/metrics/level) | 30 | 69 |
+| `mutation_all` (add/modify/cancel/trade) | 30 | 112 |
+| `query_all` (best/depth/metrics/level) | 35 | 139 |
 
 ```bash
 cmake --build build -j --target pitlane_book_bench

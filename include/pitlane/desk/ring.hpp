@@ -31,10 +31,12 @@ class FanRing {
     // to write an ack/need cache line to start a new round.
     static constexpr uint64_t kTagNeed = ~uint64_t{0};
 
-    // Put the body first so small messages (Intent is 56 bytes) keep both the
-    // body and the publish word in one 64-byte line. The ack/need fields sit
-    // after the state, off the reader's hot line.
-    struct alignas(kCacheLine) Slot {
+    // A small body (up to 56 bytes, e.g. Intent) fits beside the publish word in
+    // one line, so the body goes first. A larger body (Quote is 72 bytes) puts
+    // the publish word first: the reader's acquire load then brings the body
+    // prefix it needs (name, prices, timestamps) on the same line. The ack/need
+    // fields stay off the reader's hot line in both layouts.
+    struct alignas(kCacheLine) SlotSmall {
         T body{};
         std::atomic<uint64_t> state{0};
         std::atomic<uint64_t> ack{0};
@@ -45,6 +47,21 @@ class FanRing {
         uint64_t probe_t0{0};
 #endif
     };
+    struct alignas(kCacheLine) SlotLarge {
+        std::atomic<uint64_t> state{0};
+#ifdef PITLANE_LATENCY_PROBES
+        // On a large body the probe timestamp shares the reader's first line
+        // with the publish word and body prefix, so a reader's acquire load
+        // brings everything the order path needs in one line transfer.
+        uint64_t probe_t0{0};
+#else
+        uint64_t pad_{0};
+#endif
+        T body{};
+        std::atomic<uint64_t> ack{0};
+        uint64_t need{kTagNeed};
+    };
+    using Slot = std::conditional_t<(sizeof(T) <= 56), SlotSmall, SlotLarge>;
 
 public:
     static_assert((Cap & (Cap - 1u)) == 0u, "Cap must be a power of two");
@@ -271,6 +288,16 @@ public:
     // Warm the next slot's control line while the caller drains a backlog.
     PITLANE_HOT PITLANE_INLINE void prefetch_slot(uint64_t pos) const noexcept {
         prefetch_r(&slots_[pos & mask_]);
+    }
+
+    // Write-intent prefetch of the slot line after the publish word. Producers
+    // poll the first line for readiness; the second line (tail of a large body
+    // and the probe sidecar) is not touched by readers until later, so warming
+    // it avoids a cold ownership fetch inside the publish stores.
+    PITLANE_HOT PITLANE_INLINE void prefetch_write_second(uint64_t pos) const noexcept {
+        if (sizeof(Slot) <= kCacheLine) return;
+        auto* p = reinterpret_cast<unsigned char*>(const_cast<Slot*>(&slots_[pos & mask_]));
+        prefetch_w(p + kCacheLine);
     }
 
     PITLANE_HOT PITLANE_INLINE bool ack(uint64_t pos, unsigned reader) noexcept {

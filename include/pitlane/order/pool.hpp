@@ -47,26 +47,32 @@ public:
     bool drop(uint64_t id) noexcept {
         const int k = find_key(id);
         if (unlikely(k < 0)) return false;
-        const int slot = at_[k];
-        erase_key(static_cast<uint32_t>(k));
-        slot_[slot].live = 0;
-        slot_[slot].id = 0;
-        free_[nfree_++] = slot;
-        return true;
+        return drop_index(k);
     }
 
     // Reserves the slot and id index, then returns the storage for the caller
     // to initialize in place. Duplicate id or a full pool returns nullptr.
+    // One probe pass both rejects a duplicate and finds the insert position.
     PITLANE_HOT T* take_slot(uint64_t id) noexcept {
-        if (unlikely(id == 0 || nfree_ == 0 || find_key(id) >= 0)) return nullptr;
-        const int slot = free_[--nfree_];
-        if (unlikely(!insert_key(id, slot))) {
-            ++nfree_;
-            return nullptr;
+        if (unlikely(id == 0 || nfree_ == 0)) return nullptr;
+        const uint32_t mask = kIndex - 1;
+        const uint64_t m = mix(id);
+        const uint16_t want = sig_of_mix(m);
+        uint32_t i = static_cast<uint32_t>(m & mask);
+        for (int n = 0; n < kIndex; ++n) {
+            if (sig_[i] == 0) {
+                const int slot = free_[--nfree_];
+                key_[i] = id;
+                sig_[i] = want;
+                at_[i] = slot;
+                slot_[slot].id = id;
+                slot_[slot].live = 1;
+                return &slot_[slot].body;
+            }
+            if (sig_[i] == want && key_[i] == id) return nullptr;
+            i = (i + 1u) & mask;
         }
-        slot_[slot].id = id;
-        slot_[slot].live = 1;
-        return &slot_[slot].body;
+        return nullptr;
     }
 
     PITLANE_HOT T* find(uint64_t id) noexcept {
@@ -79,6 +85,30 @@ public:
         const int k = find_key(id);
         if (unlikely(k < 0)) return nullptr;
         return &slot_[at_[k]].body;
+    }
+
+    // Index-based lookup for callers that will drop the same entry: the hash
+    // probe runs once instead of once per find and once again per drop.
+    PITLANE_HOT int find_index(uint64_t id) const noexcept { return find_key(id); }
+
+    PITLANE_HOT T* find_at(int k) noexcept {
+        if (unlikely(k < 0 || k >= kIndex || sig_[k] == 0)) return nullptr;
+        return &slot_[at_[k]].body;
+    }
+
+    PITLANE_HOT const T* find_at(int k) const noexcept {
+        if (unlikely(k < 0 || k >= kIndex || sig_[k] == 0)) return nullptr;
+        return &slot_[at_[k]].body;
+    }
+
+    bool drop_index(int k) noexcept {
+        if (unlikely(k < 0 || k >= kIndex || sig_[k] == 0)) return false;
+        const int slot = at_[k];
+        erase_key(static_cast<uint32_t>(k));
+        slot_[slot].live = 0;
+        slot_[slot].id = 0;
+        free_[nfree_++] = slot;
+        return true;
     }
 
 private:

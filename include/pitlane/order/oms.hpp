@@ -296,6 +296,30 @@ public:
 
     PITLANE_HOT const OmsOrder* find_local(uint64_t local) const noexcept { return pool_.find(local); }
 
+    // Single-probe lookup paired with drop_at: callers that inspect an order
+    // and then retire it avoid hashing the same id twice.
+    PITLANE_HOT OmsOrder* find_local_index(uint64_t local, int& index) noexcept {
+        index = pool_.find_index(local);
+        return index < 0 ? nullptr : pool_.find_at(index);
+    }
+
+    PITLANE_HOT bool drop_at(int index, uint64_t local) noexcept {
+        const OmsOrder* o = pool_.find_at(index);
+        if (unlikely(!o || live_phase(o->phase))) return false;
+        int at = -1;
+        for (int i = 0; i < n_; ++i) {
+            if (ids_[i] == local) {
+                at = i;
+                break;
+            }
+        }
+        if (unlikely(at < 0)) return false;
+        ids_[at] = ids_[n_ - 1];
+        ids_[n_ - 1] = 0;
+        --n_;
+        return pool_.drop_index(index);
+    }
+
     const OmsOrder* find_client(uint64_t client) const noexcept {
         for (int i = 0; i < n_; ++i) {
             const OmsOrder* o = pool_.find(ids_[i]);

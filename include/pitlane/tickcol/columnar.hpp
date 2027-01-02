@@ -123,11 +123,13 @@ struct TickFrame {
     int64_t rows{0};
 
     bool init(const TickSchema& s) noexcept {
-        if (!s.valid()) return false;
+        // The stored schema was validated when it was adopted, so an equal
+        // incoming schema is valid too; check reuse before paying validation.
         if (schema.ncols > 0 && tickcol_schema_equal(schema, s)) {
             clear();
             return true;
         }
+        if (!s.valid()) return false;
         clear();
         for (int c = 0; c < kTickMaxColumns; ++c) cols[c].release();
         schema = s;

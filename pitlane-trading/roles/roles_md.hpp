@@ -34,17 +34,17 @@ inline bool shard_quote_sink(void* user, const pitlane::Quote& q) {
     if (trading_t2t::probe().ensure()) {
         uint64_t cyc = 0;
         if (pitlane::cycles_ordered(cyc)) {
-            pitlane::Quote tagged = q;
-            tagged.probe_t0 = cyc;
-            const bool ok = c->shard->quotes.publish(tagged, 0);
-            if (ok) c->shard->quotes.prefetch_slot(c->shard->quotes.tail());
+            // The probe timestamp rides in the ring slot sidecar, so the Quote
+            // body keeps its production layout.
+            const bool ok = c->shard->quotes.publish_probe(q, 0, cyc);
+            if (ok) c->shard->quotes.prefetch_write_second(c->shard->quotes.tail());
             trading_t2t::probe().note_quote(q.name, cyc);
             return ok;
         }
     }
 #endif
     if (!c->shard->quotes.publish(q, 0)) return false;
-    c->shard->quotes.prefetch_slot(c->shard->quotes.tail());
+    c->shard->quotes.prefetch_write_second(c->shard->quotes.tail());
     return true;
 }
 
@@ -430,13 +430,28 @@ inline int run_tape_md_role(const pitlane::Account& acct, pitlane::Desk* desk, M
 #ifdef PITLANE_LATENCY_PROBES
                 uint64_t probe_cyc = 0;
                 if (trading_t2t::probe().ensure()) {
-                    if (pitlane::cycles_ordered(probe_cyc)) q.probe_t0 = probe_cyc;
+                    if (!pitlane::cycles_ordered(probe_cyc)) probe_cyc = 0;
                 }
 #endif
                 if (shard) {
+#ifdef PITLANE_LATENCY_PROBES
+                    if (probe_cyc != 0) (void)shard->quotes.publish_probe(q, 0, probe_cyc);
+                    else (void)shard->quotes.publish(q, 0);
+#else
                     (void)shard->quotes.publish(q, 0);
+#endif
+                    shard->quotes.prefetch_write_second(shard->quotes.tail());
                 } else {
-                    if (desk->quotes.publish(q, quote_mask)) desk->quotes.prefetch_slot(desk->quotes.tail());
+#ifdef PITLANE_LATENCY_PROBES
+                    if (probe_cyc != 0) {
+                        if (desk->quotes.publish_probe(q, quote_mask, probe_cyc))
+                            desk->quotes.prefetch_write_second(desk->quotes.tail());
+                    } else if (desk->quotes.publish(q, quote_mask))
+                        desk->quotes.prefetch_write_second(desk->quotes.tail());
+#else
+                    if (desk->quotes.publish(q, quote_mask))
+                        desk->quotes.prefetch_write_second(desk->quotes.tail());
+#endif
                 }
 #ifdef PITLANE_LATENCY_PROBES
                 if (probe_cyc != 0) trading_t2t::probe().note_quote(q.name, probe_cyc);

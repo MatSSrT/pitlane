@@ -313,20 +313,22 @@ inline int run_engine_role(const pitlane::Account& acct, const pitlane::StratCfg
     const bool forward_paper = need_paper_quotes;
 #endif
     const bool forward_any = direct_gw && (signal_host || forward_paper);
-    auto dispatch_quote = [&](const pitlane::Quote& q) {
+    auto dispatch_quote = [&](const pitlane::Quote& q, uint64_t slot_t0 = 0) {
         // Immediate order execution runs first so a quote reaches the order
         // path before the strategy mirror, signal forward, and bookkeeping.
 #ifdef PITLANE_LATENCY_PROBES
         const uint32_t probe_acct = td_acct ? td_acct : 1;
         if (t2t_auto && (paper_book || adopted) && q.name != 0 && q.bid_px > 0 &&
             q.ask_px >= q.bid_px && q.ask_px > 0) {
-            const uint64_t t0 = q.probe_t0 != 0 ? q.probe_t0 : trading_t2t::probe().last_quote(q.name);
+            const uint64_t t0 = slot_t0 != 0 ? slot_t0 : trading_t2t::probe().last_quote(q.name);
             if (t0 != 0) {
                 const int64_t now = q.local_us > 0 ? q.local_us : now_us();
                 flow.on_quote_mark(q.name, q);
                 const int64_t sec = now / 1000000;
-                const uint64_t tag = flow.mint().next(static_cast<int>(sec / 86400),
-                                                      static_cast<int>(sec % 86400));
+                const int64_t day = sec / 86400;
+                const int sod = static_cast<int>(sec - day * 86400);
+                const uint8_t day_mod = static_cast<uint8_t>((day % 10 + 10) % 10);
+                const uint64_t tag = flow.mint().next_parts(day_mod, static_cast<uint16_t>(sod / 10));
                 if (tag != 0) {
                     pitlane::Intent in;
                     pitlane::zero_bytes(&in, sizeof in);
@@ -678,7 +680,11 @@ inline int run_engine_role(const pitlane::Account& acct, const pitlane::StratCfg
                     // Ack after dispatch: the order reaches TD without waiting on
                     // the producer-visibility write, and the single-flight quote
                     // consumer never blocks on one slot.
+#ifdef PITLANE_LATENCY_PROBES
+                    dispatch_quote(*qp, m.quotes.probe_t0_at(qpos));
+#else
                     dispatch_quote(*qp);
+#endif
                     m.quotes.ack_single_ready(qpos);
                     ++qdone;
                     ++moved;

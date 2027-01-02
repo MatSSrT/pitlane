@@ -202,6 +202,7 @@ inline int engine_send_shard(EngineCtx* ctx, const pitlane::Intent& in, uint32_t
         if (ctx->share->td_slots[slot].active.load(std::memory_order_acquire) == 0) return 1;
 #ifdef PITLANE_LATENCY_PROBES
         if (!ctx->share->td_slots[slot].orders.publish_probe(in, 0, probe_order_t0)) return 1;
+        ctx->share->td_slots[slot].orders.prefetch_write_second(ctx->share->td_slots[slot].orders.tail());
 #else
         if (!ctx->share->td_slots[slot].orders.publish(in, 0)) return 1;
 #endif
@@ -217,7 +218,9 @@ inline int engine_send(void* user, const pitlane::Intent& in) {
     if (ctx->shard_orders) return engine_send_shard(ctx, in, in.acct ? in.acct : 1);
     if (!ctx->desk) return 1;
 #ifdef PITLANE_LATENCY_PROBES
-    return ctx->desk->orders.publish_probe(in, ctx->order_mask, probe_order_t0) ? 0 : 1;
+    if (!ctx->desk->orders.publish_probe(in, ctx->order_mask, probe_order_t0)) return 1;
+    ctx->desk->orders.prefetch_write_second(ctx->desk->orders.tail());
+    return 0;
 #else
     return ctx->desk->orders.publish(in, ctx->order_mask) ? 0 : 1;
 #endif

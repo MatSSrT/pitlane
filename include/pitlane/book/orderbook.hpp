@@ -277,7 +277,10 @@ public:
     PITLANE_HOT bool add(const BookEvent& e) noexcept {
         if (e.id == 0 || e.px <= 0 || e.qty <= 0) return false;
         if (e.side != 1 && e.side != 2) return false;
-        if (id_find(e.id) >= 0) return false;
+        const uint32_t h = id_hash(e.id);
+        for (int i = id_bucket_[h]; i >= 0; i = nodes_[i].hash_next) {
+            if (nodes_[i].id == e.id) return false;
+        }
         if (free_node_ < 0 || live_ >= cap_orders_) return false;
         if (!window_set_) {
             if (e.px % tick_size_ != 0) return false;
@@ -295,7 +298,6 @@ public:
         const int n = free_node_;
         free_node_ = nodes_[n].next;
         Node& nd = nodes_[n];
-        nd = Node{};
         nd.id = e.id;
         nd.qty = e.qty;
         nd.ts_us = e.ts_us;
@@ -315,7 +317,8 @@ public:
         ++level.count;
         resting_[s] += e.qty;
         ++live_;
-        id_put(e.id, n);
+        nodes_[n].hash_next = id_bucket_[h];
+        id_bucket_[h] = n;
         return true;
     }
 
@@ -514,7 +517,16 @@ public:
         const int64_t total = out.bid_depth + out.ask_depth;
         if (total > 0) {
             if (total <= INT64_MAX / 1000000) {
-                out.imbalance_ppm = (out.bid_depth * 1000000 + total / 2) / total;
+                const int64_t num = out.bid_depth * 1000000 + total / 2;
+                // Quotient is at most 1,000,000: a double estimate is within
+                // one unit and one exact product check restores the integer.
+                int64_t q = static_cast<int64_t>(static_cast<double>(num) / static_cast<double>(total));
+                const int64_t prod = q * total;
+                if (prod > num)
+                    --q;
+                else if (num - prod >= total)
+                    ++q;
+                out.imbalance_ppm = q;
             } else {
                 // Avoid overflow on extreme synthetic quantities: long division in base 10.
                 const int64_t whole = out.bid_depth / total;
@@ -771,8 +783,7 @@ public:
         for (int h = 0; h < kIdSlots; ++h) {
             for (int n = id_bucket_[h]; n >= 0; n = nodes_[n].hash_next) {
                 if (n >= cap_orders_ || !nodes_[n].used) return false;
-                if ((id_hash(nodes_[n].id) & (static_cast<uint32_t>(kIdSlots) - 1u)) !=
-                    static_cast<uint32_t>(h))
+                if (id_hash(nodes_[n].id) != static_cast<uint32_t>(h))
                     return false;
                 if (++ids > cap_orders_) return false;
             }
@@ -805,31 +816,33 @@ private:
 
     static int side_slot(uint8_t side) noexcept { return side == 1 ? 0 : 1; }
 
+    static constexpr int id_shift() noexcept {
+        int s = 0;
+        int v = kIdSlots;
+        while (v > 1) {
+            v >>= 1;
+            ++s;
+        }
+        return s;
+    }
+    static constexpr int kIdShift = id_shift();
+
+    // Top bits of a single odd-multiplier product give a uniform bucket for
+    // both sequential and scattered venue ids with one 64-bit multiply.
     static uint32_t id_hash(uint64_t x) noexcept {
-        x ^= x >> 33;
-        x *= 0xff51afd7ed558ccdull;
-        x ^= x >> 33;
-        x *= 0xc4ceb9fe1a85ec53ull;
-        x ^= x >> 33;
-        return static_cast<uint32_t>(x);
+        return static_cast<uint32_t>((x * 0x9E3779B97F4A7C15ull) >> (64 - kIdShift));
     }
 
     int id_find(uint64_t id) const noexcept {
         if (id == 0) return -1;
-        const uint32_t h = id_hash(id) & (static_cast<uint32_t>(kIdSlots) - 1u);
+        const uint32_t h = id_hash(id);
         for (int n = id_bucket_[h]; n >= 0; n = nodes_[n].hash_next)
             if (nodes_[n].id == id) return n;
         return -1;
     }
 
-    void id_put(uint64_t id, int node) noexcept {
-        const uint32_t h = id_hash(id) & (static_cast<uint32_t>(kIdSlots) - 1u);
-        nodes_[node].hash_next = id_bucket_[h];
-        id_bucket_[h] = node;
-    }
-
     void id_del(uint64_t id) noexcept {
-        const uint32_t h = id_hash(id) & (static_cast<uint32_t>(kIdSlots) - 1u);
+        const uint32_t h = id_hash(id);
         int* link = &id_bucket_[h];
         while (*link >= 0) {
             const int n = *link;
@@ -991,9 +1004,7 @@ private:
     }
 
     void release_node(int n) noexcept {
-        Node& nd = nodes_[n];
-        nd = Node{};
-        nd.next = free_node_;
+        nodes_[n].next = free_node_;
         free_node_ = n;
     }
 

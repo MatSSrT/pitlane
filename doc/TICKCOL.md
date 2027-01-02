@@ -196,7 +196,7 @@ r.pump(engine);         // decode writes engine column slots directly
   baseline, `write`/`query_all` p99 <= 2.5x baseline; differing protocol prints
   `baseline_skipped` explicitly.
 
-### 5.2 Current baseline (2027-01-01, Release, single reference host)
+### 5.2 Current baseline (2027-01-02, Release, single reference host)
 
 - Host: Ubuntu 26.04.1 LTS, kernel `7.0.0-56-generic` x86_64, Intel Core
   Ultra 5 225H, 8 logical CPUs (shared VM), no cpufreq governor interface;
@@ -205,26 +205,26 @@ r.pump(engine);         // decode writes engine column slots directly
 - Data: 50000 `equity_mbo_v1` events -> 49978 quote rows; mixed 24989 writes /
   49978 queries (333333/666666 ppm, four query classes ~25% each);
   stream=`12888065886235325396`, frame=`165564043809377602`,
-  sink=`17289487230935900747`.
-- Median throughput: ~**217.6K ops/s** (~344 ms for 24989 writes + 49978
+  sink=`5585214721423907731`.
+- Median throughput: ~**853.9K ops/s** (~87.8 ms for 24989 writes + 49978
   queries including measurement overhead; shared-host load varies, see baseline JSON).
 - zstd store: raw 3,198,592 -> compressed 320,467 bytes (~10.02x,
   ratio_ppm=100190; the zstd library version on this host differs from the old
   host so compressed bytes differ slightly, while checksums and data match);
-  write+commit ~11.88 ms, full read ~11.25 ms, 6-column projection ~7.27 ms,
-  second-half range (24989 rows) ~5.89 ms with block skip.
+  write+commit ~10.39 ms, full read ~11.14 ms, 6-column projection ~7.37 ms,
+  second-half range (24989 rows) ~4.86 ms with block skip.
 - Raw ingest: 10000 `I64x8` frames transcoded directly into engine slots in
-  ~135 us (~74M frames/s decode-path).
+  ~126 us (~79M frames/s decode-path).
 - Latency (median of 5 independent processes, ns):
 
 | Operation | n | p50 | p99 | p999 |
 | --- | ---: | ---: | ---: | ---: |
-| `write` | 24989 | 19 | 1799 | 9959 |
-| `query_bars` | 12492 | 1937 | 5534 | 30991 |
-| `query_sma` | 12493 | 761 | 2075 | 8856 |
-| `query_quote_stats` | 12491 | 1796 | 4980 | 26568 |
-| `query_features` | 12477 | 17709 | 53117 | 97415 |
-| `query_all` | 49953 | 1937 | 35411 | 70823 |
+| `write` | 24989 | 19 | 1662 | 4432 |
+| `query_bars` | 12494 | 900 | 2493 | 13297 |
+| `query_sma` | 12495 | 416 | 1108 | 4432 |
+| `query_quote_stats` | 12494 | 1039 | 2494 | 17723 |
+| `query_features` | 12491 | 3048 | 8312 | 39890 |
+| `query_all` | 49974 | 1038 | 7756 | 17729 |
 
 The baseline was recorded on the final module code tree (the JSON `git`
 fields capture the recording snapshot before it was folded into one module
@@ -291,3 +291,5 @@ History:
 | 2026-12-31 | Initial tickcol module: self-describing zstd columnar store with projection/range/append versions, 64B-aligned lock-free in-memory column engine, OHLCV/SMA/EMA/quote stat operators, float32 feature tensor + `.npy`, two raw layouts with zero-copy transcode, `TickReplicaSet` async/semi-sync semantics, fixed-pattern mixed `pitlane_tickcol_bench` and `tickcol_baseline.json` | 50k profile events / 49978 rows, zstd ~10.09x |
 | 2026-12-31 | Module hardening: `PITLANE_ENABLE_TICKCOL`/`pitlane_tickcol` optional target isolating dl/zstd from core; store single-prefix scan/whole-payload read/buffer reuse plus payload hash and append regression tests; feature scratch reuse and validation; `TickRawDecoderTable` custom layouts with `open_custom/append_raw`; `pitlane-trading/tickcol_research.hpp` pipeline and `trading_tickcol_research` test; CI `tickcol_off` job | Folded with the initial commit into one optional module commit |
 | 2027-01-01 | Host re-measurement (Intel Core Ultra 5 225H 8 vCPU, GCC 15.2.0, `equity_mbo_v1` 50k events / 49978 rows, 5-run median) | 217.6K ops/s (~2.8× over the old host's 77.8K); write p99 1799 ns, query_all p99 35411 ns; zstd 10.02×; `tickcol_baseline.json` updated to this host |
+| 2027-01-02 | Operator hot-path optimization (Intel Core Ultra 5 225H 8 vCPU, GCC 15.2.0, `equity_mbo_v1` 50k events / 49978 rows, 5-run median) | 716.3K ops/s (~3.3×); bars p50 1937→969 ns, sma 761→415 ns, quote_stats 1796→1246 ns, features 17709→3876 ns, query_all p99 35411→7756 ns; branchless shift EMA, direct column writes, monotonic bar bucketing, builtin overflow checks, direct row-major tensor writes, CRC32C sink digest; `tickcol_baseline.json` updated |
+| 2027-01-02 | Final hot-path round: EMA short-delta 64-bit truncation folded into the shift bias, exact fast divider for SMA, cached schemas and reuse fast path, full-range slice fast path, exact corrected imbalance estimate, tensor name reuse compare (Intel Core Ultra 5 225H 8 vCPU, GCC 15.2.0, `equity_mbo_v1` 50k events / 49978 rows, 5-run median) | 853.9K ops/s (+19% over the previous round); features p50 3876→3048 ns, quote_stats 1246→1039 ns, bars 969→900 ns, query_all 1246→1038 ns, checksums unchanged; `tickcol_baseline.json` updated |

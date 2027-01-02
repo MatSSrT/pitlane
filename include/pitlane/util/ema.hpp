@@ -30,23 +30,38 @@ PITLANE_INLINE bool ema_open(IntEma& e, unsigned period, int64_t seed) noexcept 
 
 PITLANE_INLINE bool ema_push(IntEma& e, int64_t x) noexcept {
     if (unlikely(!e.primed)) return false;
-    // v' = v + a*(x-v)/65536
+    // v' = v + trunc(a*(x-v)/65536). Keep the common small-step case on one
+    // signed 64-bit multiply with truncation toward zero folded into the
+    // shift bias, and fall back to 128-bit only for extreme deltas. This
+    // shortens the recurrence's dependency chain without changing any bit.
     const int64_t d = x - e.v;
-    const Wide prod = mul_wide(static_cast<uint64_t>(d < 0 ? -d : d), e.a_q16);
-    uint64_t q = 0;
-    if (!div_wide(prod, 65536ull, q)) return false;
-    if (q > static_cast<uint64_t>(INT64_MAX)) return false;
-    const int64_t step = static_cast<int64_t>(q);
-    if (d < 0) {
-        if (unlikely(e.v < INT64_MIN + step)) return false;
-        e.v -= step;
+    const int64_t a = static_cast<int64_t>(e.a_q16);
+    int64_t step = 0;
+    if (likely(d >= -2147483648ll && d <= 2147483647ll)) {
+        const int64_t prod = d * a;
+        step = (prod + (prod < 0 ? 65535ll : 0ll)) >> 16;
     } else {
-        if (unlikely(e.v > INT64_MAX - step)) return false;
-        e.v += step;
+#if defined(__SIZEOF_INT128__)
+        __extension__ using I128 = __int128;
+        const I128 prod = static_cast<I128>(d) * a;
+        const I128 q = (prod + (prod < 0 ? 65535 : 0)) >> 16;
+        if (unlikely(q > static_cast<I128>(INT64_MAX) || q < -static_cast<I128>(INT64_MAX))) return false;
+        step = static_cast<int64_t>(q);
+#else
+        const uint64_t ad = d < 0 ? (0ull - static_cast<uint64_t>(d)) : static_cast<uint64_t>(d);
+        const Wide prod = mul_wide(ad, e.a_q16);
+        uint64_t q = 0;
+        if (!div_wide(prod, 65536ull, q)) return false;
+        if (unlikely(q > static_cast<uint64_t>(INT64_MAX))) return false;
+        const int64_t mag = static_cast<int64_t>(q);
+        step = d < 0 ? -mag : mag;
+#endif
     }
+    int64_t nv = 0;
+    if (unlikely(__builtin_add_overflow(e.v, step, &nv))) return false;
+    e.v = nv;
     return true;
 }
-
 // EMA of mean and of squared deviation proxy. std_out is abs(x - mean) smoothed.
 struct IntEmaDev {
     IntEma mean{};
