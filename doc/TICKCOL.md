@@ -92,10 +92,14 @@ external adapter still uses the same console pages and API.
 - The unified console (`multisys`) keeps its data-source system selector:
   `/api/tickcol/*` GET and POST requests route to the currently selected data
   source system, switching systems refreshes adapter status and catalog, and each
-  system uses its own `tickcol.conf`. Standalone and embedded modes call the
-  local system API directly, with identical pages and interactions; bilingual
-  labels, permission-based button disabling and capability-based disabling follow
-  the same frontend logic.
+  system uses its own `tickcol.conf`, data root, snapshot and external adapter
+  path, all resolved on that system's host and never merged across systems.
+  Remote systems reached through `/api/remote/<id>/api/tickcol/*` mirror the
+  local route permissions (GET requires market permission, POST requires gateway
+  permission). Standalone and embedded modes call the local system API directly,
+  with identical pages and interactions; bilingual labels, permission-based
+  button disabling and capability-based disabling follow the same frontend
+  logic.
 - Read-only console endpoints require `kPermMarket`; config changes, import,
   snapshot build and feature export require `kPermGateway`. All operations run on
   the console cold path and never enter the trading hot path.

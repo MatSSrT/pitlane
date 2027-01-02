@@ -320,7 +320,7 @@ CSV 每个品种一行，列依次为
 
 ## 行情列存与适配器
 
-控制台数据页的“行情列存与适配器”面板通过 `tickcol.conf`（与 `ops.conf` 同目录）选择后端：`adapter = builtin` 使用内置 tickcol 适配器，`adapter = /path/libfoo_tickcol_adapter.so` 加载外部同类型项目适配器；`root` 为数据根目录或外部适配器 DSN，`options` 透传给适配器，`catalog` 为快照文件（缺省 `<work_dir>/tickcol_snapshot.tsv`，无 `work_dir` 时为 `<ops.conf 目录>/tickcol_snapshot.tsv`）。外部适配器只需包含 `include/pitlane/tickcol/adapter.hpp`，实现 `pitlane::tickcol::Adapter` 并导出 `pl_tickcol_adapter_abi`、`pl_tickcol_adapter_create`、`pl_tickcol_adapter_destroy` 三个 C 符号；控制台 API 与页面不随后端变化，能力位决定导入/特征等按钮是否可用。所有 `/api/tickcol/*` 均为控制台冷路径操作；统一控制台中按当前数据源系统路由，切换数据源系统会刷新适配器状态与目录，各系统使用自己的 `tickcol.conf`；独立控制台与嵌入模式直接使用本系统 API。
+控制台数据页的“行情列存与适配器”面板通过 `tickcol.conf`（与 `ops.conf` 同目录）选择后端：`adapter = builtin` 使用内置 tickcol 适配器，`adapter = /path/libfoo_tickcol_adapter.so` 加载外部同类型项目适配器；`root` 为数据根目录或外部适配器 DSN，`options` 透传给适配器，`catalog` 为快照文件（缺省 `<work_dir>/tickcol_snapshot.tsv`，无 `work_dir` 时为 `<ops.conf 目录>/tickcol_snapshot.tsv`）。外部适配器只需包含 `include/pitlane/tickcol/adapter.hpp`，实现 `pitlane::tickcol::Adapter` 并导出 `pl_tickcol_adapter_abi`、`pl_tickcol_adapter_create`、`pl_tickcol_adapter_destroy` 三个 C 符号；控制台 API 与页面不随后端变化，能力位决定导入/特征等按钮是否可用。所有 `/api/tickcol/*` 均为控制台冷路径操作；统一控制台中按当前数据源系统路由，切换数据源系统会刷新适配器状态与目录，各系统使用自己的 `tickcol.conf`、数据目录、快照与外部适配器（均在所属系统本机解析，不跨系统合并）；经 `/api/remote/<id>/api/tickcol/*` 代理时同样按 GET 行情、POST 网关映射本地权限。独立控制台与嵌入模式直接使用本系统 API。
 
 | 接口 | 权限 | 说明 |
 | --- | --- | --- |

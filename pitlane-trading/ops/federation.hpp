@@ -125,6 +125,7 @@ inline uint32_t fed_required_perm(const char* method, const char* rest, const ch
     };
     if (pre("/api/user")) return pitlane::kPermUsers;
     if (pre("/api/data")) return post ? pitlane::kPermClear : pitlane::kPermMarket;
+    if (pre("/api/tickcol/")) return post ? pitlane::kPermGateway : pitlane::kPermMarket;
     if (pre("/api/following")) return post ? pitlane::kPermOpsView : pitlane::kPermMarket;
     if (pre("/api/clearing")) return pitlane::kPermClear;
     if (pre("/api/alarms/confirm")) return pitlane::kPermRiskControl;

@@ -209,6 +209,9 @@ int main() {
     check(trading_ops::fed_required_perm("POST", "/api/alarms/confirm") == pitlane::kPermRiskControl,
           "perm alarms confirm is risk control");
     check(trading_ops::fed_required_perm("POST", "/api/user") == pitlane::kPermUsers, "perm user is users");
+    check(trading_ops::fed_required_perm("GET", "/api/tickcol/status") == pitlane::kPermMarket &&
+              trading_ops::fed_required_perm("POST", "/api/tickcol/config") == pitlane::kPermGateway,
+          "perm tickcol read/write");
     check(trading_ops::fed_required_perm("GET", "/api/clearing") == pitlane::kPermClear, "perm clearing is clear");
     check(trading_ops::fed_required_perm("POST", "/api/risk/limits") == pitlane::kPermRiskControl,
           "perm risk limits is risk control");

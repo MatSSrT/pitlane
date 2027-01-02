@@ -93,6 +93,19 @@ class Client:
             time.sleep(0.1)
         return False
 
+    def login_as(self, user, password, mode="test"):
+        for _ in range(80):
+            try:
+                st, j = self.req("POST", "/api/login",
+                                 {"user": user, "password": password, "mode": mode})
+                if st == 200 and j.get("code") == 0 and j.get("token"):
+                    self.token = j["token"]
+                    return True
+            except Exception:
+                pass
+            time.sleep(0.1)
+        return False
+
 
 def main():
     if len(sys.argv) < 4:
@@ -122,11 +135,13 @@ def main():
               "4200000,4200001,107,109,108,17,19,8\n")
 
         port = free_port()
+        procs = []
         proc = subprocess.Popen(
             [binary, "--full", "--web", str(port), "--web-bind", "127.0.0.1",
              "--ops-conf", os.path.join(tmp, "run", "ops.conf"),
              os.path.join(tmp, "paper.conf")],
             cwd=tmp, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        procs.append(proc)
         try:
             cl = Client(port)
             check(cl.login(), "console login")
@@ -256,12 +271,82 @@ def main():
             check('secId === "p-data"' in js and "window.tkLoad" in js and "window.tkCatalog" in js,
                   "unified data-source selector refreshes tickcol")
             check("tkCaps(ad.caps, 16)" in js and "has(P.GATEWAY)" in js, "tickcol capability and permission gating")
+
+            # Remote multi-system: each full system keeps its own tickcol adapter,
+            # config and data; the proxy mirrors local read/write permissions.
+            remote_dir = os.path.join(tmp, "remote")
+            os.makedirs(os.path.join(remote_dir, "run", "data"), exist_ok=True)
+            write(os.path.join(remote_dir, "run", "ops.conf"),
+                  "web_root = %s\n" % os.path.join(src, "client"))
+            write(os.path.join(remote_dir, "paper.conf"),
+                  "mode = paper\ninstruments = au2602\nwork_dir = %s\ncapital = 1000000\ncash = 1000000000\n"
+                  % os.path.join(remote_dir, "run"))
+            write(os.path.join(remote_dir, "run", "data", "tk_quotes.csv"),
+                  "exch_us,local_us,bid_px,ask_px,last_px,bid_qty,ask_qty,last_qty\n"
+                  "1000000,1000001,100,102,101,10,12,1\n"
+                  "1200000,1200001,101,103,102,11,13,2\n"
+                  "2400000,2400001,102,104,103,12,14,3\n"
+                  "2600000,2600001,103,105,104,13,15,4\n"
+                  "3600000,3600001,104,106,105,14,16,5\n"
+                  "3800000,3800001,105,107,106,15,17,6\n")
+            remote_port = free_port()
+            remote_proc = subprocess.Popen(
+                [binary, "--full", "--web", str(remote_port), "--web-bind", "127.0.0.1",
+                 "--ops-conf", os.path.join(remote_dir, "run", "ops.conf"),
+                 os.path.join(remote_dir, "paper.conf")],
+                cwd=remote_dir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            procs.append(remote_proc)
+            rcl = Client(remote_port)
+            check(rcl.login(), "remote console login")
+            if rcl.token:
+                write(os.path.join(tmp, "run", "systems.conf"),
+                      "system = peer Peer http://127.0.0.1:%d test token=%s\n" % (remote_port, rcl.token))
+                st, j = cl.req("POST", "/api/federation/reload", {})
+                check(st == 200 and j.get("code") == 0 and j.get("systems") == 1,
+                      "federation reload: %s %s" % (st, j))
+                st, j = cl.req("GET", "/api/remote/peer/api/tickcol/status")
+                check(st == 200 and j.get("code") == 0 and (j.get("adapter") or {}).get("id") == "builtin" and
+                      (j.get("config") or {}).get("root", "").endswith("/remote/run/tickcol"),
+                      "remote tickcol status is independent: %s %s" % (st, j))
+                st, j = cl.req("POST", "/api/remote/peer/api/tickcol/import",
+                               {"csv": "run/data/tk_quotes.csv", "market": "astock",
+                                "instrument": "600519", "freq": "tick", "append": 0,
+                                "compression": 0, "level": 1})
+                check(st == 200 and j.get("code") == 0 and j.get("rows") == 6,
+                      "remote tickcol import: %s %s" % (st, j))
+                st, j = cl.req("GET", "/api/remote/peer/api/tickcol/catalog")
+                check(st == 200 and j.get("code") == 0 and j.get("count") == 1 and
+                      (j.get("parts") or [{}])[0].get("rows") == 6,
+                      "remote tickcol catalog: %s %s" % (st, j))
+                st, j = cl.req("GET", "/api/tickcol/catalog")
+                check(st == 200 and j.get("code") == 0 and
+                      (j.get("parts") or [{}])[0].get("market") == "mock",
+                      "local tickcol stays separate from remote")
+                st, j = cl.req("POST", "/api/remote/peer/api/tickcol/catalog/build", {})
+                check(st == 200 and j.get("code") == 0, "remote tickcol snapshot build")
+                st, j = cl.req("POST", "/api/user",
+                               {"action": "add", "user": "trader1", "password": "trader1pw", "role": "trader"})
+                check(st == 200 and j.get("code") == 0, "create trader user")
+                tr = Client(port)
+                check(tr.login_as("trader1", "trader1pw"), "trader login")
+                if tr.token:
+                    st, j = tr.req("GET", "/api/remote/peer/api/tickcol/status")
+                    check(st == 200 and j.get("code") == 0, "trader remote tickcol read allowed: %s %s" % (st, j))
+                    st, j = tr.req("POST", "/api/remote/peer/api/tickcol/config",
+                                   {"adapter": "builtin", "root": "peer://bad", "options": ""})
+                    check(st == 403 and j.get("code") == 7,
+                          "trader remote tickcol write denied: %s %s" % (st, j))
+                    st, j = tr.req("POST", "/api/remote/peer/api/tickcol/catalog/build", {})
+                    check(st == 403 and j.get("code") == 7,
+                          "trader remote tickcol build denied: %s %s" % (st, j))
         finally:
-            proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except Exception:
-                proc.kill()
+            for p in procs:
+                p.terminate()
+            for p in procs:
+                try:
+                    p.wait(timeout=5)
+                except Exception:
+                    p.kill()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     if FAILS:
