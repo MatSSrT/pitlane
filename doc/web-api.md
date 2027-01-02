@@ -477,6 +477,35 @@ empty when the books agree.
 The CSV has one row per product, with columns
 `mode,acct,name,ccy,long,short,long_today,long_yday,short_today,short_yday,avg_long,avg_short,realized,realized_settle,unrealized,unrealized_settle,fees,margin,mv,mark,settle_mark,commission,stamp,trades,turnover,cum_nav,income,expense,net_flow`.
 
+## Columnar tick data and adapters
+
+The Data page panel "Columnar tick data & adapters" selects its backend through `tickcol.conf` (next to `ops.conf`): `adapter = builtin` uses the built-in tickcol adapter, while `adapter = /path/libfoo_tickcol_adapter.so` loads an external tickcol-like project adapter. `root` is the data root or external adapter DSN, `options` is passed through, and `catalog` is the snapshot path (default `<work_dir>/tickcol_snapshot.tsv`, or `<ops.conf dir>/tickcol_snapshot.tsv` when `work_dir` is empty). An external adapter only needs `include/pitlane/tickcol/adapter.hpp`, implements `pitlane::tickcol::Adapter` and exports the C symbols `pl_tickcol_adapter_abi`, `pl_tickcol_adapter_create` and `pl_tickcol_adapter_destroy`; console APIs and pages stay unchanged, and capability bits control whether import/feature buttons are enabled. All `/api/tickcol/*` operations run on the console cold path. In the unified console they route to the currently selected data-source system, switching systems refreshes adapter status and catalog, and each system uses its own `tickcol.conf`; standalone and embedded modes call the local system API directly.
+
+| Endpoint | Permission | Description |
+| --- | --- | --- |
+| `GET /api/tickcol/status` | market | Active adapter status: `{code,loaded,error,builtin_available,adapter:{id,name,version,description,caps},config:{adapter,root,options,catalog},snapshot_exists}`. `caps` bits: 1 catalog, 2 bars, 4 quote stats, 8 features, 16 import, 32 pinned-version read |
+| `GET /api/tickcol/catalog` | market | Scan the configured backend: `{code,root,snapshot_path,count,rows,bytes,parts:[{market,instrument,freq,locator,schema,version,blocks,columns,rows,bytes,digest,first_ts,last_ts}]}`; `digest` is a hex string |
+| `POST /api/tickcol/config` | gateway | Body `{adapter,root,options,catalog?}`; validates and loads the new adapter, atomically writes `tickcol.conf` and hot-swaps; failures keep the previous adapter and return 400; response matches `status` |
+| `POST /api/tickcol/catalog/build` | gateway | Builds and atomically saves a backend-neutral snapshot from the current catalog; returns `{code,snapshot:{adapter,root,created_us,count,parts:[...]}}` |
+| `GET /api/tickcol/snapshot` | market | Read saved snapshot metadata and partitions; missing or invalid snapshot returns 400 |
+| `GET /api/tickcol/catalog/verify`, `GET /api/tickcol/catalog/diff` | market | Exact-state comparison of the current catalog against the saved snapshot; returns `{code,report:{ok,snapshot_parts,current_parts,added,removed,changed,delta_rows,items:[{mask,before,after}]}}`. `mask` bits: 1 added, 2 removed, 4 version, 8 rows, 16 bytes, 32 time range, 64 digest, 128 blocks, 256 columns, 512 schema; backend id mismatch, missing or tampered snapshots return 400 |
+| `GET /api/tickcol/bars` | market | Query `market,instrument,freq,interval_us,since,until,version,limit`; `interval_us` defaults to 1,000,000 and `limit` defaults to 200 (max 2000); returns `{code,count,bars:[{start_us,open,high,low,close,volume,amount}]}` |
+| `GET /api/tickcol/stats` | market | Query `market,instrument,freq,since,until,version,limit`; returns `{code,count,stats:[{exch_us,spread,mid_x2,imbalance_ppm}]}` |
+| `GET /api/tickcol/features` | market | Query `market,instrument,freq,since,until,version,limit` (default 50, max 500); returns `{code,ncols,rows,names,data:[[...]]}` with non-finite values as `null` |
+| `POST /api/tickcol/features/export` | gateway | Body `{market,instrument,freq,since,until,version,limit,out?}`; `out` is a permitted path relative to the working directory, defaulting to `<work_dir>/tickcol_features.npy` (or the config directory); writes row-major float32 NumPy v1 `.npy` and returns `{code,path,rows,ncols,names}`; the backend must advertise the feature capability |
+| `POST /api/tickcol/import` | gateway | Body `{csv,market,instrument,freq,append,compression,level}`; `csv` is a permitted relative path and accepts `exch_us,local_us,bid_px,ask_px,last_px,bid_qty,ask_qty,last_qty` or the short `ts_us,bid,ask,last,bid_qty,ask_qty` form; validates non-decreasing timestamps, positive bid/ask, ask >= bid and non-negative quantities, then writes `<root>/<market>/<instrument>/<freq>.tkc` (`append=0` parses fully before overwrite and removes a partial file on failure); returns `{code,rows,bytes,versions,path}`; backends without import return 400 `unsupported` |
+
+```bash
+curl -s -H "Authorization: Bearer $TOKEN" localhost:8080/api/tickcol/status
+curl -s -H "Authorization: Bearer $TOKEN" -X POST localhost:8080/api/tickcol/import \
+  -d '{"csv":"run/data/tk_quotes.csv","market":"astock","instrument":"600519","freq":"tick"}'
+curl -s -H "Authorization: Bearer $TOKEN" -X POST localhost:8080/api/tickcol/catalog/build
+curl -s -H "Authorization: Bearer $TOKEN" \
+  'localhost:8080/api/tickcol/bars?market=astock&instrument=600519&freq=tick&interval_us=1000000'
+curl -s -H "Authorization: Bearer $TOKEN" -X POST localhost:8080/api/tickcol/config \
+  -d '{"adapter":"/path/libexternal_tickcol_adapter.so","root":"external://dataset"}'
+```
+
 ## Strategy following
 
 | Call | Permission | Description |

@@ -309,6 +309,20 @@ const I18N = {
     dqCatalogAge: "新鲜阈值 s", dqCatalogRefresh: "扫描目录", dqPathCol: "文件", dqKindCol: "类型",
     dqBytes: "大小", dqAgeSec: "年龄 s", dqFresh: "新鲜度", dqSchema: "结构", dqColumns: "列 / 结构",
     dqFreshOk: "新鲜", dqFreshStale: "陈旧", dqSchemaOk: "正常", dqSchemaBad: "异常", dqCatalogEmpty: "无数据文件",
+    tkTitle: "行情列存与适配器", tkHint: "控制台通过统一适配器操作内置 tickcol 或外部同类型项目；切换适配器后页面操作保持不变。",
+    tkAdapter: "适配器", tkRoot: "数据根目录", tkOptions: "扩展参数", tkApply: "应用配置",
+    tkCatalogBtn: "扫描目录", tkBuild: "生成快照", tkVerify: "校验快照", tkDiff: "对比快照",
+    tkMarket: "市场", tkInst: "标的", tkFreq: "频率", tkVersion: "版本", tkBlocks: "块", tkCols: "列",
+    tkRows: "行数", tkBytes: "字节", tkFirst: "首条时间", tkLast: "末条时间", tkDigest: "摘要",
+    tkSchema: "结构", tkLocator: "位置", tkVerifyHead: "快照差异", tkMask: "差异位",
+    tkImportTitle: "导入行情 CSV", tkCsv: "CSV 路径", tkCompression: "压缩", tkCompNone: "无", tkCompZstd: "zstd",
+    tkAppend: "追加", tkImportBtn: "导入", tkQueryTitle: "查询与特征", tkInterval: "周期 µs",
+    tkSince: "起始 us", tkUntil: "结束 us", tkLimit: "条数", tkBars: "查询 K 线", tkStats: "查询盘口统计",
+    tkFeatures: "特征预览", tkExport: "导出特征 .npy", tkBarsHead: "K 线", tkStatsHead: "盘口统计",
+    tkFeaturesHead: "特征矩阵", tkStart: "起始", tkOpen: "开", tkHigh: "高", tkLow: "低", tkClose: "收",
+    tkVol: "量", tkAmount: "额", tkSpread: "价差", tkMid2: "中间价×2", tkImb: "失衡 ppm",
+    tkLoaded: "已加载", tkNotLoaded: "未加载", tkBuiltinOk: "内置可用", tkBuiltinNo: "内置不可用",
+    tkDone: "完成", tkNoRows: "无数据", tkFailed: "失败",
     btSameHint: "回测与独立策略进程使用同一套策略逻辑：即时行情按报价撮合，逐笔行情按订单簿队列撮合。",
     tape: "tape 路径", tapeHint: "留空时使用守护进程当前的 tape；支持 CSV、块式 .plt 与逐单 .mbo。", horizon: "持有",
     samples: "样本", ic: "IC", rankIC: "RankIC", hit: "命中", rsTurnover: "换手", icir: "ICIR",
@@ -690,6 +704,21 @@ const I18N = {
     dqPathCol: "File", dqKindCol: "Kind", dqBytes: "Bytes", dqAgeSec: "Age s", dqFresh: "Fresh",
     dqSchema: "Schema", dqColumns: "Columns / schema", dqFreshOk: "fresh", dqFreshStale: "stale",
     dqSchemaOk: "ok", dqSchemaBad: "bad", dqCatalogEmpty: "no data files",
+    tkTitle: "Columnar tick data & adapters", tkHint: "The console operates the built-in tickcol backend or an external tickcol-like project through one adapter contract; switching adapters keeps the page behavior identical.",
+    tkAdapter: "Adapter", tkRoot: "Data root", tkOptions: "Options", tkApply: "Apply config",
+    tkCatalogBtn: "Scan catalog", tkBuild: "Build snapshot", tkVerify: "Verify snapshot", tkDiff: "Diff snapshot",
+    tkMarket: "Market", tkInst: "Instrument", tkFreq: "Freq", tkVersion: "Version", tkBlocks: "Blocks",
+    tkCols: "Cols", tkRows: "Rows", tkBytes: "Bytes", tkFirst: "First ts", tkLast: "Last ts",
+    tkDigest: "Digest", tkSchema: "Schema", tkLocator: "Locator", tkVerifyHead: "Snapshot diff",
+    tkMask: "Diff mask", tkImportTitle: "Import quote CSV", tkCsv: "CSV path", tkCompression: "Compression",
+    tkCompNone: "none", tkCompZstd: "zstd", tkAppend: "Append", tkImportBtn: "Import",
+    tkQueryTitle: "Query & features", tkInterval: "Interval us", tkSince: "Since us", tkUntil: "Until us",
+    tkLimit: "Limit", tkBars: "Query bars", tkStats: "Query quote stats", tkFeatures: "Preview features",
+    tkExport: "Export features .npy", tkBarsHead: "Bars", tkStatsHead: "Quote stats",
+    tkFeaturesHead: "Feature matrix", tkStart: "Start", tkOpen: "Open", tkHigh: "High", tkLow: "Low",
+    tkClose: "Close", tkVol: "Volume", tkAmount: "Amount", tkSpread: "Spread", tkMid2: "Mid x2",
+    tkImb: "Imbalance ppm", tkLoaded: "loaded", tkNotLoaded: "not loaded", tkBuiltinOk: "builtin available",
+    tkBuiltinNo: "builtin unavailable", tkDone: "done", tkNoRows: "no rows", tkFailed: "failed",
     btSameHint: "Backtests and separate strategy processes share one strategy logic: quotes fill immediately and tick data fills through the order-book queue.",
     tape: "tape path", tapeHint: "Leave tape empty to use the daemon's current tape; CSV, block .plt, and MBO .mbo are accepted.", horizon: "horizon",
     samples: "samples", ic: "IC", rankIC: "rankIC", hit: "hit", rsTurnover: "turnover", icir: "ICIR",
@@ -1445,7 +1474,8 @@ async function uniGet(path) {
   if (p0 === "/api/tape/meta" || p0 === "/api/tape/rows" || p0 === "/api/tape/describe" ||
       p0 === "/api/research" || p0 === "/api/research/cross" || p0 === "/api/research/option" ||
       p0 === "/api/research/indicators" || p0 === "/api/research/factors" || p0 === "/api/jobs/history" ||
-      p0 === "/api/backtest" || p0.startsWith("/api/data/") || p0 === "/api/following") {
+      p0 === "/api/backtest" || p0.startsWith("/api/data/") || p0.startsWith("/api/tickcol/") ||
+      p0 === "/api/following") {
     const sys = query.get("sys") || uniDataSys();
     const r = await uniJson(sys, path);
     return uniResp(r.status, r.j);
@@ -1646,7 +1676,8 @@ async function uniPost(path, body, opt) {
   }
   if (p0 === "/api/file-order" || p0.startsWith("/api/tape/") || p0 === "/api/research" || p0 === "/api/research/apply" ||
       p0 === "/api/research/cross" || p0 === "/api/research/option" || p0 === "/api/research/indicators" ||
-      p0 === "/api/backtest" || p0 === "/api/md-export" || p0 === "/api/data/clean" || p0 === "/api/following") {
+      p0 === "/api/backtest" || p0 === "/api/md-export" || p0 === "/api/data/clean" ||
+      p0.startsWith("/api/tickcol/") || p0 === "/api/following") {
     if (body && body.sys) { sys = body.sys; delete payload.sys; }
     else if (UNI.dataSys) sys = UNI.dataSys;
   }
@@ -1696,6 +1727,10 @@ function uniBootSourceSelectors() {
       uniSetDataSys(sel.value);
       document.querySelectorAll(".uni-sys-pick select").forEach((x) => { if (x !== sel) x.value = sel.value; });
       if (window[reload]) window[reload]();
+      if (secId === "p-data") {
+        if (window.tkLoad) window.tkLoad();
+        if (window.tkCatalog) window.tkCatalog();
+      }
     };
     const syncSel = () => {
       document.querySelectorAll(".uni-sys-pick select").forEach((x) => { x.value = UNI.dataSys || "local"; });
@@ -2060,7 +2095,7 @@ function showTab(k) {
   if (k === "research") loadResearch();
   if (k === "backtest") loadBacktest();
   if (k === "follow") flLoad();
-  if (k === "data") { loadTape(); dqCatalog(); }
+  if (k === "data") { loadTape(); dqCatalog(); tkLoad(); }
   if (k === "ops") {
     // One page now: the monitoring surface and the operational panels are panes of
     // the same dock, so opening the tab loads both sets.
@@ -9612,7 +9647,195 @@ async function flExport() {
   if (res.ok) flRender(res.j);
 }
 
+// ---- tickcol console adapter ------------------------------------------------
+
+function tkCaps(caps, bit) { return ((Number(caps) || 0) & bit) !== 0; }
+
+async function tkLoad() {
+  if (!$("tk_status")) return;
+  const { ok, j, status } = await dqGetJSON("/api/tickcol/status");
+  if (!ok) {
+    $("tk_status").textContent = j.msg || ("HTTP " + status);
+    $("tk_status").className = "hint bad-ink";
+    return;
+  }
+  const ad = j.adapter || {};
+  $("tk_status").textContent = (j.loaded ? t("tkLoaded") : t("tkNotLoaded")) + " · " +
+    (ad.id || "-") + " " + (ad.version || "");
+  $("tk_status").className = "hint " + (j.loaded ? "" : "bad-ink");
+  $("tk_meta").textContent = (ad.name || "-") + " · " +
+    (j.builtin_available ? t("tkBuiltinOk") : t("tkBuiltinNo")) + (j.error ? " · " + j.error : "");
+  const cfg = j.config || {};
+  if ($("tk_adapter")) $("tk_adapter").value = cfg.adapter || "builtin";
+  if ($("tk_root")) $("tk_root").value = cfg.root || "";
+  if ($("tk_options")) $("tk_options").value = cfg.options || "";
+  const canImport = j.loaded && tkCaps(ad.caps, 16);
+  const canFeat = j.loaded && tkCaps(ad.caps, 8);
+  const canWrite = has(P.GATEWAY);
+  if ($("tk_cfg_save")) $("tk_cfg_save").disabled = !canWrite;
+  if ($("tk_build_btn")) $("tk_build_btn").disabled = !canWrite || !j.loaded;
+  if ($("tk_import_btn")) $("tk_import_btn").disabled = !canImport || !canWrite;
+  if ($("tk_feat_btn")) $("tk_feat_btn").disabled = !canFeat;
+  if ($("tk_export_btn")) $("tk_export_btn").disabled = !canFeat || !canWrite;
+}
+
+async function tkConfigSave() {
+  const res = await call("/api/tickcol/config", {
+    adapter: ($("tk_adapter") && $("tk_adapter").value || "builtin").trim(),
+    root: ($("tk_root") && $("tk_root").value || "").trim(),
+    options: ($("tk_options") && $("tk_options").value || "").trim()
+  }, t("tkApply"));
+  if (res.ok) await tkLoad();
+}
+
+async function tkCatalog() {
+  const { ok, j, status } = await dqGetJSON("/api/tickcol/catalog");
+  if (!ok) {
+    $("tk_cat_meta").textContent = j.msg || ("HTTP " + status);
+    $("tk_parts").innerHTML = '<tr><td colspan="13" class="empty">' + esc(t("tkNoRows")) + '</td></tr>';
+    return;
+  }
+  $("tk_cat_meta").textContent = (j.count || 0) + " · " + (j.rows || 0) + " rows · " +
+    (j.bytes || 0) + " bytes · " + (j.snapshot_path || "-");
+  $("tk_parts").innerHTML = ((j.parts) || []).map((p) =>
+    "<tr><td>" + esc(p.market) + "</td><td>" + esc(p.instrument) + "</td><td>" + esc(p.freq) +
+    "</td><td>" + fmt(p.version) + "</td><td>" + fmt(p.blocks) + "</td><td>" + fmt(p.columns) +
+    "</td><td>" + fmt(p.rows) + "</td><td>" + fmt(p.bytes) + "</td><td>" + fmt(p.first_ts) +
+    "</td><td>" + fmt(p.last_ts) + "</td><td>" + esc(p.digest) + "</td><td>" + esc(p.schema) +
+    "</td><td>" + esc(p.locator) + "</td></tr>").join("") ||
+    '<tr><td colspan="13" class="empty">' + esc(t("tkNoRows")) + '</td></tr>';
+}
+
+async function tkSnapshotBuild() {
+  const res = await call("/api/tickcol/catalog/build", {}, t("tkBuild"));
+  if (res.ok) { await tkLoad(); await tkCatalog(); }
+}
+
+function tkRenderVerify(j) {
+  const rep = j.report || j;
+  $("tk_verify_box").classList.remove("hidden");
+  $("tk_cat_meta").textContent = (rep.ok ? t("tkDone") : t("tkFailed")) + " · +" +
+    (rep.added || 0) + " / -" + (rep.removed || 0) + " / ~" + (rep.changed || 0) +
+    " · Δrows " + (rep.delta_rows || 0);
+  $("tk_verify_rows").innerHTML = ((rep.items) || []).map((it) => {
+    const p = (it.mask & 1) ? it.after : ((it.mask & 2) ? it.before : it.after);
+    return "<tr><td>" + esc(p.market) + "</td><td>" + esc(p.instrument) + "</td><td>" +
+      esc(p.freq) + "</td><td>" + fmt(it.mask) + "</td><td>" + fmt(p.rows) + "</td><td>" +
+      esc(p.digest) + "</td></tr>";
+  }).join("") || '<tr><td colspan="6" class="empty">' + esc(t("tkDone")) + '</td></tr>';
+}
+
+async function tkVerify() {
+  const { ok, j, status } = await dqGetJSON("/api/tickcol/catalog/verify");
+  if (!ok) { toast(t("tkVerify") + ": " + (j.msg || ("HTTP " + status)), false); return; }
+  tkRenderVerify(j);
+}
+
+async function tkDiff() {
+  const { ok, j, status } = await dqGetJSON("/api/tickcol/catalog/diff");
+  if (!ok) { toast(t("tkDiff") + ": " + (j.msg || ("HTTP " + status)), false); return; }
+  tkRenderVerify(j);
+}
+
+async function tkImport() {
+  const res = await call("/api/tickcol/import", {
+    csv: ($("tk_csv") && $("tk_csv").value || "").trim(),
+    market: ($("tk_market") && $("tk_market").value || "").trim(),
+    instrument: ($("tk_inst") && $("tk_inst").value || "").trim(),
+    freq: ($("tk_freq") && $("tk_freq").value || "").trim(),
+    append: Number($("tk_append") && $("tk_append").value || 0),
+    compression: Number($("tk_comp") && $("tk_comp").value || 0),
+    level: 1
+  }, t("tkImportBtn"));
+  if (res.ok) {
+    $("tk_import_msg").textContent = (res.j.rows || 0) + " rows · " + (res.j.bytes || 0) +
+      " bytes · " + (res.j.path || "");
+    await tkLoad();
+    await tkCatalog();
+  }
+}
+
+function tkQuery() {
+  const q = new URLSearchParams({
+    market: ($("tk_market") && $("tk_market").value || "").trim(),
+    instrument: ($("tk_inst") && $("tk_inst").value || "").trim(),
+    freq: ($("tk_freq") && $("tk_freq").value || "").trim()
+  });
+  const add = (id, key) => {
+    const el = $(id);
+    if (el && String(el.value || "").trim() !== "") q.set(key, String(el.value).trim());
+  };
+  add("tk_interval", "interval_us");
+  add("tk_since", "since");
+  add("tk_until", "until");
+  add("tk_limit", "limit");
+  return q;
+}
+
+async function tkBars() {
+  const { ok, j, status } = await dqGetJSON("/api/tickcol/bars?" + tkQuery().toString());
+  if (!ok) { toast(t("tkBars") + ": " + (j.msg || ("HTTP " + status)), false); return; }
+  $("tk_bars_box").classList.remove("hidden");
+  $("tk_q_meta").textContent = (j.count || 0) + " bars";
+  $("tk_bars_rows").innerHTML = ((j.bars) || []).map((b) =>
+    "<tr><td>" + fmt(b.start_us) + "</td><td>" + fmt(b.open) + "</td><td>" + fmt(b.high) +
+    "</td><td>" + fmt(b.low) + "</td><td>" + fmt(b.close) + "</td><td>" + fmt(b.volume) +
+    "</td><td>" + fmt(b.amount) + "</td></tr>").join("") ||
+    '<tr><td colspan="7" class="empty">' + esc(t("tkNoRows")) + '</td></tr>';
+}
+
+async function tkStats() {
+  const { ok, j, status } = await dqGetJSON("/api/tickcol/stats?" + tkQuery().toString());
+  if (!ok) { toast(t("tkStats") + ": " + (j.msg || ("HTTP " + status)), false); return; }
+  $("tk_stats_box").classList.remove("hidden");
+  $("tk_q_meta").textContent = (j.count || 0) + " stats";
+  $("tk_stats_rows").innerHTML = ((j.stats) || []).map((s) =>
+    "<tr><td>" + fmt(s.exch_us) + "</td><td>" + fmt(s.spread) + "</td><td>" + fmt(s.mid_x2) +
+    "</td><td>" + fmt(s.imbalance_ppm) + "</td></tr>").join("") ||
+    '<tr><td colspan="4" class="empty">' + esc(t("tkNoRows")) + '</td></tr>';
+}
+
+async function tkFeatures() {
+  const { ok, j, status } = await dqGetJSON("/api/tickcol/features?" + tkQuery().toString());
+  if (!ok) { toast(t("tkFeatures") + ": " + (j.msg || ("HTTP " + status)), false); return; }
+  $("tk_feat_box").classList.remove("hidden");
+  $("tk_q_meta").textContent = (j.rows || 0) + " × " + (j.ncols || 0) + " features";
+  const names = j.names || [];
+  $("tk_feat_head").innerHTML = "<tr><th>#</th>" + names.map((n) => "<th>" + esc(n) + "</th>").join("") + "</tr>";
+  $("tk_feat_rows").innerHTML = ((j.data) || []).map((row, ri) =>
+    "<tr><td>" + ri + "</td>" + row.map((v) =>
+      "<td>" + (v === null || v === undefined ? "-" : Number(v).toPrecision(6)) + "</td>").join("") + "</tr>").join("") ||
+    '<tr><td colspan="' + (names.length + 1) + '" class="empty">' + esc(t("tkNoRows")) + '</td></tr>';
+}
+
+async function tkExportFeatures() {
+  const body = {
+    market: ($("tk_market") && $("tk_market").value || "").trim(),
+    instrument: ($("tk_inst") && $("tk_inst").value || "").trim(),
+    freq: ($("tk_freq") && $("tk_freq").value || "").trim(),
+    limit: 0
+  };
+  for (const [id, key] of [["tk_since", "since"], ["tk_until", "until"]]) {
+    const el = $(id);
+    if (el && String(el.value || "").trim() !== "") body[key] = Number(String(el.value).trim());
+  }
+  const res = await call("/api/tickcol/features/export", body, t("tkExport"));
+  if (res.ok) $("tk_q_meta").textContent = (res.j.path || "") + " · " + (res.j.rows || 0) +
+    " × " + (res.j.ncols || 0);
+}
+
 Object.assign(window, {
+    tkLoad,
+    tkConfigSave,
+    tkCatalog,
+    tkSnapshotBuild,
+    tkVerify,
+    tkDiff,
+    tkImport,
+    tkBars,
+    tkStats,
+    tkFeatures,
+    tkExportFeatures,
     setPill,
     applyLang,
     toggleLang,

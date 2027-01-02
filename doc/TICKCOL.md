@@ -9,8 +9,12 @@ semantics**.
 The module is optional via `PITLANE_ENABLE_TICKCOL` (default ON) and the
 `pitlane_tickcol` interface target: core `pitlane` does not depend on
 zstd/dlopen or float tensors, and turning the switch off omits its build and
-tests. `pitlane-trading` opts in through the standalone `tickcol_research.hpp`
-bridge.
+tests. `pitlane-trading` links the built-in tickcol adapter into the trading
+console by default (`PITLANE_TRADING_TICKCOL=ON` with `pitlane_tickcol`
+present); the console operates either the built-in backend or an external
+tickcol-like project through one adapter contract, while keeping the
+`tickcol_research.hpp` research bridge. With the built-in module disabled, an
+external adapter still uses the same console pages and API.
 
 ## 1. Proposal coverage
 
@@ -33,9 +37,12 @@ bridge.
   core library and trading console still build; CI has a dedicated `tickcol_off`
   job verifying `-DPITLANE_ENABLE_TICKCOL=OFF`.
 - `pitlane-trading/CMakeLists.txt` defines `PITLANE_TRADING_TICKCOL` (default ON):
-  when `TARGET pitlane_tickcol` exists it registers `trading_tickcol_research`, for both
-  in-tree and standalone console builds. Disable research integration with
-  `-DPITLANE_ENABLE_TICKCOL=OFF` or `-DPITLANE_TRADING_TICKCOL=OFF`.
+  when `TARGET pitlane_tickcol` exists it links `pitlane_tickcol` into
+  `pitlane_trading_core`, defines `PITLANE_TRADING_HAS_TICKCOL=1`, ships the
+  built-in tickcol adapter in the `pitlane_trading` executable and also registers
+  `trading_tickcol_research`. With `-DPITLANE_ENABLE_TICKCOL=OFF` or
+  `-DPITLANE_TRADING_TICKCOL=OFF` the built-in implementation is omitted, but
+  external adapters still work through the console.
 - `pitlane-trading/tickcol_research.hpp` provides `tickcol_quote_from_depth_snap`,
   `tickcol_quote_from_raw_frame` and `TickResearchPipeline`: converts
   `DepthSnap`/`RawFrame` into canonical quote rows, validates monotonic
@@ -44,6 +51,54 @@ bridge.
   `.npy` output. `pitlane-trading/tests/tickcol_research_check.cpp` covers engine/store checksum
   equality, range/projection, append version immutability, tensors, raw frames,
   invalid books, timestamp regression and capacity.
+
+### 1.2 Console integration and pluggable adapters
+
+- The public adapter contract lives in `include/pitlane/tickcol/adapter.hpp`
+  (namespace `pitlane::tickcol`) and defines `Adapter`, `AdapterInfo`,
+  `Partition`, `BarRequest`/`Bar`, `QuoteStatsRequest`/`QuoteStat`,
+  `FeatureRequest`/`FeatureResult`, `ImportRequest`/`ImportResult` and capability
+  bits `kCapCatalog`/`kCapBars`/`kCapQuoteStats`/`kCapFeatures`/`kCapImport`/
+  `kCapPinnedRead`. An external project implements `Adapter` and exports the
+  three C symbols `pl_tickcol_adapter_abi`, `pl_tickcol_adapter_create` and
+  `pl_tickcol_adapter_destroy`; building a shared library with a compatible C++17
+  ABI is enough for the console to load it. See
+  `pitlane-trading/tests/mock_tickcol_adapter.cpp` for a complete example.
+- Console-side code lives in `pitlane-trading/ops/tickcol_ops.hpp` (adapter
+  loading and live replacement, config persistence, backend-neutral catalog
+  snapshots and `.npy` export) and
+  `pitlane-trading/ops/tickcol_builtin_adapter.hpp` (the built-in adapter over
+  `tickcol_catalog_build`, `TickStoreReader/Writer`, `tickcol_bars`,
+  `tickcol_quote_stats` and `tickcol_build_features`).
+- `tickcol.conf` lives next to `ops.conf` and accepts `adapter` (`builtin` or a
+  shared-library path), `root` (data root or external adapter DSN), `options`
+  (passed through to the adapter) and `catalog` (snapshot file path). Defaults are
+  `<ops.conf dir>/tickcol` for `root` and `<work_dir>/tickcol_snapshot.tsv` for
+  `catalog` (or `<ops.conf dir>/tickcol_snapshot.tsv` when `work_dir` is empty).
+  `POST /api/tickcol/config` atomically writes the config and reloads the adapter;
+  a failed load or validation keeps the previous adapter active.
+- The console Data page adds a "Columnar tick data & adapters" panel: adapter
+  status/capabilities, config editing, catalog scan, snapshot build/verify/diff,
+  quote CSV import, bar/quote-stat queries, feature preview and `.npy` export.
+  External adapters declare supported methods through capability bits; when
+  `kCapImport` or `kCapFeatures` is absent the console disables those buttons and
+  returns an explicit error.
+- The backend-neutral snapshot file records adapter id, root, creation time and
+  per-partition market/instrument/frequency/version/blocks/columns/rows/bytes/
+  time range/digest/schema/locator with a whole-file FNV checksum; loading,
+  verification and diffing fail closed, and verification rejects a snapshot whose
+  recorded backend id differs from the active adapter. Diff reports exact-state
+  added, removed and changed partitions.
+- The unified console (`multisys`) keeps its data-source system selector:
+  `/api/tickcol/*` GET and POST requests route to the currently selected data
+  source system, switching systems refreshes adapter status and catalog, and each
+  system uses its own `tickcol.conf`. Standalone and embedded modes call the
+  local system API directly, with identical pages and interactions; bilingual
+  labels, permission-based button disabling and capability-based disabling follow
+  the same frontend logic.
+- Read-only console endpoints require `kPermMarket`; config changes, import,
+  snapshot build and feature export require `kPermGateway`. All operations run on
+  the console cold path and never enter the trading hot path.
 
 ## 2. Storage format and in-memory layout
 
@@ -237,9 +292,13 @@ isolated spikes.
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j --target pitlane_test_tickcol pitlane_trading_test_tickcol_research pitlane_tickcol_bench
+cmake --build build -j --target pitlane_test_tickcol pitlane_trading_test_tickcol_research \
+    pitlane_trading_test_tickcol_adapter pitlane_tickcol_bench
 ./build/pitlane_test_tickcol
 ./build/pitlane_trading_test_tickcol_research
+./build/pitlane_trading_test_tickcol_adapter
+# Console adapter API/page check (standalone build: run from pitlane-trading)
+# python3 pitlane-trading/tests/tickcol_console_check.py <pitlane_trading> pitlane-trading <mock_adapter.so>
 ./build/pitlane_tickcol_bench --events 50000 --json /tmp/tickcol.json
 python3 scripts/tickcol_bench.py --build build --runs 5
 python3 scripts/tickcol_bench.py --build build --pin-cpu 2 --runs 5   # on an isolated host if permitted
@@ -269,7 +328,13 @@ Test coverage (`tests/tickcol/check.cpp`, `pitlane-trading/tests/tickcol_researc
 - dataset catalog: deterministic manifest build, save/load checksum, old-snapshot
   verification and pinned-version reads after append, add/remove/change diff masks,
   dimension/time-range selection, and fail-closed manifest truncation/tamper and
-  committed-prefix tamper rejection.
+  committed-prefix tamper rejection;
+- console adapter: built-in tickcol CSV import, catalog snapshot/verify/diff,
+  bars/quote stats/features export, external mock shared-library adapter loading
+  and live replacement, capability limits, config persistence and fallback,
+  cross-adapter snapshot rejection, and console HTTP API/page/unified-routing
+  checks (`pitlane-trading/tests/tickcol_adapter_check.cpp`,
+  `tickcol_console_check.py`).
 
 Current scope notes:
 1. GPU/GDRCopy runtime and CUDA kernels: CPU kernels, contiguous tensors/`.npy`
@@ -293,4 +358,5 @@ History:
 | 2027-01-01 | Host re-measurement (Intel Core Ultra 5 225H 8 vCPU, GCC 15.2.0, `equity_mbo_v1` 50k events / 49978 rows, 5-run median) | 217.6K ops/s (~2.8× over the old host's 77.8K); write p99 1799 ns, query_all p99 35411 ns; zstd 10.02×; `tickcol_baseline.json` updated to this host |
 | 2027-01-02 | Operator hot-path optimization (Intel Core Ultra 5 225H 8 vCPU, GCC 15.2.0, `equity_mbo_v1` 50k events / 49978 rows, 5-run median) | 716.3K ops/s (~3.3×); bars p50 1937→969 ns, sma 761→415 ns, quote_stats 1796→1246 ns, features 17709→3876 ns, query_all p99 35411→7756 ns; branchless shift EMA, direct column writes, monotonic bar bucketing, builtin overflow checks, direct row-major tensor writes, CRC32C sink digest; `tickcol_baseline.json` updated |
 | 2027-01-02 | Final hot-path round: EMA short-delta 64-bit truncation folded into the shift bias, exact fast divider for SMA, cached schemas and reuse fast path, full-range slice fast path, exact corrected imbalance estimate, tensor name reuse compare (Intel Core Ultra 5 225H 8 vCPU, GCC 15.2.0, `equity_mbo_v1` 50k events / 49978 rows, 5-run median) | 853.9K ops/s (+19% over the previous round); features p50 3876→3048 ns, quote_stats 1246→1039 ns, bars 969→900 ns, query_all 1246→1038 ns, checksums unchanged; `tickcol_baseline.json` updated |
+| 2027-01-02 | Console integration and pluggable adapters: public contract `include/pitlane/tickcol/adapter.hpp`, built-in adapter linked into `pitlane_trading_core`, `tickcol.conf` and live reload, `/api/tickcol/*` console API, Data page panel, unified console data-source routing, external shared-library mock adapter and adapter/console tests | Cold path; hot path and existing tickcol baseline unchanged |
 | 2027-01-02 | Re-measurement after logging module non-core design adjustment (Intel Core Ultra 5 225H 8 vCPU, GCC 15.2.0, `equity_mbo_v1` 50k events / 49978 rows, 5-run median) | logging hot-path redesign changes only logging internals; tickcol checksums and mixed counts unchanged; ~839.2K ops/s, write p50/p99/p999 19/1800/4984 ns, query_all p50/p99/p999 1038/7753/16614 ns, zstd ~10.02x; `tickcol_baseline.json` updated |

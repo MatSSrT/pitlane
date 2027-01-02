@@ -181,17 +181,11 @@ Hot-path latency probes and the performance tests are off by default; add
 `perf`/`perf_shared`/`trading_bench`, and register `trading_t2t_mp` (the
 multi-process topology T2T test in `tests/t2t_mp_check.cpp`).
 
-### Columnar market-data research integration (tickcol, optional)
+### Columnar market data and pluggable adapters (tickcol)
 
-The optional `tickcol_research.hpp` header bridges `RawFrame`/`DepthSnap` into the
-`pitlane_tickcol` columnar market-data layer (enabled by
-`PITLANE_ENABLE_TICKCOL=ON`). `tickcol_quote_from_depth_snap` and
-`tickcol_quote_from_raw_frame` convert snapshots into canonical quote rows;
-`TickResearchPipeline` validates monotonic timestamps and capacity, appends once
-to `TickEngine` and optionally mirrors the same rows to a `.tkc` store, and serves
-bars/quote stats/feature tensors (`.npy`). Configure with
-`-DPITLANE_TRADING_TICKCOL=OFF` (or `-DPITLANE_ENABLE_TICKCOL=OFF`) to omit it; the
-optional `trading_tickcol_research` test runs with `ctest` when registered.
+The console links the built-in tickcol adapter by default (`PITLANE_TRADING_TICKCOL=ON` with `pitlane_tickcol` present, linked through `pitlane_trading_core`) and adds a "Columnar tick data & adapters" panel on the Data page: adapter status/capabilities, `adapter`/`root`/`options` editing, catalog scan, catalog snapshot build/verify/diff, quote CSV import, bar/quote-stat queries, feature preview and `.npy` export. Configuration lives in `tickcol.conf` next to `ops.conf` (`adapter`, `root`, `options`, `catalog`); saving reloads the adapter immediately and keeps the previous adapter if loading or validation fails.
+
+An external tickcol-like project only needs the public contract header `include/pitlane/tickcol/adapter.hpp` (namespace `pitlane::tickcol`), implements `Adapter` and exports the C symbols `pl_tickcol_adapter_abi`, `pl_tickcol_adapter_create` and `pl_tickcol_adapter_destroy`, then builds a shared library and points `adapter` at it in `tickcol.conf`; console APIs, pages, snapshot format and unified-console data-source routing stay unchanged. See `tests/mock_tickcol_adapter.cpp` for an example. When capability bits `kCapImport`/`kCapFeatures` are absent the console disables the corresponding buttons and returns an explicit error; mutating operations require gateway permission and read-only queries require market permission. The `tickcol_research.hpp` research bridge (`TickResearchPipeline`, `DepthSnap`/`RawFrame` to canonical quotes, bars/quote stats/features) remains covered by `trading_tickcol_research`; the adapter contract and config are covered by `trading_tickcol_adapter` and `trading_tickcol_console`. See [../doc/TICKCOL.md](../doc/TICKCOL.md) for the full mechanism. `-DPITLANE_TRADING_TICKCOL=OFF` or `-DPITLANE_ENABLE_TICKCOL=OFF` omits the built-in implementation while external adapters still load through the console.
 
 ## Run
 

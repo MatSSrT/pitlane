@@ -127,9 +127,11 @@ cmake --build build-trading -j
 
 独立配置只构建库：其测试、共享库和 C ABI 均关闭。使用 `-DPITLANE_TRADING_BUILD_TESTS=ON` 打开控制台自身的检查，并运行 `ctest --test-dir build-trading`。热路径延迟探针和性能测试默认关闭；加 `-DPITLANE_ENABLE_PERF=ON` 才会编译 `PITLANE_LATENCY_PROBES`，启用 `perf`/`perf_shared`/`trading_bench`，并注册多进程拓扑 T2T 测试 `trading_t2t_mp`（`tests/t2t_mp_check.cpp`，标准口径见 [../doc/T2T_BENCHMARK_CN.md](../doc/T2T_BENCHMARK_CN.md)）。
 
-### 可选行情列式研究集成（tickcol）
+### 行情列式数据与可插拔适配器（tickcol）
 
-可选头文件 `tickcol_research.hpp` 将 `RawFrame`/`DepthSnap` 接入 `pitlane_tickcol` 行情列式数据层（由 `PITLANE_ENABLE_TICKCOL=ON` 启用）。`tickcol_quote_from_depth_snap` 与 `tickcol_quote_from_raw_frame` 把快照转为 canonical quote 行；`TickResearchPipeline` 校验时间戳单调性与容量，单次写入 `TickEngine` 并在启用时把相同行镜像写入 `.tkc` 列存，再提供 bars/盘口统计/特征张量（`.npy`）。使用 `-DPITLANE_TRADING_TICKCOL=OFF`（或 `-DPITLANE_ENABLE_TICKCOL=OFF`）可关闭；注册时 `ctest` 会运行可选测试 `trading_tickcol_research`。
+控制台默认链接内置 tickcol 适配器（`PITLANE_TRADING_TICKCOL=ON` 且存在 `pitlane_tickcol` 时由 `pitlane_trading_core` 链接 `pitlane_tickcol`），并在“数据”页提供“行情列存与适配器”面板：查看适配器状态与能力、切换 `adapter`/`root`/`options`、扫描目录、生成/校验/对比目录快照、导入行情 CSV、查询 K 线/盘口统计、预览与导出特征 `.npy`。配置文件为与 `ops.conf` 同目录的 `tickcol.conf`（键 `adapter`、`root`、`options`、`catalog`），保存后立即重新加载适配器；加载或校验失败时保留旧适配器。
+
+外部同类型项目只需包含公共契约头文件 `include/pitlane/tickcol/adapter.hpp`（命名空间 `pitlane::tickcol`），实现 `Adapter` 接口并导出 `pl_tickcol_adapter_abi`、`pl_tickcol_adapter_create`、`pl_tickcol_adapter_destroy` 三个 C 符号，编译为共享库后在 `tickcol.conf` 中把 `adapter` 指向该共享库即可；控制台 API、页面、快照格式和统一控制台的数据源系统路由保持不变。示例见 `tests/mock_tickcol_adapter.cpp`。能力位 `kCapImport`/`kCapFeatures` 缺省时控制台自动禁用对应按钮并返回明确错误；修改类操作需要网关权限，只读查询需要行情权限。`tickcol_research.hpp` 研究桥接（`TickResearchPipeline`、`DepthSnap`/`RawFrame` 转 canonical quote、bars/盘口统计/特征张量）继续保留并由 `trading_tickcol_research` 测试覆盖；适配器契约与配置由 `trading_tickcol_adapter` 和 `trading_tickcol_console` 覆盖。完整机制见 [../doc/TICKCOL_CN.md](../doc/TICKCOL_CN.md)。使用 `-DPITLANE_TRADING_TICKCOL=OFF` 或 `-DPITLANE_ENABLE_TICKCOL=OFF` 可关闭内置实现，外部适配器仍可通过控制台加载。
 
 ## 运行
 

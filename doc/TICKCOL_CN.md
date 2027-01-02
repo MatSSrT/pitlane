@@ -2,7 +2,7 @@
 
 本文说明 `tickcol` 行情列式数据层的设计、存储格式、算子、原始行情接入、交易研究集成与性能基线。模块定位为**单节点 tick 年级、嵌入式、整数定点优先、读多写少的列式行情层**，强调可预测尾延迟与显式错误。
 
-该模块通过 `PITLANE_ENABLE_TICKCOL` 作为可选目标 `pitlane_tickcol` 提供（默认 ON）：实时交易核心 `pitlane` 不依赖 zstd/dlopen 或浮点张量，关闭开关即可移除该模块的构建与测试；`pitlane-trading` 通过可选头文件 `tickcol_research.hpp` 接入。
+该模块通过 `PITLANE_ENABLE_TICKCOL` 作为可选目标 `pitlane_tickcol` 提供（默认 ON）：实时交易核心 `pitlane` 不依赖 zstd/dlopen 或浮点张量，关闭开关即可移除该模块的构建与测试。`pitlane-trading` 默认把内置 tickcol 适配器链接进交易控制台（`PITLANE_TRADING_TICKCOL=ON` 且存在 `pitlane_tickcol`），控制台通过统一适配器契约操作内置 tickcol 或外部同类型项目；同时保留 `tickcol_research.hpp` 研究桥接。关闭内置模块后，外部适配器仍可通过同一套控制台页面与 API 使用。
 
 ## 1. 方案对照与新增模块
 
@@ -19,8 +19,18 @@
 ### 1.1 可选模块边界与 pitlane-trading 集成
 
 - 根 `CMakeLists.txt` 新增 `PITLANE_ENABLE_TICKCOL`（默认 `ON`）并创建 INTERFACE 目标 `pitlane_tickcol`（携带 `Threads` 与 `${CMAKE_DL_LIBS}`）；核心 `pitlane` 目标不再链接 `dl`。关闭后 `pitlane_test_tickcol`、`pitlane_tickcol_bench`、`pitlane_test_tickcol_shared` 不注册，核心库与交易控制台仍可独立构建；CI 的 `tickcol_off` job 专门验证 `-DPITLANE_ENABLE_TICKCOL=OFF`。
-- `pitlane-trading/CMakeLists.txt` 新增 `PITLANE_TRADING_TICKCOL`（默认 `ON`）：当 `TARGET pitlane_tickcol` 存在时构建 `trading_tickcol_research` 测试，复用独立配置与根构建；设置 `-DPITLANE_ENABLE_TICKCOL=OFF` 或 `-DPITLANE_TRADING_TICKCOL=OFF` 可关掉研究集成。
+- `pitlane-trading/CMakeLists.txt` 新增 `PITLANE_TRADING_TICKCOL`（默认 `ON`）：当 `TARGET pitlane_tickcol` 存在时把 `pitlane_tickcol` 链接进 `pitlane_trading_core` 并定义 `PITLANE_TRADING_HAS_TICKCOL=1`，主程序 `pitlane_trading` 直接携带内置 tickcol 适配器，同时构建 `trading_tickcol_research` 研究测试；设置 `-DPITLANE_ENABLE_TICKCOL=OFF` 或 `-DPITLANE_TRADING_TICKCOL=OFF` 时主程序不包含内置实现，但仍可通过外部适配器使用控制台。
 - `pitlane-trading/tickcol_research.hpp` 提供 `tickcol_quote_from_depth_snap`、`tickcol_quote_from_raw_frame` 与 `TickResearchPipeline`：把 `DepthSnap`/`RawFrame` 转为 canonical quote 行，校验时间戳非递减/容量/无效盘口，单次写入 `TickEngine` 并在启用时镜像追加到 `.tkc` 列存，提供 bars/quote stats/特征张量与 `.npy` 输出。集成测试 `pitlane-trading/tests/tickcol_research_check.cpp` 覆盖 store 与引擎校验和一致、范围/投影、只追加版本、特征张量、原始帧、非法盘口、时间戳回退与容量上限。
+
+### 1.2 控制台接入与可插拔适配器
+
+- 公共适配器契约位于 `include/pitlane/tickcol/adapter.hpp`（命名空间 `pitlane::tickcol`），定义 `Adapter` 接口、`AdapterInfo`、`Partition`、`BarRequest`/`Bar`、`QuoteStatsRequest`/`QuoteStat`、`FeatureRequest`/`FeatureResult`、`ImportRequest`/`ImportResult` 以及能力位 `kCapCatalog`/`kCapBars`/`kCapQuoteStats`/`kCapFeatures`/`kCapImport`/`kCapPinnedRead`。外部项目实现 `Adapter` 并导出 `pl_tickcol_adapter_abi`、`pl_tickcol_adapter_create`、`pl_tickcol_adapter_destroy` 三个 C 符号，使用兼容的 C++17 ABI 编译为共享库即可被控制台加载；示例见 `pitlane-trading/tests/mock_tickcol_adapter.cpp`。
+- 控制台侧实现位于 `pitlane-trading/ops/tickcol_ops.hpp`（适配器加载与热替换、配置持久化、后端无关的目录快照与 `.npy` 导出）和 `pitlane-trading/ops/tickcol_builtin_adapter.hpp`（内置适配器：包装 `tickcol_catalog_build`、`TickStoreReader/Writer`、`tickcol_bars`、`tickcol_quote_stats`、`tickcol_build_features`）。
+- `tickcol.conf` 与 `ops.conf` 同目录，支持 `adapter`（`builtin` 或共享库路径）、`root`（数据根目录或外部适配器 DSN）、`options`（透传给适配器）、`catalog`（快照文件路径）。缺省 `root` 为 `<ops.conf 目录>/tickcol`，缺省 `catalog` 为 `<work_dir>/tickcol_snapshot.tsv`（无 `work_dir` 时为 `<ops.conf 目录>/tickcol_snapshot.tsv`）。`POST /api/tickcol/config` 原子写入配置并重新加载适配器；新适配器加载或配置校验失败时保留旧适配器。
+- 控制台“数据”页新增“行情列存与适配器”面板，支持查看适配器状态/能力、修改配置、扫描目录、生成/校验/对比快照、导入行情 CSV、查询 K 线/盘口统计、预览与导出特征 `.npy`。外部适配器按能力位声明支持的方法；未声明 `kCapImport` 或 `kCapFeatures` 时控制台禁用对应按钮并返回明确错误。
+- 通用快照文件记录适配器 id、根路径、创建时间以及每个分区的市场/标的/频率/版本/块数/列数/行数/字节数/时间范围/摘要/结构/位置，并用整文件 FNV 校验；加载、校验和对比 fail-closed，快照记录的后端 id 与当前适配器不一致时拒绝校验。快照比较按精确状态报告新增、删除和字段变化。
+- 统一控制台（`multisys`）沿用数据源系统选择器：`/api/tickcol/*` 的 GET/POST 均路由到当前数据源系统，切换系统时刷新适配器状态与目录；每个系统使用自己的 `tickcol.conf`。独立控制台和嵌入模式直接使用本系统 API，页面与交互保持一致；中英文界面、权限按钮禁用与能力位禁用均按同一套前端逻辑处理。
+- 控制台接口默认只读需要 `kPermMarket`，修改配置/导入/生成快照/导出特征需要 `kPermGateway`；所有操作均在控制台冷路径执行，不进入交易热路径。
 
 ## 2. 存储格式与内存布局
 
@@ -111,9 +121,13 @@ r.pump(engine);         // 解码直接写 TickEngine 列槽
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j --target pitlane_test_tickcol pitlane_trading_test_tickcol_research pitlane_tickcol_bench
+cmake --build build -j --target pitlane_test_tickcol pitlane_trading_test_tickcol_research \
+    pitlane_trading_test_tickcol_adapter pitlane_tickcol_bench
 ./build/pitlane_test_tickcol
 ./build/pitlane_trading_test_tickcol_research
+./build/pitlane_trading_test_tickcol_adapter
+# 控制台适配器 API/页面测试（独立构建时在 pitlane-trading/build-trading 下运行）
+# python3 pitlane-trading/tests/tickcol_console_check.py <pitlane_trading> pitlane-trading <mock_adapter.so>
 ./build/pitlane_tickcol_bench --events 50000 --json /tmp/tickcol.json
 python3 scripts/tickcol_bench.py --build build --runs 5
 python3 scripts/tickcol_bench.py --build build --pin-cpu 2 --runs 5   # 在隔离主机/容器允许时
@@ -133,7 +147,8 @@ cmake --build build-no-tickcol -j --target pitlane
 - `I64x8`/`I32x6`/自定义 16B 布局解码校验和与字段、mmap 自定义读取、未知布局失败、时间戳回退保留前缀；
 - `TickReplicaSet` Async/SemiSync 校验和与查询一致；
 - `TickResearchPipeline` 转换/store/引擎一致、bars/stats/features、`.npy`、append v2、原始帧、拒绝计数、时间戳回退与容量边界；
-- 数据集目录：清单构建/确定性内容摘要、保存加载校验、追加后旧快照校验与钉住版本读取、增删改差异掩码、时间范围/维度筛选、清单截断/篡改与数据前缀篡改 fail-closed。
+- 数据集目录：清单构建/确定性内容摘要、保存加载校验、追加后旧快照校验与钉住版本读取、增删改差异掩码、时间范围/维度筛选、清单截断/篡改与数据前缀篡改 fail-closed；
+- 控制台适配器：内置 tickcol 的 CSV 导入/目录快照/校验/差异/K 线/盘口统计/特征导出，外部 mock 共享库适配器加载与热替换、能力位限制、配置持久化与失败回退、快照跨适配器拒绝、控制台 HTTP API 与页面/统一路由检查（`pitlane-trading/tests/tickcol_adapter_check.cpp`、`tickcol_console_check.py`）。
 
 当前范围说明：
 1. GPU/GDRCopy 运行时与 CUDA kernel：当前提供 CPU 内核、连续张量/`.npy` 输出；CUDA/GDRCopy 运行时需要 GPU 环境，在独立可选目标中实现。
@@ -151,4 +166,5 @@ cmake --build build-no-tickcol -j --target pitlane
 | 2027-01-01 | 本机复测（Intel Core Ultra 5 225H 8 vCPU、GCC 15.2.0，`equity_mbo_v1` 50k events / 49978 行，5 次中位数） | 217.6K ops/s（较旧主机 77.8K 提升约 2.8×）；write p99 1799 ns、query_all p99 35411 ns；zstd 10.02×；`tickcol_baseline.json` 更新为本机环境 |
 | 2027-01-02 | 算子热路径优化（Intel Core Ultra 5 225H 8 vCPU、GCC 15.2.0，`equity_mbo_v1` 50k events / 49978 行，5 次中位数） | 716.3K ops/s（约 3.3×）；bars p50 1937→969 ns、sma 761→415 ns、quote_stats 1796→1246 ns、features 17709→3876 ns、query_all p99 35411→7756 ns；EMA 移位与无分支更新、直接列写、单调分桶、内建溢出检查、张量行主序直写、CRC32C 汇校验；`tickcol_baseline.json` 更新 |
 | 2027-01-02 | 最终热路径轮次：EMA 短步长 64 位截断折叠、SMA 快速精确除法、schema 缓存与复用快路径、全范围切片快路径、不平衡度精确估计修正、张量名称复用比较（Intel Core Ultra 5 225H 8 vCPU、GCC 15.2.0，`equity_mbo_v1` 50k events / 49978 行，5 次中位数） | 853.9K ops/s（较上轮 +19%）；features p50 3876→3048 ns、quote_stats 1246→1039 ns、bars 969→900 ns、query_all 1246→1038 ns，校验和不变；`tickcol_baseline.json` 更新 |
+| 2027-01-02 | 控制台正式接入与可插拔适配器：`include/pitlane/tickcol/adapter.hpp` 公共契约、内置 tickcol 适配器链接进 `pitlane_trading_core`、`tickcol.conf` 配置与热加载、`/api/tickcol/*` 控制台 API、数据页面板、统一控制台数据源路由、外部共享库 mock 适配器与适配器/控制台测试 | 冷路径；热路径与既有 tickcol 基线不变 |
 | 2027-01-02 | 日志模块非核心设计取舍调整后复测（Intel Core Ultra 5 225H 8 vCPU、GCC 15.2.0，`equity_mbo_v1` 50k events / 49978 行，5 次中位数） | 本轮仅调整日志模块内部热路径设计；tickcol 校验和与混合计数不变；约 839.2K ops/s，write p50/p99/p999 19/1800/4984 ns，query_all p50/p99/p999 1038/7753/16614 ns，zstd 约 10.02×；`tickcol_baseline.json` 更新 |

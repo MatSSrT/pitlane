@@ -60,7 +60,7 @@ endif()
 option(PITLANE_TRADING_CTP "Build the CTP market-data and trading gateway" ON)
 option(PITLANE_TRADING_XTP "Build the XTP Pro stock market-data and trading gateway" ON)
 option(PITLANE_TRADING_BUILD_TESTS "Register the pitlane-trading end-to-end tests" ON)
-option(PITLANE_TRADING_TICKCOL "Build the optional tickcol research integration (requires pitlane_tickcol)" ON)
+option(PITLANE_TRADING_TICKCOL "Link the built-in tickcol console adapter when pitlane_tickcol is available (external adapters stay available when OFF)" ON)
 option(PITLANE_TRADING_BUILD_BENCH "Build the paper-center bench" ON)
 option(PITLANE_TRADING_OPT "Optimise the console build" ON)
 set(PITLANE_TRADING_CTP_API_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ctp"
@@ -175,7 +175,11 @@ endif()
 if(PITLANE_TRADING_HAVE_XTP)
     target_compile_definitions(pitlane_trading_core PUBLIC PITLANE_TRADING_HAVE_XTP=1)
 endif()
-target_link_libraries(pitlane_trading_core PUBLIC pitlane pitlane_parquet)
+target_link_libraries(pitlane_trading_core PUBLIC pitlane pitlane_parquet ${CMAKE_DL_LIBS})
+if(PITLANE_TRADING_TICKCOL AND TARGET pitlane_tickcol)
+    target_compile_definitions(pitlane_trading_core PUBLIC PITLANE_TRADING_HAS_TICKCOL=1)
+    target_link_libraries(pitlane_trading_core PUBLIC pitlane_tickcol)
+endif()
 target_include_directories(pitlane_trading_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(pitlane_trading_core PRIVATE ${PITLANE_TRADING_FLAGS})
 
@@ -385,6 +389,26 @@ if(PITLANE_TRADING_BUILD_TESTS AND BUILD_TESTING)
         add_test(NAME trading_tickcol_research COMMAND pitlane_trading_test_tickcol_research)
         set_tests_properties(trading_tickcol_research PROPERTIES RUN_SERIAL TRUE)
     endif()
+
+    add_library(pitlane_trading_mock_tickcol_adapter SHARED tests/mock_tickcol_adapter.cpp)
+    target_include_directories(pitlane_trading_mock_tickcol_adapter PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../include)
+    target_compile_options(pitlane_trading_mock_tickcol_adapter PRIVATE ${PITLANE_TRADING_FLAGS})
+    set_target_properties(pitlane_trading_mock_tickcol_adapter PROPERTIES
+        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+
+    add_executable(pitlane_trading_test_tickcol_adapter tests/tickcol_adapter_check.cpp)
+    target_link_libraries(pitlane_trading_test_tickcol_adapter PRIVATE pitlane_trading_core ${CMAKE_DL_LIBS})
+    target_include_directories(pitlane_trading_test_tickcol_adapter PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_definitions(pitlane_trading_test_tickcol_adapter PRIVATE
+        PITLANE_TEST_MOCK_ADAPTER_PATH="$<TARGET_FILE:pitlane_trading_mock_tickcol_adapter>")
+    add_dependencies(pitlane_trading_test_tickcol_adapter pitlane_trading_mock_tickcol_adapter)
+    set_target_properties(pitlane_trading_test_tickcol_adapter PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+    target_compile_options(pitlane_trading_test_tickcol_adapter PRIVATE ${PITLANE_TRADING_FLAGS})
+    pitlane_trading_pgo(pitlane_trading_test_tickcol_adapter)
+    add_test(NAME trading_tickcol_adapter COMMAND pitlane_trading_test_tickcol_adapter)
+    set_tests_properties(trading_tickcol_adapter PROPERTIES RUN_SERIAL TRUE)
 
     add_executable(pitlane_trading_test_ops_models tests/ops_models_check.cpp)
     target_link_libraries(pitlane_trading_test_ops_models PRIVATE pitlane_trading_core)
@@ -704,6 +728,14 @@ if(PITLANE_TRADING_BUILD_TESTS AND BUILD_TESTING AND TARGET pitlane_trading)
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/console_ext_check.py
                     $<TARGET_FILE:pitlane_trading> ${CMAKE_CURRENT_SOURCE_DIR})
         set_tests_properties(trading_console_ext PROPERTIES
+            WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+            RUN_SERIAL TRUE
+            ENVIRONMENT "LD_PRELOAD=")
+        add_test(NAME trading_tickcol_console
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/tickcol_console_check.py
+                    $<TARGET_FILE:pitlane_trading> ${CMAKE_CURRENT_SOURCE_DIR}
+                    $<TARGET_FILE:pitlane_trading_mock_tickcol_adapter>)
+        set_tests_properties(trading_tickcol_console PROPERTIES
             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
             RUN_SERIAL TRUE
             ENVIRONMENT "LD_PRELOAD=")

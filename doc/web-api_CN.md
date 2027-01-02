@@ -318,6 +318,35 @@ system = <id> <name> <http-base-url> <live|test> [user=... password=...] [token=
 CSV 每个品种一行，列依次为
 `mode,acct,name,ccy,long,short,long_today,long_yday,short_today,short_yday,avg_long,avg_short,realized,realized_settle,unrealized,unrealized_settle,fees,margin,mv,mark,settle_mark,commission,stamp,trades,turnover,cum_nav,income,expense,net_flow`。
 
+## 行情列存与适配器
+
+控制台数据页的“行情列存与适配器”面板通过 `tickcol.conf`（与 `ops.conf` 同目录）选择后端：`adapter = builtin` 使用内置 tickcol 适配器，`adapter = /path/libfoo_tickcol_adapter.so` 加载外部同类型项目适配器；`root` 为数据根目录或外部适配器 DSN，`options` 透传给适配器，`catalog` 为快照文件（缺省 `<work_dir>/tickcol_snapshot.tsv`，无 `work_dir` 时为 `<ops.conf 目录>/tickcol_snapshot.tsv`）。外部适配器只需包含 `include/pitlane/tickcol/adapter.hpp`，实现 `pitlane::tickcol::Adapter` 并导出 `pl_tickcol_adapter_abi`、`pl_tickcol_adapter_create`、`pl_tickcol_adapter_destroy` 三个 C 符号；控制台 API 与页面不随后端变化，能力位决定导入/特征等按钮是否可用。所有 `/api/tickcol/*` 均为控制台冷路径操作；统一控制台中按当前数据源系统路由，切换数据源系统会刷新适配器状态与目录，各系统使用自己的 `tickcol.conf`；独立控制台与嵌入模式直接使用本系统 API。
+
+| 接口 | 权限 | 说明 |
+| --- | --- | --- |
+| `GET /api/tickcol/status` | 行情 | 当前适配器状态：`{code,loaded,error,builtin_available,adapter:{id,name,version,description,caps},config:{adapter,root,options,catalog},snapshot_exists}`。`caps` 位：1 目录、2 K 线、4 盘口统计、8 特征、16 导入、32 钉住版本读取 |
+| `GET /api/tickcol/catalog` | 行情 | 扫描当前后端目录：`{code,root,snapshot_path,count,rows,bytes,parts:[{market,instrument,freq,locator,schema,version,blocks,columns,rows,bytes,digest,first_ts,last_ts}]}`；`digest` 为十六进制字符串 |
+| `POST /api/tickcol/config` | 网关 | 请求体 `{adapter,root,options,catalog?}`；校验并加载新适配器后原子写入 `tickcol.conf` 并热替换，失败时保留旧适配器并返回 400；返回同 `status` |
+| `POST /api/tickcol/catalog/build` | 网关 | 以当前目录生成并原子保存后端无关快照，返回 `{code,snapshot:{adapter,root,created_us,count,parts:[...]}}` |
+| `GET /api/tickcol/snapshot` | 行情 | 读取已保存快照的元数据与分区列表；不存在或校验失败返回 400 |
+| `GET /api/tickcol/catalog/verify`、`GET /api/tickcol/catalog/diff` | 行情 | 将当前目录与已保存快照做精确状态比较，返回 `{code,report:{ok,snapshot_parts,current_parts,added,removed,changed,delta_rows,items:[{mask,before,after}]}}`。`mask` 位：1 新增、2 删除、4 版本、8 行数、16 字节、32 时间范围、64 摘要、128 块数、256 列数、512 结构；快照后端 id 与当前适配器不一致、缺失或篡改返回 400 |
+| `GET /api/tickcol/bars` | 行情 | 查询参数 `market,instrument,freq,interval_us,since,until,version,limit`；`interval_us` 默认 1,000,000，`limit` 默认 200、上限 2000，返回 `{code,count,bars:[{start_us,open,high,low,close,volume,amount}]}` |
+| `GET /api/tickcol/stats` | 行情 | 查询参数 `market,instrument,freq,since,until,version,limit`，返回 `{code,count,stats:[{exch_us,spread,mid_x2,imbalance_ppm}]}` |
+| `GET /api/tickcol/features` | 行情 | 查询参数 `market,instrument,freq,since,until,version,limit`（默认 50、上限 500），返回 `{code,ncols,rows,names,data:[[...]]}`；非有限值以 `null` 返回 |
+| `POST /api/tickcol/features/export` | 网关 | 请求体 `{market,instrument,freq,since,until,version,limit,out?}`；`out` 为相对工作目录的允许路径，缺省写到 `<work_dir>/tickcol_features.npy`（无 `work_dir` 时写到配置目录）；按行主序 float32 写 NumPy v1 `.npy`，返回 `{code,path,rows,ncols,names}`；后端需声明特征能力 |
+| `POST /api/tickcol/import` | 网关 | 请求体 `{csv,market,instrument,freq,append,compression,level}`；`csv` 为允许范围内的相对路径，支持 `exch_us,local_us,bid_px,ask_px,last_px,bid_qty,ask_qty,last_qty` 及简写 `ts_us,bid,ask,last,bid_qty,ask_qty`，校验时间戳非递减、买价/卖价为正、卖价不低于买价、数量非负后写入 `<root>/<market>/<instrument>/<freq>.tkc`（`append=0` 先完整解析再覆盖写，失败删除半成品）；返回 `{code,rows,bytes,versions,path}`；后端未声明导入能力返回 400 `unsupported` |
+
+```bash
+curl -s -H "Authorization: Bearer $TOKEN" localhost:8080/api/tickcol/status
+curl -s -H "Authorization: Bearer $TOKEN" -X POST localhost:8080/api/tickcol/import \
+  -d '{"csv":"run/data/tk_quotes.csv","market":"astock","instrument":"600519","freq":"tick"}'
+curl -s -H "Authorization: Bearer $TOKEN" -X POST localhost:8080/api/tickcol/catalog/build
+curl -s -H "Authorization: Bearer $TOKEN" \
+  'localhost:8080/api/tickcol/bars?market=astock&instrument=600519&freq=tick&interval_us=1000000'
+curl -s -H "Authorization: Bearer $TOKEN" -X POST localhost:8080/api/tickcol/config \
+  -d '{"adapter":"/path/libexternal_tickcol_adapter.so","root":"external://dataset"}'
+```
+
 ## 策略跟随
 
 | 接口 | 权限 | 说明 |

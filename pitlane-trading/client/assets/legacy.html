@@ -535,6 +535,78 @@
         <th data-t="dtMean">mean</th><th data-t="dtLastVal">last</th></tr></thead>
         <tbody id="dt_cols"></tbody></table>
     </div>
+    <div class="card span12">
+      <h2><span data-t="tkTitle">行情列存与适配器</span> <span class="hint" id="tk_status">-</span></h2>
+      <div class="hint" data-t="tkHint">控制台通过统一适配器操作内置 tickcol 或外部同类型项目；切换适配器后页面操作保持不变。</div>
+      <div class="toolbar" style="margin:8px 0">
+        <label style="width:280px"><span data-t="tkAdapter">适配器</span><input id="tk_adapter" placeholder="builtin / libadapter.so"></label>
+        <label style="width:320px"><span data-t="tkRoot">数据根目录</span><input id="tk_root" placeholder="run/tickcol"></label>
+        <label style="width:240px"><span data-t="tkOptions">扩展参数</span><input id="tk_options" placeholder="-"></label>
+        <button class="sm" id="tk_cfg_save" onclick="tkConfigSave()" data-t="tkApply">应用配置</button>
+        <span class="pill" id="tk_meta">-</span>
+      </div>
+      <div class="toolbar" style="margin:8px 0">
+        <button class="sm" id="tk_catalog_btn" onclick="tkCatalog()" data-t="tkCatalogBtn">扫描目录</button>
+        <button class="sm" id="tk_build_btn" onclick="tkSnapshotBuild()" data-t="tkBuild">生成快照</button>
+        <button class="sm" id="tk_verify_btn" onclick="tkVerify()" data-t="tkVerify">校验快照</button>
+        <button class="sm" id="tk_diff_btn" onclick="tkDiff()" data-t="tkDiff">对比快照</button>
+        <span class="hint" id="tk_cat_meta">-</span>
+      </div>
+      <table><thead><tr><th data-t="tkMarket">市场</th><th data-t="tkInst">标的</th><th data-t="tkFreq">频率</th>
+        <th data-t="tkVersion">版本</th><th data-t="tkBlocks">块</th><th data-t="tkCols">列</th>
+        <th data-t="tkRows">行数</th><th data-t="tkBytes">字节</th><th data-t="tkFirst">首条时间</th>
+        <th data-t="tkLast">末条时间</th><th data-t="tkDigest">摘要</th><th data-t="tkSchema">结构</th>
+        <th data-t="tkLocator">位置</th></tr></thead><tbody id="tk_parts"></tbody></table>
+      <div id="tk_verify_box" class="hidden" style="margin-top:8px">
+        <h3 data-t="tkVerifyHead">快照差异</h3>
+        <table><thead><tr><th data-t="tkMarket">市场</th><th data-t="tkInst">标的</th><th data-t="tkFreq">频率</th>
+          <th data-t="tkMask">差异位</th><th data-t="tkRows">行数</th><th data-t="tkDigest">摘要</th></tr></thead>
+          <tbody id="tk_verify_rows"></tbody></table>
+      </div>
+    </div>
+    <div class="card span12">
+      <h2 data-t="tkImportTitle">导入行情 CSV</h2>
+      <div class="toolbar" style="margin:0 0 8px">
+        <label style="width:300px"><span data-t="tkCsv">CSV 路径</span><input id="tk_csv" placeholder="run/data/quotes.csv"></label>
+        <label style="width:140px"><span data-t="tkMarket">市场</span><input id="tk_market" value="astock"></label>
+        <label style="width:160px"><span data-t="tkInst">标的</span><input id="tk_inst" value="600519"></label>
+        <label style="width:120px"><span data-t="tkFreq">频率</span><input id="tk_freq" value="tick"></label>
+        <label style="width:100px"><span data-t="tkCompression">压缩</span><select id="tk_comp">
+          <option value="0" data-t="tkCompNone">无</option><option value="1" data-t="tkCompZstd">zstd</option></select></label>
+        <label style="width:80px"><span data-t="tkAppend">追加</span><select id="tk_append">
+          <option value="0">-</option><option value="1">+</option></select></label>
+        <button class="sm" id="tk_import_btn" onclick="tkImport()" data-t="tkImportBtn">导入</button>
+        <span class="hint" id="tk_import_msg">-</span>
+      </div>
+    </div>
+    <div class="card span12">
+      <h2><span data-t="tkQueryTitle">查询与特征</span> <span class="hint" id="tk_q_meta">-</span></h2>
+      <div class="toolbar" style="margin:0 0 8px">
+        <label style="width:140px"><span data-t="tkInterval">周期 µs</span><input id="tk_interval" value="1000000"></label>
+        <label style="width:180px"><span data-t="tkSince">起始 us</span><input id="tk_since" placeholder="-"></label>
+        <label style="width:180px"><span data-t="tkUntil">结束 us</span><input id="tk_until" placeholder="-"></label>
+        <label style="width:100px"><span data-t="tkLimit">条数</span><input id="tk_limit" value="50"></label>
+        <button class="sm" id="tk_bars_btn" onclick="tkBars()" data-t="tkBars">查询 K 线</button>
+        <button class="sm" id="tk_stats_btn" onclick="tkStats()" data-t="tkStats">查询盘口统计</button>
+        <button class="sm" id="tk_feat_btn" onclick="tkFeatures()" data-t="tkFeatures">特征预览</button>
+        <button class="sm" id="tk_export_btn" onclick="tkExportFeatures()" data-t="tkExport">导出特征 .npy</button>
+      </div>
+      <div id="tk_bars_box" class="hidden">
+        <h3 data-t="tkBarsHead">K 线</h3>
+        <table><thead><tr><th data-t="tkStart">起始</th><th data-t="tkOpen">开</th><th data-t="tkHigh">高</th>
+          <th data-t="tkLow">低</th><th data-t="tkClose">收</th><th data-t="tkVol">量</th><th data-t="tkAmount">额</th></tr></thead>
+          <tbody id="tk_bars_rows"></tbody></table>
+      </div>
+      <div id="tk_stats_box" class="hidden" style="margin-top:8px">
+        <h3 data-t="tkStatsHead">盘口统计</h3>
+        <table><thead><tr><th>exch_us</th><th data-t="tkSpread">价差</th><th data-t="tkMid2">中间价×2</th>
+          <th data-t="tkImb">失衡 ppm</th></tr></thead><tbody id="tk_stats_rows"></tbody></table>
+      </div>
+      <div id="tk_feat_box" class="hidden" style="margin-top:8px">
+        <h3 data-t="tkFeaturesHead">特征矩阵</h3>
+        <table><thead id="tk_feat_head"></thead><tbody id="tk_feat_rows"></tbody></table>
+      </div>
+    </div>
   </section>
 
   <!-- ================= trade ================= -->

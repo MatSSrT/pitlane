@@ -68,6 +68,7 @@
 #include "pitlane/book/session_profiles.hpp"
 #include "ops/config_history.hpp"
 #include "ops/data_catalog.hpp"
+#include "ops/tickcol_ops.hpp"
 #include "ops/federation.hpp"
 #include "ops/federation_clearing.hpp"
 #include "ops/ops_attention.hpp"
@@ -94,6 +95,7 @@
 #include "ops_util.hpp"
 #include "../local_gateways.hpp"
 
+#include <cmath>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -8550,6 +8552,9 @@ private:
             resp.json(200, json_, static_cast<uint32_t>(json_len_));
             return true;
         }
+        if (std::strncmp(req.path, "/api/tickcol/", 13) == 0) {
+            return handle_tickcol(sess, req, resp);
+        }
         if (std::strcmp(req.path, "/api/research") == 0) {
             if (std::strcmp(req.method, "POST") == 0) {
                 if (!allow(sess, pitlane::kPermOpsView, resp)) return true;
@@ -9270,6 +9275,440 @@ private:
             (void)trading_ops::query_i64(req.query, "nmin", nmin);
             render_following(path, back, live, do_export, out, resp, "ok", sess_env(sess), mark, bars, source,
                              static_cast<int>(nmin), scale);
+            return true;
+        }
+        return false;
+    }
+
+    // ---- tickcol console adapter --------------------------------------------
+
+    void ensure_tickcol() noexcept {
+        if (tickcol_ready_) return;
+        char tconf[512]{};
+        trading_ops::conf_sibling(conf_path_, "tickcol.conf", tconf, sizeof tconf);
+        char dir[512]{};
+        trading_ops::conf_sibling(conf_path_, "", dir, sizeof dir);
+        char def_root[640]{};
+        std::snprintf(def_root, sizeof def_root, "%stickcol", dir);
+        char def_cat[640]{};
+        if (work_dir_[0])
+            std::snprintf(def_cat, sizeof def_cat, "%s/tickcol_snapshot.tsv", work_dir_);
+        else
+            std::snprintf(def_cat, sizeof def_cat, "%stickcol_snapshot.tsv", dir);
+        tickcol_.init(tconf, def_root, def_cat, work_dir_);
+        tickcol_ready_ = true;
+    }
+
+    bool tickcol_fail(pitlane::HttpResp& resp, const std::string& msg) noexcept {
+        Out o{json_, kJsonCap, 0};
+        o.add("{\"code\":1,\"msg\":");
+        json_str(o, msg.c_str());
+        o.add("}");
+        resp.json(400, json_, static_cast<uint32_t>(o.n));
+        return true;
+    }
+
+    static void tickcol_partition_json(Out& o, const TickcolPartition& p) noexcept {
+        o.add("{\"market\":");
+        json_str(o, p.market);
+        o.add(",\"instrument\":");
+        json_str(o, p.instrument);
+        o.add(",\"freq\":");
+        json_str(o, p.freq);
+        o.add(",\"locator\":");
+        json_str(o, p.locator);
+        o.add(",\"schema\":");
+        json_str(o, p.schema);
+        o.add(",\"version\":%u,\"blocks\":%u,\"columns\":%u,\"rows\":%llu,\"bytes\":%llu,"
+              "\"digest\":\"%016llx\",\"first_ts\":%lld,\"last_ts\":%lld}",
+              static_cast<unsigned>(p.version), static_cast<unsigned>(p.blocks), static_cast<unsigned>(p.columns),
+              static_cast<unsigned long long>(p.rows), static_cast<unsigned long long>(p.bytes),
+              static_cast<unsigned long long>(p.digest), static_cast<long long>(p.first_ts),
+              static_cast<long long>(p.last_ts));
+    }
+
+    static void tickcol_snapshot_json(Out& o, const TickcolSnapshot& s) noexcept {
+        o.add("{\"adapter\":");
+        json_str(o, s.adapter.c_str());
+        o.add(",\"root\":");
+        json_str(o, s.root.c_str());
+        o.add(",\"created_us\":%lld,\"count\":%u,\"parts\":[", static_cast<long long>(s.created_us),
+              static_cast<unsigned>(s.parts.size()));
+        for (std::size_t i = 0; i < s.parts.size(); ++i) {
+            if (i) o.add(",");
+            tickcol_partition_json(o, s.parts[i]);
+        }
+        o.add("]}");
+    }
+
+    static void tickcol_diff_json(Out& o, const TickcolDiffReport& r) noexcept {
+        o.add("{\"ok\":%s,\"snapshot_parts\":%u,\"current_parts\":%u,\"added\":%u,\"removed\":%u,"
+              "\"changed\":%u,\"delta_rows\":%lld,\"items\":[",
+              r.ok ? "true" : "false", static_cast<unsigned>(r.snapshot_parts),
+              static_cast<unsigned>(r.current_parts), static_cast<unsigned>(r.added),
+              static_cast<unsigned>(r.removed), static_cast<unsigned>(r.changed),
+              static_cast<long long>(r.delta_rows));
+        for (std::size_t i = 0; i < r.items.size(); ++i) {
+            if (i) o.add(",");
+            const TickcolDiffItem& it = r.items[i];
+            o.add("{\"mask\":%u,\"before\":", static_cast<unsigned>(it.mask));
+            tickcol_partition_json(o, it.before);
+            o.add(",\"after\":");
+            tickcol_partition_json(o, it.after);
+            o.add("}");
+        }
+        o.add("]}");
+    }
+
+    void tickcol_status_json(Out& o) noexcept {
+        const TickcolStatus st = tickcol_.status();
+        o.add("{\"code\":0,\"loaded\":%s,\"error\":", st.loaded ? "true" : "false");
+        json_str(o, st.error.c_str());
+        o.add(",\"builtin_available\":%s,\"adapter\":{\"id\":",
+#ifdef PITLANE_TRADING_HAS_TICKCOL
+              "true"
+#else
+              "false"
+#endif
+        );
+        json_str(o, st.info.id);
+        o.add(",\"name\":");
+        json_str(o, st.info.name);
+        o.add(",\"version\":");
+        json_str(o, st.info.version);
+        o.add(",\"description\":");
+        json_str(o, st.info.description);
+        o.add(",\"caps\":%u},\"config\":{\"adapter\":", static_cast<unsigned>(st.info.caps));
+        json_str(o, st.cfg.adapter.c_str());
+        o.add(",\"root\":");
+        json_str(o, st.cfg.root.c_str());
+        o.add(",\"options\":");
+        json_str(o, st.cfg.options.c_str());
+        o.add(",\"catalog\":");
+        json_str(o, st.cfg.catalog.c_str());
+        o.add("},\"snapshot_exists\":%s}", st.snapshot_exists ? "true" : "false");
+    }
+
+    bool tickcol_common_req(const pitlane::HttpReq& req, char* market, int mcap, char* instrument, int icap,
+                            char* freq, int fcap, pitlane::HttpResp& resp) noexcept {
+        if (!trading_ops::query_str(req.query, "market", market, mcap) || !market[0]) return bad(resp, "market");
+        if (!trading_ops::query_str(req.query, "instrument", instrument, icap) || !instrument[0])
+            return bad(resp, "instrument");
+        if (!trading_ops::query_str(req.query, "freq", freq, fcap) || !freq[0]) return bad(resp, "freq");
+        return false;
+    }
+
+    bool handle_tickcol(const pitlane::OpsSession& sess, const pitlane::HttpReq& req,
+                        pitlane::HttpResp& resp) noexcept {
+        ensure_tickcol();
+        const bool get = std::strcmp(req.method, "GET") == 0;
+        const bool post = std::strcmp(req.method, "POST") == 0;
+        if (!get && !post) return method_denied(resp);
+        if (get) {
+            if (!allow(sess, pitlane::kPermMarket, resp)) return true;
+            if (std::strcmp(req.path, "/api/tickcol/status") == 0) {
+                Out o{json_, kJsonCap, 0};
+                tickcol_status_json(o);
+                json_len_ = o.n;
+                resp.json(200, json_, static_cast<uint32_t>(json_len_));
+                return true;
+            }
+            if (std::strcmp(req.path, "/api/tickcol/catalog") == 0) {
+                std::vector<TickcolPartition> parts;
+                std::string err;
+                if (!tickcol_.catalog(parts, err)) return tickcol_fail(resp, err);
+                Out o{json_, kJsonCap, 0};
+                o.add("{\"code\":0,\"root\":");
+                json_str(o, tickcol_.root().c_str());
+                o.add(",\"snapshot_path\":");
+                json_str(o, tickcol_.snapshot_path().c_str());
+                uint64_t rows = 0, bytes = 0;
+                for (const auto& p : parts) {
+                    rows += p.rows;
+                    bytes += p.bytes;
+                }
+                o.add(",\"count\":%u,\"rows\":%llu,\"bytes\":%llu,\"parts\":[", static_cast<unsigned>(parts.size()),
+                      static_cast<unsigned long long>(rows), static_cast<unsigned long long>(bytes));
+                for (std::size_t i = 0; i < parts.size(); ++i) {
+                    if (i) o.add(",");
+                    tickcol_partition_json(o, parts[i]);
+                }
+                o.add("]}");
+                json_len_ = o.n;
+                resp.json(200, json_, static_cast<uint32_t>(json_len_));
+                return true;
+            }
+            if (std::strcmp(req.path, "/api/tickcol/snapshot") == 0) {
+                TickcolSnapshot snap;
+                std::string err;
+                if (!tickcol_.load_snapshot(snap, err)) return tickcol_fail(resp, err);
+                Out o{json_, kJsonCap, 0};
+                o.add("{\"code\":0,\"snapshot\":");
+                tickcol_snapshot_json(o, snap);
+                o.add("}");
+                json_len_ = o.n;
+                resp.json(200, json_, static_cast<uint32_t>(json_len_));
+                return true;
+            }
+            if (std::strcmp(req.path, "/api/tickcol/catalog/verify") == 0 ||
+                std::strcmp(req.path, "/api/tickcol/catalog/diff") == 0) {
+                TickcolDiffReport rep;
+                std::string err;
+                if (!tickcol_.verify_snapshot(rep, err)) return tickcol_fail(resp, err);
+                Out o{json_, kJsonCap, 0};
+                o.add("{\"code\":0,\"report\":");
+                tickcol_diff_json(o, rep);
+                o.add("}");
+                json_len_ = o.n;
+                resp.json(200, json_, static_cast<uint32_t>(json_len_));
+                return true;
+            }
+            if (std::strcmp(req.path, "/api/tickcol/bars") == 0) {
+                char market[32]{}, instrument[64]{}, freq[32]{};
+                if (tickcol_common_req(req, market, sizeof market, instrument, sizeof instrument, freq, sizeof freq,
+                                       resp))
+                    return true;
+                int64_t interval = 1000000, since = INT64_MIN, until = INT64_MAX, ver = 0, lim = 200;
+                (void)trading_ops::query_i64(req.query, "interval_us", interval);
+                (void)trading_ops::query_i64(req.query, "since", since);
+                (void)trading_ops::query_i64(req.query, "until", until);
+                (void)trading_ops::query_i64(req.query, "version", ver);
+                (void)trading_ops::query_i64(req.query, "limit", lim);
+                if (lim < 0) lim = 0;
+                if (lim > 2000) lim = 2000;
+                pitlane::tickcol::BarRequest q{};
+                q.market = market;
+                q.instrument = instrument;
+                q.freq = freq;
+                q.interval_us = interval;
+                q.since = since;
+                q.until = until;
+                q.version = static_cast<uint32_t>(ver > 0 ? ver : 0);
+                q.limit = static_cast<uint32_t>(lim);
+                std::vector<TickcolBar> out;
+                std::string err;
+                if (!tickcol_.bars(q, out, err)) return tickcol_fail(resp, err);
+                Out o{json_, kJsonCap, 0};
+                o.add("{\"code\":0,\"count\":%u,\"bars\":[", static_cast<unsigned>(out.size()));
+                for (std::size_t i = 0; i < out.size(); ++i) {
+                    if (i) o.add(",");
+                    const TickcolBar& b = out[i];
+                    o.add("{\"start_us\":%lld,\"open\":%lld,\"high\":%lld,\"low\":%lld,\"close\":%lld,"
+                          "\"volume\":%lld,\"amount\":%lld}",
+                          static_cast<long long>(b.start_us), static_cast<long long>(b.open),
+                          static_cast<long long>(b.high), static_cast<long long>(b.low),
+                          static_cast<long long>(b.close), static_cast<long long>(b.volume),
+                          static_cast<long long>(b.amount));
+                }
+                o.add("]}");
+                json_len_ = o.n;
+                resp.json(200, json_, static_cast<uint32_t>(json_len_));
+                return true;
+            }
+            if (std::strcmp(req.path, "/api/tickcol/stats") == 0) {
+                char market[32]{}, instrument[64]{}, freq[32]{};
+                if (tickcol_common_req(req, market, sizeof market, instrument, sizeof instrument, freq, sizeof freq,
+                                       resp))
+                    return true;
+                int64_t since = INT64_MIN, until = INT64_MAX, ver = 0, lim = 200;
+                (void)trading_ops::query_i64(req.query, "since", since);
+                (void)trading_ops::query_i64(req.query, "until", until);
+                (void)trading_ops::query_i64(req.query, "version", ver);
+                (void)trading_ops::query_i64(req.query, "limit", lim);
+                if (lim < 0) lim = 0;
+                if (lim > 2000) lim = 2000;
+                pitlane::tickcol::QuoteStatsRequest q{};
+                q.market = market;
+                q.instrument = instrument;
+                q.freq = freq;
+                q.since = since;
+                q.until = until;
+                q.version = static_cast<uint32_t>(ver > 0 ? ver : 0);
+                q.limit = static_cast<uint32_t>(lim);
+                std::vector<TickcolQuoteStat> out;
+                std::string err;
+                if (!tickcol_.quote_stats(q, out, err)) return tickcol_fail(resp, err);
+                Out o{json_, kJsonCap, 0};
+                o.add("{\"code\":0,\"count\":%u,\"stats\":[", static_cast<unsigned>(out.size()));
+                for (std::size_t i = 0; i < out.size(); ++i) {
+                    if (i) o.add(",");
+                    const TickcolQuoteStat& s = out[i];
+                    o.add("{\"exch_us\":%lld,\"spread\":%lld,\"mid_x2\":%lld,\"imbalance_ppm\":%lld}",
+                          static_cast<long long>(s.exch_us), static_cast<long long>(s.spread),
+                          static_cast<long long>(s.mid_x2), static_cast<long long>(s.imbalance_ppm));
+                }
+                o.add("]}");
+                json_len_ = o.n;
+                resp.json(200, json_, static_cast<uint32_t>(json_len_));
+                return true;
+            }
+            if (std::strcmp(req.path, "/api/tickcol/features") == 0) {
+                char market[32]{}, instrument[64]{}, freq[32]{};
+                if (tickcol_common_req(req, market, sizeof market, instrument, sizeof instrument, freq, sizeof freq,
+                                       resp))
+                    return true;
+                int64_t since = INT64_MIN, until = INT64_MAX, ver = 0, lim = 50;
+                (void)trading_ops::query_i64(req.query, "since", since);
+                (void)trading_ops::query_i64(req.query, "until", until);
+                (void)trading_ops::query_i64(req.query, "version", ver);
+                (void)trading_ops::query_i64(req.query, "limit", lim);
+                if (lim < 1) lim = 1;
+                if (lim > 500) lim = 500;
+                pitlane::tickcol::FeatureRequest q{};
+                q.market = market;
+                q.instrument = instrument;
+                q.freq = freq;
+                q.since = since;
+                q.until = until;
+                q.version = static_cast<uint32_t>(ver > 0 ? ver : 0);
+                q.limit = static_cast<uint32_t>(lim);
+                TickcolFeatureResult fr;
+                std::string err;
+                if (!tickcol_.features(q, fr, err)) return tickcol_fail(resp, err);
+                Out o{json_, kJsonCap, 0};
+                o.add("{\"code\":0,\"ncols\":%d,\"rows\":%lld,\"names\":[", fr.ncols,
+                      static_cast<long long>(fr.rows));
+                for (int c = 0; c < fr.ncols; ++c) {
+                    if (c) o.add(",");
+                    json_str(o, fr.names[c]);
+                }
+                o.add("],\"data\":[");
+                for (int64_t r = 0; r < fr.rows; ++r) {
+                    if (r) o.add(",");
+                    o.add("[");
+                    for (int c = 0; c < fr.ncols; ++c) {
+                        if (c) o.add(",");
+                        const float v = fr.data[static_cast<std::size_t>(r) * static_cast<std::size_t>(fr.ncols) +
+                                               static_cast<std::size_t>(c)];
+                        if (std::isfinite(v)) o.add("%.7g", static_cast<double>(v));
+                        else o.add("null");
+                    }
+                    o.add("]");
+                }
+                o.add("]}");
+                json_len_ = o.n;
+                resp.json(200, json_, static_cast<uint32_t>(json_len_));
+                return true;
+            }
+            return false;
+        }
+
+        if (!allow(sess, pitlane::kPermGateway, resp)) return true;
+        if (std::strcmp(req.path, "/api/tickcol/config") == 0) {
+            char adapter[512]{}, root[512]{}, options[512]{}, catalog[512]{};
+            if (!trading_ops::key_str(req.body, req.body_len, "root", root, sizeof root) || !root[0])
+                return bad(resp, "root");
+            (void)trading_ops::key_str(req.body, req.body_len, "adapter", adapter, sizeof adapter);
+            (void)trading_ops::key_str(req.body, req.body_len, "options", options, sizeof options);
+            const bool has_cat = trading_ops::key_str(req.body, req.body_len, "catalog", catalog, sizeof catalog) &&
+                                 catalog[0];
+            if (has_cat && !tape_path_ok(catalog)) return bad(resp, "catalog");
+            std::string err;
+            if (!tickcol_.reload(adapter, root, options, has_cat ? catalog : "", err)) return tickcol_fail(resp, err);
+            Out o{json_, kJsonCap, 0};
+            tickcol_status_json(o);
+            json_len_ = o.n;
+            resp.json(200, json_, static_cast<uint32_t>(json_len_));
+            return true;
+        }
+        if (std::strcmp(req.path, "/api/tickcol/catalog/build") == 0) {
+            TickcolSnapshot snap;
+            std::string err;
+            if (!tickcol_.build_snapshot(snap, err)) return tickcol_fail(resp, err);
+            Out o{json_, kJsonCap, 0};
+            o.add("{\"code\":0,\"snapshot\":");
+            tickcol_snapshot_json(o, snap);
+            o.add("}");
+            json_len_ = o.n;
+            resp.json(200, json_, static_cast<uint32_t>(json_len_));
+            return true;
+        }
+        if (std::strcmp(req.path, "/api/tickcol/import") == 0) {
+            char csv[512]{}, market[32]{}, instrument[64]{}, freq[32]{};
+            if (!trading_ops::key_str(req.body, req.body_len, "csv", csv, sizeof csv) || !csv[0])
+                return bad(resp, "csv");
+            if (!tape_path_ok(csv)) return bad(resp, "csv");
+            char resolved[512]{};
+            if (!resolve_tape_path(csv, resolved, sizeof resolved)) return tickcol_fail(resp, "csv not found");
+            if (!trading_ops::key_str(req.body, req.body_len, "market", market, sizeof market) || !market[0])
+                return bad(resp, "market");
+            if (!trading_ops::key_str(req.body, req.body_len, "instrument", instrument, sizeof instrument) ||
+                !instrument[0])
+                return bad(resp, "instrument");
+            if (!trading_ops::key_str(req.body, req.body_len, "freq", freq, sizeof freq) || !freq[0])
+                return bad(resp, "freq");
+            int64_t append = 0, compression = 0, level = 1;
+            (void)trading_ops::key_i64(req.body, req.body_len, "append", append);
+            (void)trading_ops::key_i64(req.body, req.body_len, "compression", compression);
+            (void)trading_ops::key_i64(req.body, req.body_len, "level", level);
+            pitlane::tickcol::ImportRequest q{};
+            q.csv_path = resolved;
+            q.market = market;
+            q.instrument = instrument;
+            q.freq = freq;
+            q.append = append != 0;
+            q.compression = compression == 1 ? 1 : 0;
+            q.level = static_cast<int>(level);
+            pitlane::tickcol::ImportResult out{};
+            std::string err;
+            if (!tickcol_.import_csv(q, out, err)) return tickcol_fail(resp, err);
+            Out o{json_, kJsonCap, 0};
+            o.add("{\"code\":0,\"rows\":%llu,\"bytes\":%llu,\"versions\":%u,\"path\":",
+                  static_cast<unsigned long long>(out.rows), static_cast<unsigned long long>(out.bytes),
+                  static_cast<unsigned>(out.versions));
+            json_str(o, out.path);
+            o.add("}");
+            json_len_ = o.n;
+            resp.json(200, json_, static_cast<uint32_t>(json_len_));
+            return true;
+        }
+        if (std::strcmp(req.path, "/api/tickcol/features/export") == 0) {
+            char market[32]{}, instrument[64]{}, freq[32]{};
+            if (!trading_ops::key_str(req.body, req.body_len, "market", market, sizeof market) || !market[0])
+                return bad(resp, "market");
+            if (!trading_ops::key_str(req.body, req.body_len, "instrument", instrument, sizeof instrument) ||
+                !instrument[0])
+                return bad(resp, "instrument");
+            if (!trading_ops::key_str(req.body, req.body_len, "freq", freq, sizeof freq) || !freq[0])
+                return bad(resp, "freq");
+            int64_t since = INT64_MIN, until = INT64_MAX, ver = 0, lim = 0;
+            (void)trading_ops::key_i64(req.body, req.body_len, "since", since);
+            (void)trading_ops::key_i64(req.body, req.body_len, "until", until);
+            (void)trading_ops::key_i64(req.body, req.body_len, "version", ver);
+            (void)trading_ops::key_i64(req.body, req.body_len, "limit", lim);
+            char out_path[640]{};
+            if (trading_ops::key_str(req.body, req.body_len, "out", out_path, sizeof out_path) && out_path[0]) {
+                if (!tape_path_ok(out_path)) return bad(resp, "out");
+            } else {
+                char dir[512]{};
+                trading_ops::conf_sibling(conf_path_, "", dir, sizeof dir);
+                if (work_dir_[0])
+                    std::snprintf(out_path, sizeof out_path, "%s/tickcol_features.npy", work_dir_);
+                else
+                    std::snprintf(out_path, sizeof out_path, "%stickcol_features.npy", dir);
+            }
+            pitlane::tickcol::FeatureRequest q{};
+            q.market = market;
+            q.instrument = instrument;
+            q.freq = freq;
+            q.since = since;
+            q.until = until;
+            q.version = static_cast<uint32_t>(ver > 0 ? ver : 0);
+            q.limit = static_cast<uint32_t>(lim > 0 ? lim : 0);
+            TickcolFeatureResult preview;
+            std::string err;
+            if (!tickcol_.export_features_npy(q, out_path, preview, err)) return tickcol_fail(resp, err);
+            Out o{json_, kJsonCap, 0};
+            o.add("{\"code\":0,\"path\":");
+            json_str(o, out_path);
+            o.add(",\"rows\":%lld,\"ncols\":%d,\"names\":[", static_cast<long long>(preview.rows), preview.ncols);
+            for (int c = 0; c < preview.ncols; ++c) {
+                if (c) o.add(",");
+                json_str(o, preview.names[c]);
+            }
+            o.add("]}");
+            json_len_ = o.n;
+            resp.json(200, json_, static_cast<uint32_t>(json_len_));
             return true;
         }
         return false;
@@ -16964,6 +17403,8 @@ private:
     trading_mp::MpShare* cluster_share_{nullptr};
     trading_mp::ExecLogBoard local_exec_log_{};
     char work_dir_[512]{};
+    TickcolManager tickcol_;
+    bool tickcol_ready_{false};
     std::atomic_flag conf_hist_lock_ = ATOMIC_FLAG_INIT;
     std::atomic_flag proc_prev_lock_ = ATOMIC_FLAG_INIT;
     ProcPrev proc_prev_[32]{};
