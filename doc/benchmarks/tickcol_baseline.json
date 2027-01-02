@@ -1,7 +1,7 @@
 {
   "schema": "pitlane-tickcol-bench-record/1",
   "generated": {
-    "utc": "2027-01-02T02:58:09Z"
+    "utc": "2027-01-02T06:43:23Z"
   },
   "environment": {
     "hostname": "ubuntu-260401-dev",
@@ -25,7 +25,7 @@
     "PITLANE_LTO": "ON"
   },
   "git": {
-    "commit": "3845b637f2a1df4699c220fa58203ac2fdea6611",
+    "commit": "a109656f78394fafa4ecf44bc820c0d25377b632",
     "branch": "main",
     "dirty": true
   },
@@ -64,20 +64,20 @@
         "query_sma": 12495,
         "query_quote_stats": 12494,
         "query_features": 12494,
-        "duration_ns": 87788153,
-        "writes_per_sec": 284651.16,
-        "queries_per_sec": 569302.33,
-        "ops_per_sec": 853953.49
+        "duration_ns": 89329964,
+        "writes_per_sec": 279738.16,
+        "queries_per_sec": 559476.33,
+        "ops_per_sec": 839214.49
       },
       "store": {
         "codec": "zstd",
         "raw_bytes": 3198592,
         "compressed_bytes": 320467,
         "ratio_ppm": 100190,
-        "write_ns": 10385100,
-        "read_all_ns": 11142683,
-        "read_proj_ns": 7365518,
-        "read_range_ns": 4857410,
+        "write_ns": 10962385,
+        "read_all_ns": 12401188,
+        "read_proj_ns": 7371217,
+        "read_range_ns": 5396082,
         "range_rows": 24989,
         "read_checksum": 165564043809377602,
         "proj_match": true,
@@ -86,7 +86,7 @@
       "raw": {
         "layout": "i64x8",
         "frames": 10000,
-        "pump_ns": 125782,
+        "pump_ns": 174095,
         "checksum": 139537565700022925,
         "ok": true
       },
@@ -94,44 +94,44 @@
         "write": {
           "n": 24989,
           "p50": 19,
-          "p99": 1662,
-          "p999": 4432,
-          "max": 121487
+          "p99": 1800,
+          "p999": 4984,
+          "max": 107631
         },
         "query_bars": {
-          "n": 12494,
+          "n": 12495,
           "p50": 900,
-          "p99": 2493,
-          "p999": 13297,
-          "max": 127695
+          "p99": 2768,
+          "p999": 13286,
+          "max": 121351
         },
         "query_sma": {
           "n": 12495,
           "p50": 416,
           "p99": 1108,
-          "p999": 4432,
-          "max": 121366
+          "p999": 5536,
+          "max": 119984
         },
         "query_quote_stats": {
           "n": 12494,
-          "p50": 1039,
-          "p99": 2494,
-          "p999": 17723,
-          "max": 117652
+          "p50": 1038,
+          "p99": 2769,
+          "p999": 14398,
+          "max": 127644
         },
         "query_features": {
-          "n": 12491,
+          "n": 12492,
           "p50": 3048,
-          "p99": 8312,
-          "p999": 39890,
-          "max": 135291
+          "p99": 8861,
+          "p999": 35473,
+          "max": 140356
         },
         "query_all": {
-          "n": 49974,
+          "n": 49976,
           "p50": 1038,
-          "p99": 7756,
-          "p999": 17729,
-          "max": 135291
+          "p99": 7753,
+          "p999": 16614,
+          "max": 140356
         }
       }
     },
@@ -160,20 +160,20 @@
           "query_sma": 12495,
           "query_quote_stats": 12494,
           "query_features": 12494,
-          "duration_ns": 100489801,
-          "writes_per_sec": 248672.0,
-          "queries_per_sec": 497344.0,
-          "ops_per_sec": 746016.01
+          "duration_ns": 93113631,
+          "writes_per_sec": 268371.02,
+          "queries_per_sec": 536742.04,
+          "ops_per_sec": 805113.06
         },
         "store": {
           "codec": "zstd",
           "raw_bytes": 3198592,
           "compressed_bytes": 320467,
           "ratio_ppm": 100190,
-          "write_ns": 10629182,
-          "read_all_ns": 10993451,
-          "read_proj_ns": 8541851,
-          "read_range_ns": 4614866,
+          "write_ns": 15901496,
+          "read_all_ns": 14704212,
+          "read_proj_ns": 10765310,
+          "read_range_ns": 5841230,
           "range_rows": 24989,
           "read_checksum": 165564043809377602,
           "proj_match": true,
@@ -182,7 +182,7 @@
         "raw": {
           "layout": "i64x8",
           "frames": 10000,
-          "pump_ns": 413345,
+          "pump_ns": 174095,
           "checksum": 139537565700022925,
           "ok": true
         },
@@ -190,242 +190,44 @@
           "write": {
             "n": 24989,
             "p50": 19,
-            "p99": 1662,
-            "p999": 6092,
-            "max": 60537
-          },
-          "query_bars": {
-            "n": 12494,
-            "p50": 900,
-            "p99": 3046,
-            "p999": 22154,
-            "max": 127695
-          },
-          "query_sma": {
-            "n": 12495,
-            "p50": 415,
-            "p99": 1246,
-            "p999": 9969,
-            "max": 121366
-          },
-          "query_quote_stats": {
-            "n": 12494,
-            "p50": 1038,
-            "p99": 3323,
-            "p999": 17723,
-            "max": 117652
-          },
-          "query_features": {
-            "n": 12491,
-            "p50": 3323,
-            "p99": 11077,
-            "p999": 70893,
-            "max": 135291
-          },
-          "query_all": {
-            "n": 49974,
-            "p50": 1038,
-            "p99": 8308,
-            "p999": 39877,
-            "max": 135291
-          }
-        },
-        "gate": {
-          "ok": true,
-          "reasons": []
-        }
-      },
-      {
-        "schema": "pitlane-tickcol-bench/1",
-        "profile": "equity_mbo_v1",
-        "source": "profile",
-        "events": 50000,
-        "rows": 49978,
-        "applied": 50000,
-        "rejected": 0,
-        "window": 512,
-        "stream_checksum": 12888065886235325396,
-        "frame_checksum": 165564043809377602,
-        "sink_checksum": 5585214721423907731,
-        "pinned_cpu": -1,
-        "pinned": false,
-        "mixed": {
-          "writes": 24989,
-          "queries": 49978,
-          "query_per_write": 2,
-          "mutation_ppm": 333333,
-          "query_ppm": 666666,
-          "query_bars": 12495,
-          "query_sma": 12495,
-          "query_quote_stats": 12494,
-          "query_features": 12494,
-          "duration_ns": 141073671,
-          "writes_per_sec": 177134.4,
-          "queries_per_sec": 354268.8,
-          "ops_per_sec": 531403.2
-        },
-        "store": {
-          "codec": "zstd",
-          "raw_bytes": 3198592,
-          "compressed_bytes": 320467,
-          "ratio_ppm": 100190,
-          "write_ns": 11204457,
-          "read_all_ns": 11283841,
-          "read_proj_ns": 6733650,
-          "read_range_ns": 4881023,
-          "range_rows": 24989,
-          "read_checksum": 165564043809377602,
-          "proj_match": true,
-          "range_match": true
-        },
-        "raw": {
-          "layout": "i64x8",
-          "frames": 10000,
-          "pump_ns": 108495,
-          "checksum": 139537565700022925,
-          "ok": true
-        },
-        "latency_ns": {
-          "write": {
-            "n": 24989,
-            "p50": 30,
-            "p99": 2078,
-            "p999": 6094,
-            "max": 121487
+            "p99": 1663,
+            "p999": 5543,
+            "max": 40475
           },
           "query_bars": {
             "n": 12495,
-            "p50": 1385,
-            "p99": 3047,
-            "p999": 19945,
-            "max": 117842
-          },
-          "query_sma": {
-            "n": 12495,
-            "p50": 693,
-            "p99": 1385,
-            "p999": 16621,
-            "max": 78751
-          },
-          "query_quote_stats": {
-            "n": 12493,
-            "p50": 1662,
-            "p99": 3324,
-            "p999": 35457,
-            "max": 84870
-          },
-          "query_features": {
-            "n": 12489,
-            "p50": 4986,
-            "p99": 11080,
-            "p999": 39890,
-            "max": 87371
-          },
-          "query_all": {
-            "n": 49972,
-            "p50": 1524,
-            "p99": 8864,
-            "p999": 31025,
-            "max": 117842
-          }
-        },
-        "gate": {
-          "ok": true,
-          "reasons": []
-        }
-      },
-      {
-        "schema": "pitlane-tickcol-bench/1",
-        "profile": "equity_mbo_v1",
-        "source": "profile",
-        "events": 50000,
-        "rows": 49978,
-        "applied": 50000,
-        "rejected": 0,
-        "window": 512,
-        "stream_checksum": 12888065886235325396,
-        "frame_checksum": 165564043809377602,
-        "sink_checksum": 5585214721423907731,
-        "pinned_cpu": -1,
-        "pinned": false,
-        "mixed": {
-          "writes": 24989,
-          "queries": 49978,
-          "query_per_write": 2,
-          "mutation_ppm": 333333,
-          "query_ppm": 666666,
-          "query_bars": 12495,
-          "query_sma": 12495,
-          "query_quote_stats": 12494,
-          "query_features": 12494,
-          "duration_ns": 86273086,
-          "writes_per_sec": 289650.01,
-          "queries_per_sec": 579300.01,
-          "ops_per_sec": 868950.02
-        },
-        "store": {
-          "codec": "zstd",
-          "raw_bytes": 3198592,
-          "compressed_bytes": 320467,
-          "ratio_ppm": 100190,
-          "write_ns": 10033543,
-          "read_all_ns": 10972902,
-          "read_proj_ns": 6685437,
-          "read_range_ns": 4873184,
-          "range_rows": 24989,
-          "read_checksum": 165564043809377602,
-          "proj_match": true,
-          "range_match": true
-        },
-        "raw": {
-          "layout": "i64x8",
-          "frames": 10000,
-          "pump_ns": 106677,
-          "checksum": 139537565700022925,
-          "ok": true
-        },
-        "latency_ns": {
-          "write": {
-            "n": 24989,
-            "p50": 19,
-            "p99": 1524,
-            "p999": 3325,
-            "max": 16434
-          },
-          "query_bars": {
-            "n": 12493,
             "p50": 901,
-            "p99": 2217,
-            "p999": 6650,
-            "max": 68364
+            "p99": 2771,
+            "p999": 19954,
+            "max": 51238
           },
           "query_sma": {
             "n": 12495,
             "p50": 416,
-            "p99": 970,
-            "p999": 1662,
-            "max": 22224
+            "p99": 1109,
+            "p999": 8314,
+            "max": 88662
           },
           "query_quote_stats": {
             "n": 12494,
             "p50": 1039,
-            "p99": 2494,
-            "p999": 17733,
-            "max": 88460
+            "p99": 2771,
+            "p999": 17737,
+            "max": 64646
           },
           "query_features": {
-            "n": 12489,
+            "n": 12492,
             "p50": 3048,
-            "p99": 8312,
-            "p999": 19950,
-            "max": 92042
+            "p99": 9977,
+            "p999": 35473,
+            "max": 94350
           },
           "query_all": {
-            "n": 49971,
+            "n": 49976,
             "p50": 1039,
-            "p99": 5542,
-            "p999": 11083,
-            "max": 92042
+            "p99": 7760,
+            "p999": 24388,
+            "max": 94350
           }
         },
         "gate": {
@@ -457,20 +259,20 @@
           "query_sma": 12495,
           "query_quote_stats": 12494,
           "query_features": 12494,
-          "duration_ns": 87788153,
-          "writes_per_sec": 284651.16,
-          "queries_per_sec": 569302.33,
-          "ops_per_sec": 853953.49
+          "duration_ns": 83415172,
+          "writes_per_sec": 299573.8,
+          "queries_per_sec": 599147.6,
+          "ops_per_sec": 898721.4
         },
         "store": {
           "codec": "zstd",
           "raw_bytes": 3198592,
           "compressed_bytes": 320467,
           "ratio_ppm": 100190,
-          "write_ns": 9946237,
-          "read_all_ns": 11142683,
-          "read_proj_ns": 9394595,
-          "read_range_ns": 4730625,
+          "write_ns": 10084218,
+          "read_all_ns": 12145117,
+          "read_proj_ns": 6781405,
+          "read_range_ns": 5208222,
           "range_rows": 24989,
           "read_checksum": 165564043809377602,
           "proj_match": true,
@@ -479,106 +281,7 @@
         "raw": {
           "layout": "i64x8",
           "frames": 10000,
-          "pump_ns": 125782,
-          "checksum": 139537565700022925,
-          "ok": true
-        },
-        "latency_ns": {
-          "write": {
-            "n": 24989,
-            "p50": 19,
-            "p99": 1662,
-            "p999": 4432,
-            "max": 56196
-          },
-          "query_bars": {
-            "n": 12495,
-            "p50": 900,
-            "p99": 2493,
-            "p999": 13297,
-            "max": 83573
-          },
-          "query_sma": {
-            "n": 12494,
-            "p50": 416,
-            "p99": 1108,
-            "p999": 4432,
-            "max": 93300
-          },
-          "query_quote_stats": {
-            "n": 12491,
-            "p50": 1039,
-            "p99": 2493,
-            "p999": 11081,
-            "max": 70744
-          },
-          "query_features": {
-            "n": 12491,
-            "p50": 3047,
-            "p99": 8310,
-            "p999": 44322,
-            "max": 105039
-          },
-          "query_all": {
-            "n": 49971,
-            "p50": 970,
-            "p99": 7756,
-            "p999": 17729,
-            "max": 105039
-          }
-        },
-        "gate": {
-          "ok": true,
-          "reasons": []
-        }
-      },
-      {
-        "schema": "pitlane-tickcol-bench/1",
-        "profile": "equity_mbo_v1",
-        "source": "profile",
-        "events": 50000,
-        "rows": 49978,
-        "applied": 50000,
-        "rejected": 0,
-        "window": 512,
-        "stream_checksum": 12888065886235325396,
-        "frame_checksum": 165564043809377602,
-        "sink_checksum": 5585214721423907731,
-        "pinned_cpu": -1,
-        "pinned": false,
-        "mixed": {
-          "writes": 24989,
-          "queries": 49978,
-          "query_per_write": 2,
-          "mutation_ppm": 333333,
-          "query_ppm": 666666,
-          "query_bars": 12495,
-          "query_sma": 12495,
-          "query_quote_stats": 12494,
-          "query_features": 12494,
-          "duration_ns": 83549849,
-          "writes_per_sec": 299090.91,
-          "queries_per_sec": 598181.81,
-          "ops_per_sec": 897272.72
-        },
-        "store": {
-          "codec": "zstd",
-          "raw_bytes": 3198592,
-          "compressed_bytes": 320467,
-          "ratio_ppm": 100190,
-          "write_ns": 10385100,
-          "read_all_ns": 12681736,
-          "read_proj_ns": 7365518,
-          "read_range_ns": 4857410,
-          "range_rows": 24989,
-          "read_checksum": 165564043809377602,
-          "proj_match": true,
-          "range_match": true
-        },
-        "raw": {
-          "layout": "i64x8",
-          "frames": 10000,
-          "pump_ns": 126744,
+          "pump_ns": 109813,
           "checksum": 139537565700022925,
           "ok": true
         },
@@ -586,44 +289,341 @@
           "write": {
             "n": 24989,
             "p50": 17,
-            "p99": 1662,
-            "p999": 3324,
-            "max": 53026
+            "p99": 1800,
+            "p999": 3877,
+            "max": 51875
           },
           "query_bars": {
             "n": 12494,
             "p50": 900,
             "p99": 1385,
-            "p999": 8864,
-            "max": 90222
+            "p999": 6092,
+            "max": 22912
           },
           "query_sma": {
+            "n": 12495,
+            "p50": 450,
+            "p99": 692,
+            "p999": 1108,
+            "max": 22419
+          },
+          "query_quote_stats": {
             "n": 12494,
-            "p50": 416,
-            "p99": 623,
-            "p999": 3047,
-            "max": 45091
+            "p50": 1038,
+            "p99": 1385,
+            "p999": 8307,
+            "max": 79741
+          },
+          "query_features": {
+            "n": 12494,
+            "p50": 3323,
+            "p99": 4430,
+            "p999": 17722,
+            "max": 35402
+          },
+          "query_all": {
+            "n": 49977,
+            "p50": 1038,
+            "p99": 3600,
+            "p999": 11076,
+            "max": 79741
+          }
+        },
+        "gate": {
+          "ok": true,
+          "reasons": []
+        }
+      },
+      {
+        "schema": "pitlane-tickcol-bench/1",
+        "profile": "equity_mbo_v1",
+        "source": "profile",
+        "events": 50000,
+        "rows": 49978,
+        "applied": 50000,
+        "rejected": 0,
+        "window": 512,
+        "stream_checksum": 12888065886235325396,
+        "frame_checksum": 165564043809377602,
+        "sink_checksum": 5585214721423907731,
+        "pinned_cpu": -1,
+        "pinned": false,
+        "mixed": {
+          "writes": 24989,
+          "queries": 49978,
+          "query_per_write": 2,
+          "mutation_ppm": 333333,
+          "query_ppm": 666666,
+          "query_bars": 12495,
+          "query_sma": 12495,
+          "query_quote_stats": 12494,
+          "query_features": 12494,
+          "duration_ns": 117046864,
+          "writes_per_sec": 213495.68,
+          "queries_per_sec": 426991.36,
+          "ops_per_sec": 640487.04
+        },
+        "store": {
+          "codec": "zstd",
+          "raw_bytes": 3198592,
+          "compressed_bytes": 320467,
+          "ratio_ppm": 100190,
+          "write_ns": 10758071,
+          "read_all_ns": 12401188,
+          "read_proj_ns": 6876144,
+          "read_range_ns": 5396082,
+          "range_rows": 24989,
+          "read_checksum": 165564043809377602,
+          "proj_match": true,
+          "range_match": true
+        },
+        "raw": {
+          "layout": "i64x8",
+          "frames": 10000,
+          "pump_ns": 132663,
+          "checksum": 139537565700022925,
+          "ok": true
+        },
+        "latency_ns": {
+          "write": {
+            "n": 24989,
+            "p50": 22,
+            "p99": 1939,
+            "p999": 7758,
+            "max": 24500
+          },
+          "query_bars": {
+            "n": 12494,
+            "p50": 1039,
+            "p99": 2771,
+            "p999": 17732,
+            "max": 121351
+          },
+          "query_sma": {
+            "n": 12495,
+            "p50": 485,
+            "p99": 1247,
+            "p999": 4433,
+            "max": 119984
           },
           "query_quote_stats": {
             "n": 12493,
-            "p50": 1039,
-            "p99": 1524,
-            "p999": 12188,
-            "max": 73467
+            "p50": 1108,
+            "p99": 3048,
+            "p999": 24382,
+            "max": 72975
           },
           "query_features": {
-            "n": 12490,
-            "p50": 3047,
-            "p99": 4986,
-            "p999": 26592,
-            "max": 109417
+            "n": 12492,
+            "p50": 3602,
+            "p99": 9974,
+            "p999": 57630,
+            "max": 140356
           },
           "query_all": {
-            "n": 49971,
-            "p50": 970,
-            "p99": 3601,
-            "p999": 15512,
-            "max": 109417
+            "n": 49974,
+            "p50": 1108,
+            "p99": 8866,
+            "p999": 31032,
+            "max": 140356
+          }
+        },
+        "gate": {
+          "ok": true,
+          "reasons": []
+        }
+      },
+      {
+        "schema": "pitlane-tickcol-bench/1",
+        "profile": "equity_mbo_v1",
+        "source": "profile",
+        "events": 50000,
+        "rows": 49978,
+        "applied": 50000,
+        "rejected": 0,
+        "window": 512,
+        "stream_checksum": 12888065886235325396,
+        "frame_checksum": 165564043809377602,
+        "sink_checksum": 5585214721423907731,
+        "pinned_cpu": -1,
+        "pinned": false,
+        "mixed": {
+          "writes": 24989,
+          "queries": 49978,
+          "query_per_write": 2,
+          "mutation_ppm": 333333,
+          "query_ppm": 666666,
+          "query_bars": 12495,
+          "query_sma": 12495,
+          "query_quote_stats": 12494,
+          "query_features": 12494,
+          "duration_ns": 89329964,
+          "writes_per_sec": 279738.16,
+          "queries_per_sec": 559476.33,
+          "ops_per_sec": 839214.49
+        },
+        "store": {
+          "codec": "zstd",
+          "raw_bytes": 3198592,
+          "compressed_bytes": 320467,
+          "ratio_ppm": 100190,
+          "write_ns": 15351188,
+          "read_all_ns": 13210175,
+          "read_proj_ns": 11120482,
+          "read_range_ns": 10458864,
+          "range_rows": 24989,
+          "read_checksum": 165564043809377602,
+          "proj_match": true,
+          "range_match": true
+        },
+        "raw": {
+          "layout": "i64x8",
+          "frames": 10000,
+          "pump_ns": 176722,
+          "checksum": 139537565700022925,
+          "ok": true
+        },
+        "latency_ns": {
+          "write": {
+            "n": 24988,
+            "p50": 19,
+            "p99": 1800,
+            "p999": 4984,
+            "max": 107631
+          },
+          "query_bars": {
+            "n": 12495,
+            "p50": 900,
+            "p99": 2492,
+            "p999": 11076,
+            "max": 114674
+          },
+          "query_sma": {
+            "n": 12495,
+            "p50": 415,
+            "p99": 1108,
+            "p999": 5538,
+            "max": 46123
+          },
+          "query_quote_stats": {
+            "n": 12494,
+            "p50": 1038,
+            "p99": 2769,
+            "p999": 14398,
+            "max": 127644
+          },
+          "query_features": {
+            "n": 12493,
+            "p50": 3046,
+            "p99": 8861,
+            "p999": 39873,
+            "max": 135848
+          },
+          "query_all": {
+            "n": 49977,
+            "p50": 1038,
+            "p99": 7753,
+            "p999": 16614,
+            "max": 135848
+          }
+        },
+        "gate": {
+          "ok": true,
+          "reasons": []
+        }
+      },
+      {
+        "schema": "pitlane-tickcol-bench/1",
+        "profile": "equity_mbo_v1",
+        "source": "profile",
+        "events": 50000,
+        "rows": 49978,
+        "applied": 50000,
+        "rejected": 0,
+        "window": 512,
+        "stream_checksum": 12888065886235325396,
+        "frame_checksum": 165564043809377602,
+        "sink_checksum": 5585214721423907731,
+        "pinned_cpu": -1,
+        "pinned": false,
+        "mixed": {
+          "writes": 24989,
+          "queries": 49978,
+          "query_per_write": 2,
+          "mutation_ppm": 333333,
+          "query_ppm": 666666,
+          "query_bars": 12495,
+          "query_sma": 12495,
+          "query_quote_stats": 12494,
+          "query_features": 12494,
+          "duration_ns": 87540963,
+          "writes_per_sec": 285454.94,
+          "queries_per_sec": 570909.87,
+          "ops_per_sec": 856364.81
+        },
+        "store": {
+          "codec": "zstd",
+          "raw_bytes": 3198592,
+          "compressed_bytes": 320467,
+          "ratio_ppm": 100190,
+          "write_ns": 10962385,
+          "read_all_ns": 11172723,
+          "read_proj_ns": 7371217,
+          "read_range_ns": 4781165,
+          "range_rows": 24989,
+          "read_checksum": 165564043809377602,
+          "proj_match": true,
+          "range_match": true
+        },
+        "raw": {
+          "layout": "i64x8",
+          "frames": 10000,
+          "pump_ns": 193967,
+          "checksum": 139537565700022925,
+          "ok": true
+        },
+        "latency_ns": {
+          "write": {
+            "n": 24989,
+            "p50": 19,
+            "p99": 1799,
+            "p999": 4429,
+            "max": 34642
+          },
+          "query_bars": {
+            "n": 12495,
+            "p50": 900,
+            "p99": 2768,
+            "p999": 13286,
+            "max": 107203
+          },
+          "query_sma": {
+            "n": 12495,
+            "p50": 415,
+            "p99": 1107,
+            "p999": 5536,
+            "max": 44415
+          },
+          "query_quote_stats": {
+            "n": 12492,
+            "p50": 1038,
+            "p99": 2768,
+            "p999": 9965,
+            "max": 59064
+          },
+          "query_features": {
+            "n": 12494,
+            "p50": 3045,
+            "p99": 8857,
+            "p999": 28786,
+            "max": 97728
+          },
+          "query_all": {
+            "n": 49976,
+            "p50": 969,
+            "p99": 7750,
+            "p999": 16608,
+            "max": 107203
           }
         },
         "gate": {

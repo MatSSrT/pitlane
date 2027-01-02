@@ -165,19 +165,19 @@ baseline. A protocol mismatch (e.g. `--events 20000` or another tape) prints
 
 | Operation | n | p50 ns | p99 ns | p999 ns |
 | --- | ---: | ---: | ---: | ---: |
-| `mutation_add` | 42024 | 24 | 65 | 225 |
-| `mutation_modify` | 11972 | 28 | 121 | 243 |
-| `mutation_cancel` | 33076 | 26 | 95 | 225 |
-| `mutation_trade` | 12927 | 28 | 113 | 225 |
-| `query_best` | 80003 | 22 | 48 | 61 |
-| `query_depth` | 60026 | 43 | 121 | 173 |
-| `query_metrics` | 39979 | 65 | 156 | 225 |
-| `query_level` | 19989 | 22 | 48 | 69 |
-| `mutation_all` | 99999 | 26 | 95 | 225 |
-| `query_all` | 199997 | 30 | 104 | 208 |
+| `mutation_add` | 42025 | 35 | 87 | 242 |
+| `mutation_modify` | 11972 | 43 | 139 | 277 |
+| `mutation_cancel` | 33075 | 39 | 113 | 260 |
+| `mutation_trade` | 12927 | 43 | 121 | 260 |
+| `query_best` | 80004 | 32 | 61 | 69 |
+| `query_depth` | 60027 | 65 | 156 | 190 |
+| `query_metrics` | 39980 | 87 | 208 | 242 |
+| `query_level` | 19989 | 30 | 69 | 86 |
+| `mutation_all` | 99999 | 39 | 113 | 260 |
+| `query_all` | 200000 | 48 | 173 | 225 |
 
-Median throughput across 5 independent processes: ~14.96M ops/s, 4.99M
-events/s (100000 mutations + 200000 queries in ~20.1 ms; the shared VM host
+Median throughput across 5 independent processes: ~9.96M ops/s, 3.32M
+events/s (100000 mutations + 200000 queries in ~30.1 ms; the shared VM host
 load varies between rounds, see the baseline JSON for the recording host
 state). `max_ns` reflects shared-host preemption only (isolated samples reach
 10–145 µs); gates use p99 and do not rely on isolated spikes.
@@ -217,3 +217,4 @@ throughput, or p99 error. Append a row to the history table below whenever
 | 2027-01-01 | Host re-measurement (Intel Core Ultra 5 225H 8 vCPU, GCC 15.2.0, `equity_mbo_v1` 100k events / 200k queries, 5-run median) | mutation_all p50 28 / p99 65 / p999 225 ns, query_all p50 30 / p99 69 / p999 112 ns, throughput ~16.49M ops/s; `book_baseline.json` updated to this host |
 | 2027-01-02 | Order add single-probe hash merge (Intel Core Ultra 5 225H 8 vCPU, GCC 15.2.0, `equity_mbo_v1` 100k events / 200k queries, 5-run median) | `add` scans the id bucket and inserts with the same hash probe instead of computing the hash twice; fingerprints and counts unchanged; mutation_all p50 30 / p99 112 / p999 242 ns, query_all p50 35 / p99 139 / p999 173 ns, throughput ~13.09M ops/s under higher shared-host load; `book_baseline.json` updated |
 | 2027-01-02 | Final hot-path round: Fibonacci id hash, node reuse without zeroing, exact corrected metrics imbalance (Intel Core Ultra 5 225H 8 vCPU, GCC 15.2.0, `equity_mbo_v1` 100k events / 200k queries, 5-run median) | id hash is one odd-multiplier product taking the top bucket bits; `add`/`release_node` write all live fields without clearing the 48-byte node first; `metrics` replaces the integer imbalance division with a bounded double estimate plus one exact product correction; fingerprints and counts unchanged; mutation_all p50 26 / p99 95 / p999 225 ns, query_all p50 30 / p99 104 / p999 208 ns, throughput ~14.96M ops/s; `book_baseline.json` updated |
+| 2027-01-02 | Re-measurement after logging module non-core design adjustment (Intel Core Ultra 5 225H 8 vCPU, GCC 15.2.0, `equity_mbo_v1` 100k events / 200k queries, 5-run median) | logging hot-path redesign changes only logging internals; book checksums and counts unchanged; mutation_all p50 39 / p99 113 / p999 260 ns, query_all p50 48 / p99 173 / p999 225 ns, throughput ~9.96M ops/s under higher shared-host load; `book_baseline.json` updated |

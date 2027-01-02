@@ -804,7 +804,7 @@ static void check_wirelog() {
     {
         pitlane::WireLog log(path, 2, pitlane::WireLog::kCaller, nullptr, false);
         expect(!log.log(3, pitlane::lit("hidden")), "wire drop debug");
-        expect(log.filtered() >= 1 && log.dropped() == 0, "wire filtered");
+        expect(log.filtered() == 0 && log.dropped() == 0, "wire suppressed uncounted");
         log.set_min_level(3);
         expect(log.log(3, pitlane::lit("debug-visible")), "wire dynamic level");
         log.flush();

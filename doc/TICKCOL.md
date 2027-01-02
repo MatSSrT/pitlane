@@ -206,25 +206,25 @@ r.pump(engine);         // decode writes engine column slots directly
   49978 queries (333333/666666 ppm, four query classes ~25% each);
   stream=`12888065886235325396`, frame=`165564043809377602`,
   sink=`5585214721423907731`.
-- Median throughput: ~**853.9K ops/s** (~87.8 ms for 24989 writes + 49978
+- Median throughput: ~**839.2K ops/s** (~89.3 ms for 24989 writes + 49978
   queries including measurement overhead; shared-host load varies, see baseline JSON).
 - zstd store: raw 3,198,592 -> compressed 320,467 bytes (~10.02x,
   ratio_ppm=100190; the zstd library version on this host differs from the old
   host so compressed bytes differ slightly, while checksums and data match);
-  write+commit ~10.39 ms, full read ~11.14 ms, 6-column projection ~7.37 ms,
-  second-half range (24989 rows) ~4.86 ms with block skip.
+  write+commit ~10.96 ms, full read ~12.40 ms, 6-column projection ~7.37 ms,
+  second-half range (24989 rows) ~5.40 ms with block skip.
 - Raw ingest: 10000 `I64x8` frames transcoded directly into engine slots in
-  ~126 us (~79M frames/s decode-path).
+  ~174 us (~57M frames/s decode-path).
 - Latency (median of 5 independent processes, ns):
 
 | Operation | n | p50 | p99 | p999 |
 | --- | ---: | ---: | ---: | ---: |
-| `write` | 24989 | 19 | 1662 | 4432 |
-| `query_bars` | 12494 | 900 | 2493 | 13297 |
-| `query_sma` | 12495 | 416 | 1108 | 4432 |
-| `query_quote_stats` | 12494 | 1039 | 2494 | 17723 |
-| `query_features` | 12491 | 3048 | 8312 | 39890 |
-| `query_all` | 49974 | 1038 | 7756 | 17729 |
+| `write` | 24989 | 19 | 1800 | 4984 |
+| `query_bars` | 12495 | 900 | 2768 | 13286 |
+| `query_sma` | 12495 | 416 | 1108 | 5536 |
+| `query_quote_stats` | 12494 | 1038 | 2769 | 14398 |
+| `query_features` | 12492 | 3048 | 8861 | 35473 |
+| `query_all` | 49976 | 1038 | 7753 | 16614 |
 
 The baseline was recorded on the final module code tree (the JSON `git`
 fields capture the recording snapshot before it was folded into one module
@@ -293,3 +293,4 @@ History:
 | 2027-01-01 | Host re-measurement (Intel Core Ultra 5 225H 8 vCPU, GCC 15.2.0, `equity_mbo_v1` 50k events / 49978 rows, 5-run median) | 217.6K ops/s (~2.8× over the old host's 77.8K); write p99 1799 ns, query_all p99 35411 ns; zstd 10.02×; `tickcol_baseline.json` updated to this host |
 | 2027-01-02 | Operator hot-path optimization (Intel Core Ultra 5 225H 8 vCPU, GCC 15.2.0, `equity_mbo_v1` 50k events / 49978 rows, 5-run median) | 716.3K ops/s (~3.3×); bars p50 1937→969 ns, sma 761→415 ns, quote_stats 1796→1246 ns, features 17709→3876 ns, query_all p99 35411→7756 ns; branchless shift EMA, direct column writes, monotonic bar bucketing, builtin overflow checks, direct row-major tensor writes, CRC32C sink digest; `tickcol_baseline.json` updated |
 | 2027-01-02 | Final hot-path round: EMA short-delta 64-bit truncation folded into the shift bias, exact fast divider for SMA, cached schemas and reuse fast path, full-range slice fast path, exact corrected imbalance estimate, tensor name reuse compare (Intel Core Ultra 5 225H 8 vCPU, GCC 15.2.0, `equity_mbo_v1` 50k events / 49978 rows, 5-run median) | 853.9K ops/s (+19% over the previous round); features p50 3876→3048 ns, quote_stats 1246→1039 ns, bars 969→900 ns, query_all 1246→1038 ns, checksums unchanged; `tickcol_baseline.json` updated |
+| 2027-01-02 | Re-measurement after logging module non-core design adjustment (Intel Core Ultra 5 225H 8 vCPU, GCC 15.2.0, `equity_mbo_v1` 50k events / 49978 rows, 5-run median) | logging hot-path redesign changes only logging internals; tickcol checksums and mixed counts unchanged; ~839.2K ops/s, write p50/p99/p999 19/1800/4984 ns, query_all p50/p99/p999 1038/7753/16614 ns, zstd ~10.02x; `tickcol_baseline.json` updated |

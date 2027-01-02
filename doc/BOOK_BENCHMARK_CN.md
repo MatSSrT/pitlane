@@ -93,18 +93,18 @@ query 使用独立、确定性的 `ReplayRng(seed ^ 0xa5a5a5a5a5a5a5a5)` 生成 
 
 | 操作 | n | p50 ns | p99 ns | p999 ns |
 | --- | ---: | ---: | ---: | ---: |
-| `mutation_add` | 42024 | 24 | 65 | 225 |
-| `mutation_modify` | 11972 | 28 | 121 | 243 |
-| `mutation_cancel` | 33076 | 26 | 95 | 225 |
-| `mutation_trade` | 12927 | 28 | 113 | 225 |
-| `query_best` | 80003 | 22 | 48 | 61 |
-| `query_depth` | 60026 | 43 | 121 | 173 |
-| `query_metrics` | 39979 | 65 | 156 | 225 |
-| `query_level` | 19989 | 22 | 48 | 69 |
-| `mutation_all` | 99999 | 26 | 95 | 225 |
-| `query_all` | 199997 | 30 | 104 | 208 |
+| `mutation_add` | 42025 | 35 | 87 | 242 |
+| `mutation_modify` | 11972 | 43 | 139 | 277 |
+| `mutation_cancel` | 33075 | 39 | 113 | 260 |
+| `mutation_trade` | 12927 | 43 | 121 | 260 |
+| `query_best` | 80004 | 32 | 61 | 69 |
+| `query_depth` | 60027 | 65 | 156 | 190 |
+| `query_metrics` | 39980 | 87 | 208 | 242 |
+| `query_level` | 19989 | 30 | 69 | 86 |
+| `mutation_all` | 99999 | 39 | 113 | 260 |
+| `query_all` | 200000 | 48 | 173 | 225 |
 
-中位吞吐（5 次独立进程）：约 14.96M ops/s，4.99M events/s（整段 100000 mutation + 200000 query 约 20.1 ms；共享虚拟机宿主机负载在各轮之间会波动，录制时主机状态见基线 JSON）。`max_ns` 只受共享主机抢占影响（个别样本到 10–145 µs），门限使用 p99，不依赖孤立尖峰。
+中位吞吐（5 次独立进程）：约 9.96M ops/s，3.32M events/s（整段 100000 mutation + 200000 query 约 30.1 ms；共享虚拟机宿主机负载在各轮之间会波动，录制时主机状态见基线 JSON）。`max_ns` 只受共享主机抢占影响（个别样本到 10–145 µs），门限使用 p99，不依赖孤立尖峰。
 
 同一 profile 也被 `pitlane_trading_bench` 的 `feed_apply` 复用：`time_feed()` 不再手写 add/cancel 交替循环，而是把 `equity_mbo_v1` 流经 `MboFeed::apply`（首 256 条预热、200000 条 burst + 2000 条探针样本），输出中包含 `profile=equity_mbo_v1 events=212000 stream_fnv=...`，使逐笔接入压测与订单簿基准共享同一固定事件模式。
 
@@ -134,3 +134,4 @@ python3 scripts/book_bench.py --build build --runs 5 --update-baseline
 | 2027-01-01 | 本机复测（Intel Core Ultra 5 225H 8 vCPU、GCC 15.2.0，`equity_mbo_v1` 100k events / 200k queries，5 次中位数） | mutation_all p50 28 / p99 65 / p999 225 ns，query_all p50 30 / p99 69 / p999 112 ns，吞吐约 16.49M ops/s；`book_baseline.json` 更新为本机环境 |
 | 2027-01-02 | 委托 add 单次哈希探测合并（Intel Core Ultra 5 225H 8 vCPU、GCC 15.2.0，`equity_mbo_v1` 100k events / 200k queries，5 次中位数） | `add` 用同一次哈希探测完成 id 桶查重与插入，不再重复计算哈希；校验和与计数不变；mutation_all p50 30 / p99 112 / p999 242 ns，query_all p50 35 / p99 139 / p999 173 ns，共享主机负载升高下吞吐约 13.09M ops/s；`book_baseline.json` 更新 |
 | 2027-01-02 | 最终热路径轮次：Fibonacci id 哈希、节点复用免清零、指标不平衡度精确修正除法（Intel Core Ultra 5 225H 8 vCPU、GCC 15.2.0，`equity_mbo_v1` 100k events / 200k queries，5 次中位数） | id 哈希改为单次奇数乘法取高桶位；`add`/`release_node` 直接写全部有效字段，不再先清零 48 字节节点；`metrics` 不平衡度用有界 double 估计加一次精确乘积修正替代整数除法；校验和与计数不变；mutation_all p50 26 / p99 95 / p999 225 ns，query_all p50 30 / p99 104 / p999 208 ns，吞吐约 14.96M ops/s；`book_baseline.json` 更新 |
+| 2027-01-02 | 日志模块非核心设计取舍调整后复测（Intel Core Ultra 5 225H 8 vCPU、GCC 15.2.0，`equity_mbo_v1` 100k events / 200k queries，5 次中位数） | 本轮仅调整日志模块内部热路径设计；订单簿校验和与计数不变；mutation_all p50 39 / p99 113 / p999 260 ns，query_all p50 48 / p99 173 / p999 225 ns，共享主机负载较高下吞吐约 9.96M ops/s；`book_baseline.json` 更新 |

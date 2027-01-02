@@ -91,19 +91,19 @@ r.pump(engine);         // 解码直接写 TickEngine 列槽
 - 主机：Ubuntu 26.04.1 LTS，内核 `7.0.0-56-generic` x86_64，Intel Core Ultra 5 225H，8 逻辑 CPU（共享虚拟机），无 cpufreq governor 接口；GCC 15.2.0 Release，LTO/NATIVE 启用，RELAX/SANITIZE 关闭。
 - 命令：`python3 scripts/tickcol_bench.py --update-baseline --events 50000 --query-per-write 2 --window 512 --runs 5`
 - 数据：`equity_mbo_v1` 50000 事件 → 49978 行 quote；混合写 24989、查询 49978（mutation_ppm=333333、query_ppm=666666，四个查询类各约 25%）；stream=`12888065886235325396`，frame=`165564043809377602`，sink=`5585214721423907731`。
-- 中位吞吐：约 **853.9K ops/s**（约 87.8 ms 完成 24989 writes + 49978 queries，含测量读表与函数调用开销；共享主机负载会有波动，见基线 JSON）。
-- 列存（zstd）：raw 3,198,592 → compressed 320,467 字节（约 10.02×，ratio_ppm=100190；本机 zstd 库版本与旧主机不同，压缩字节数略有差异，校验和与数据内容一致）；整段写+commit 约 10.39 ms，全量读约 11.14 ms，6 列投影读约 7.37 ms（只读 6/8 列），后半段范围读约 4.86 ms（24989 行，跳块生效）。
-- 原始转码：10000 帧 `I64x8` 直接写入引擎列槽约 126 µs（约 79M 帧/s 解码级）。
+- 中位吞吐：约 **839.2K ops/s**（约 89.3 ms 完成 24989 writes + 49978 queries，含测量读表与函数调用开销；共享主机负载会有波动，见基线 JSON）。
+- 列存（zstd）：raw 3,198,592 → compressed 320,467 字节（约 10.02×，ratio_ppm=100190；本机 zstd 库版本与旧主机不同，压缩字节数略有差异，校验和与数据内容一致）；整段写+commit 约 10.96 ms，全量读约 12.40 ms，6 列投影读约 7.37 ms（只读 6/8 列），后半段范围读约 5.40 ms（24989 行，跳块生效）。
+- 原始转码：10000 帧 `I64x8` 直接写入引擎列槽约 174 µs（约 57M 帧/s 解码级）。
 - 延迟（5 次独立运行中位，ns）：
 
 | 操作 | n | p50 | p99 | p999 |
 | --- | ---: | ---: | ---: | ---: |
-| `write` | 24989 | 19 | 1662 | 4432 |
-| `query_bars` | 12494 | 900 | 2493 | 13297 |
-| `query_sma` | 12495 | 416 | 1108 | 4432 |
-| `query_quote_stats` | 12494 | 1039 | 2494 | 17723 |
-| `query_features` | 12491 | 3048 | 8312 | 39890 |
-| `query_all` | 49974 | 1038 | 7756 | 17729 |
+| `write` | 24989 | 19 | 1800 | 4984 |
+| `query_bars` | 12495 | 900 | 2768 | 13286 |
+| `query_sma` | 12495 | 416 | 1108 | 5536 |
+| `query_quote_stats` | 12494 | 1038 | 2769 | 14398 |
+| `query_features` | 12492 | 3048 | 8861 | 35473 |
+| `query_all` | 49976 | 1038 | 7753 | 16614 |
 
 基线在模块最终代码树上录制（基线 JSON 中的 `git` 记录录制时状态，随后随模块提交合并为单一提交）。严格 Release 门限：`write p99 ≤ 50 µs`、`query_all p99 ≤ 5 ms`（当前有充分余量）；`RELAX_LATENCY`/sanitize/Debug 为 500 µs / 50 ms。延迟受共享主机抢占影响，基线使用 p50/p99 与多进程中位数，不依赖孤立尖峰。
 
@@ -151,3 +151,4 @@ cmake --build build-no-tickcol -j --target pitlane
 | 2027-01-01 | 本机复测（Intel Core Ultra 5 225H 8 vCPU、GCC 15.2.0，`equity_mbo_v1` 50k events / 49978 行，5 次中位数） | 217.6K ops/s（较旧主机 77.8K 提升约 2.8×）；write p99 1799 ns、query_all p99 35411 ns；zstd 10.02×；`tickcol_baseline.json` 更新为本机环境 |
 | 2027-01-02 | 算子热路径优化（Intel Core Ultra 5 225H 8 vCPU、GCC 15.2.0，`equity_mbo_v1` 50k events / 49978 行，5 次中位数） | 716.3K ops/s（约 3.3×）；bars p50 1937→969 ns、sma 761→415 ns、quote_stats 1796→1246 ns、features 17709→3876 ns、query_all p99 35411→7756 ns；EMA 移位与无分支更新、直接列写、单调分桶、内建溢出检查、张量行主序直写、CRC32C 汇校验；`tickcol_baseline.json` 更新 |
 | 2027-01-02 | 最终热路径轮次：EMA 短步长 64 位截断折叠、SMA 快速精确除法、schema 缓存与复用快路径、全范围切片快路径、不平衡度精确估计修正、张量名称复用比较（Intel Core Ultra 5 225H 8 vCPU、GCC 15.2.0，`equity_mbo_v1` 50k events / 49978 行，5 次中位数） | 853.9K ops/s（较上轮 +19%）；features p50 3876→3048 ns、quote_stats 1246→1039 ns、bars 969→900 ns、query_all 1246→1038 ns，校验和不变；`tickcol_baseline.json` 更新 |
+| 2027-01-02 | 日志模块非核心设计取舍调整后复测（Intel Core Ultra 5 225H 8 vCPU、GCC 15.2.0，`equity_mbo_v1` 50k events / 49978 行，5 次中位数） | 本轮仅调整日志模块内部热路径设计；tickcol 校验和与混合计数不变；约 839.2K ops/s，write p50/p99/p999 19/1800/4984 ns，query_all p50/p99/p999 1038/7753/16614 ns，zstd 约 10.02×；`tickcol_baseline.json` 更新 |

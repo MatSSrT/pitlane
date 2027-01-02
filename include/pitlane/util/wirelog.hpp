@@ -4,6 +4,8 @@
 #include "pitlane/util/numeric.hpp"
 
 #include <atomic>
+#include <tuple>
+#include <new>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -30,8 +32,6 @@ namespace pitlane {
 // process restarts. Array literals carry their compile-time length.
 struct LogLit {
     const char* p{nullptr};
-    uint32_t len{0};
-    uint32_t reserved{0};
     uint64_t hash{0};  // compile-time FNV-1a; 0 means inline-only runtime literal
 };
 
@@ -55,10 +55,39 @@ constexpr uint64_t lit_hash(const char* p, uint32_t len) noexcept {
 template <std::size_t N>
 PITLANE_INLINE constexpr LogLit lit(const char (&s)[N]) noexcept {
     const uint32_t len = lit_len(s);
-    return LogLit{s, len, 0u, lit_hash(s, len)};
+    return LogLit{s, lit_hash(s, len)};
 }
 PITLANE_INLINE LogLit lit_cstr(const char* p) noexcept {
-    return LogLit{p, p ? static_cast<uint32_t>(std::strlen(p)) : 0u, 0u, 0ull};
+    return LogLit{p, 0ull};
+}
+
+// The staged call boundary passes literal pointers as plain pointers and all
+// scalar arguments by value, so the hot callee reads scalars directly from the
+// calling convention and never pays a TLS staging round trip. The slow path
+// restores LogLit wrappers and their compile-time hashes.
+struct StageEmptyArg {};
+
+template <class T>
+struct StageArgType {
+    using D = std::remove_cv_t<std::remove_reference_t<T>>;
+    using type = D;
+};
+template <>
+struct StageArgType<LogLit> {
+    using type = StageEmptyArg;
+};
+template <class T>
+using StageArgT = typename StageArgType<std::remove_cv_t<std::remove_reference_t<T>>>::type;
+
+template <class T>
+PITLANE_INLINE StageArgT<T> stage_arg(T v) noexcept {
+    using D = std::remove_cv_t<std::remove_reference_t<T>>;
+    if constexpr (std::is_same<D, LogLit>::value) {
+        (void)v;
+        return StageEmptyArg{};
+    } else {
+        return v;
+    }
 }
 
 // Event timestamp and thread id are captured by the producer before enqueueing;
@@ -156,7 +185,7 @@ private:
         ++nargs;
     }
 
-    PITLANE_INLINE void append_lit(LogLit s) noexcept { append_str(s.p, s.len); }
+    PITLANE_INLINE void append_lit(LogLit s) noexcept { append_str(s.p, s.p ? static_cast<uint32_t>(std::strlen(s.p)) : 0u); }
 
     PITLANE_INLINE void append_str(const char* s, uint32_t len) noexcept {
         if (len <= 63u) {
@@ -317,12 +346,330 @@ static_assert(offsetof(PackedLine, used) == 24 && offsetof(PackedLine, nargs) ==
 static_assert(offsetof(PackedLine, b) == PackedLine::kHeader, "PackedLine header layout");
 static_assert(sizeof(PackedLine) == 544, "PackedLine size");
 
+// Compact call-site descriptor. Every call site owns one persistent descriptor
+// that records its argument kinds and interned literal references, so a record
+// only carries the raw scalar bytes and the descriptor id. Normal shard entries
+// are then one cache line (64 bytes) for a typical trading event instead of
+// two, and the hot path writes neither literal references nor per-argument tags.
+inline constexpr uint32_t kWireCompactHeader = 24;
+inline constexpr uint32_t kWireCompactCap = 512;
+inline constexpr uint32_t kWireDescSlots = 4096;
+inline constexpr uint32_t kWireDescMagic = 0x57445343u;  // WDSC
+inline constexpr uint32_t kWireDescMaxArgs = 16;
+inline constexpr uint32_t kWireDescMaxLits = 12;
+
+enum : uint8_t {
+    kWireKindLit = 0,
+    kWireKindI32 = 1,
+    kWireKindU32 = 2,
+    kWireKindI64 = 3,
+    kWireKindU64 = 4,
+    kWireKindF64 = 5,
+    kWireKindStr = 6,
+};
+
+struct alignas(kCacheLine) WireDescHeader {
+    uint32_t magic;
+    uint32_t count;
+    uint64_t pad[7];
+};
+static_assert(sizeof(WireDescHeader) == kCacheLine, "descriptor header layout");
+
+struct WireDescEntry {
+    uint64_t hash;
+    uint8_t nargs;
+    uint8_t kinds[kWireDescMaxArgs];
+    uint16_t lits[kWireDescMaxLits];
+    uint8_t pad[6];
+};
+static_assert(sizeof(WireDescEntry) == 56, "descriptor entry layout");
+
+struct CompactLine {
+    int64_t ts_ns;
+    uint64_t seq;
+    uint16_t used;
+    uint16_t desc;
+    // flags: bits 0-1 level, bit 2 ok, bit 3 raw TSC timestamp, bit 4 legacy tag payload
+    uint8_t flags;
+    uint8_t pad[3];
+    uint8_t b[kWireCompactCap];
+
+    PITLANE_INLINE bool is_ok() const noexcept { return (flags & 4u) != 0; }
+    PITLANE_INLINE uint8_t level_val() const noexcept { return static_cast<uint8_t>(flags & 3u); }
+    PITLANE_INLINE bool raw_tsc() const noexcept { return (flags & 8u) != 0; }
+    PITLANE_INLINE bool legacy_payload() const noexcept { return (flags & 16u) != 0; }
+};
+static_assert(offsetof(CompactLine, used) == 16 && offsetof(CompactLine, desc) == 18 &&
+                  offsetof(CompactLine, flags) == 20 && offsetof(CompactLine, b) == kWireCompactHeader,
+              "CompactLine header layout");
+static_assert(sizeof(CompactLine) == kWireCompactHeader + kWireCompactCap, "CompactLine size");
+
+PITLANE_INLINE constexpr uint32_t wire_compact_entry_size(uint32_t used) noexcept {
+    return (kWireCompactHeader + used + 7u) & ~7u;
+}
+static_assert(wire_compact_entry_size(kWireCompactCap) == 536, "compact max record size");
+
+__attribute__((optimize("no-tree-loop-distribute-patterns")))
+PITLANE_INLINE uint32_t wire_cstr_len(const char* s) noexcept {
+    if (unlikely(!s)) return 0;
+#if defined(__SANITIZE_ADDRESS__)
+    uint32_t n = 0;
+    while (s[n] != '\0') ++n;
+    return n;
+#else
+    const uintptr_t addr = reinterpret_cast<uintptr_t>(s);
+    const uint32_t mis = static_cast<uint32_t>(addr & 7u);
+    uint64_t w = 0;
+    std::memcpy(&w, reinterpret_cast<const void*>(addr & ~uintptr_t{7}), sizeof w);
+    const uint64_t keep = ~0ull << (mis * 8u);
+    w = (w & keep) | ~keep;
+    uint64_t z = ~w & (w - 0x0101010101010101ull) & 0x8080808080808080ull;
+    if (z) return static_cast<uint32_t>(__builtin_ctzll(z) >> 3) - mis;
+    uint32_t n = 8u - mis;
+    for (;;) {
+        std::memcpy(&w, reinterpret_cast<const void*>(addr + n), sizeof w);
+        z = ~w & (w - 0x0101010101010101ull) & 0x8080808080808080ull;
+        if (z) return n + static_cast<uint32_t>(__builtin_ctzll(z) >> 3);
+        n += 8u;
+    }
+#endif
+}
+
+PITLANE_INLINE uint32_t wire_short_str(const char* s, uint64_t& bytes) noexcept {
+    if (unlikely(!s)) {
+        bytes = 0;
+        return 0u;
+    }
+#if defined(__SANITIZE_ADDRESS__)
+    uint32_t n = 0;
+    uint64_t b = 0;
+    while (s[n] != '\0') {
+        if (n >= 8u) return 0xFFFFFFFFu;
+        b |= static_cast<uint64_t>(static_cast<uint8_t>(s[n])) << (n * 8u);
+        ++n;
+    }
+    bytes = b;
+    return n;
+#else
+    const uintptr_t addr = reinterpret_cast<uintptr_t>(s);
+    const uint32_t mis = static_cast<uint32_t>(addr & 7u);
+    const uint8_t* base = reinterpret_cast<const uint8_t*>(addr & ~uintptr_t{7});
+    uint64_t w = 0;
+    std::memcpy(&w, base, sizeof w);
+    uint64_t keep = ~0ull << (mis * 8u);
+    uint64_t v = (w & keep) | ~keep;
+    uint64_t z = ~v & (v - 0x0101010101010101ull) & 0x8080808080808080ull;
+    if (likely(z != 0)) {
+        bytes = mis ? (w >> (mis * 8u)) : w;
+        return static_cast<uint32_t>(__builtin_ctzll(z) >> 3) - mis;
+    }
+    uint64_t w1 = 0;
+    std::memcpy(&w1, base + 8u, sizeof w1);
+    z = ~w1 & (w1 - 0x0101010101010101ull) & 0x8080808080808080ull;
+    if (likely(z != 0)) {
+        const uint32_t len = (8u - mis) + static_cast<uint32_t>(__builtin_ctzll(z) >> 3);
+        if (len < 8u) {
+            bytes = mis ? ((w >> (mis * 8u)) | (w1 << (64u - mis * 8u))) : w1;
+            return len;
+        }
+    }
+    return 0xFFFFFFFFu;
+#endif
+}
+
+template <size_t I, class... Ts>
+PITLANE_INLINE constexpr uint32_t stage_lit_rank() noexcept {
+    const bool islit[sizeof...(Ts) ? sizeof...(Ts) : 1] = {
+        std::is_same<std::remove_cv_t<std::remove_reference_t<Ts>>, LogLit>::value...};
+    uint32_t n = 0;
+    for (size_t j = 0; j < I && j < sizeof...(Ts); ++j) {
+        if (islit[j]) ++n;
+    }
+    return n;
+}
+
+template <size_t I, class... Ts>
+PITLANE_INLINE std::tuple_element_t<I, std::tuple<Ts...>>
+stage_restore_arg(const uint8_t* litbuf, StageArgT<std::tuple_element_t<I, std::tuple<Ts...>>> v) noexcept {
+    using T = std::tuple_element_t<I, std::tuple<Ts...>>;
+    using D = std::remove_cv_t<std::remove_reference_t<T>>;
+    if constexpr (std::is_same<D, LogLit>::value) {
+        const char* p = nullptr;
+        std::memcpy(&p, litbuf + stage_lit_rank<I, Ts...>() * 8u, sizeof p);
+        const uint32_t len = p ? wire_cstr_len(p) : 0u;
+        return LogLit{p, p ? lit_hash(p, len) : 0ull};
+    } else {
+        return v;
+    }
+}
+
+PITLANE_INLINE void wire_copy_small(uint8_t* d, const char* s, uint32_t n) noexcept {
+    if (n == 0) return;
+    if (n >= 8) {
+        if (n <= 16) {
+            std::memcpy(d, s, 8);
+            std::memcpy(d + n - 8, s + n - 8, 8);
+        } else if (n <= 32) {
+            std::memcpy(d, s, 16);
+            std::memcpy(d + n - 16, s + n - 16, 16);
+        } else {
+            std::memcpy(d, s, n);
+        }
+        return;
+    }
+    if (n >= 4) {
+        std::memcpy(d, s, 4);
+        std::memcpy(d + n - 4, s + n - 4, 4);
+    } else if (n >= 2) {
+        std::memcpy(d, s, 2);
+        if (n == 3) d[2] = static_cast<uint8_t>(s[2]);
+    } else {
+        d[0] = static_cast<uint8_t>(s[0]);
+    }
+}
+
+// Compact payload writer: raw scalar bytes, a one-byte (or 0xFF + u16) length
+// prefix for runtime strings, and nothing at all for interned literals.
+struct WireCompactPacker {
+    uint8_t* p;
+    uint32_t used;
+    uint8_t ok;
+    uint8_t pad;
+
+    PITLANE_INLINE void append_raw(const void* src, uint32_t n) noexcept {
+        std::memcpy(p + used, src, n);
+        used += n;
+    }
+    // 64-bit integers use 4 bytes when they fit the 32-bit range and 8 bytes
+    // otherwise; the record header carries a per-argument wide mask so the
+    // reader knows the width without any per-value tag or branch ladder.
+    PITLANE_INLINE bool append_i64_compact(int64_t v) noexcept {
+        if (likely(v >= -2147483648ll && v <= 2147483647ll)) {
+            const int32_t x = static_cast<int32_t>(v);
+            std::memcpy(p + used, &x, sizeof x);
+            used += 4u;
+            return false;
+        }
+        std::memcpy(p + used, &v, sizeof v);
+        used += 8u;
+        return true;
+    }
+    PITLANE_INLINE bool append_u64_compact(uint64_t v) noexcept {
+        if (likely(v <= 0xFFFFFFFFull)) {
+            const uint32_t x = static_cast<uint32_t>(v);
+            std::memcpy(p + used, &x, sizeof x);
+            used += 4u;
+            return false;
+        }
+        std::memcpy(p + used, &v, sizeof v);
+        used += 8u;
+        return true;
+    }
+    PITLANE_INLINE void append_str_nc(const char* s, uint32_t len) noexcept {
+        if (len <= 254u) {
+            p[used++] = static_cast<uint8_t>(len);
+        } else {
+            p[used++] = 0xFFu;
+            const uint16_t l = static_cast<uint16_t>(len);
+            std::memcpy(p + used, &l, sizeof l);
+            used += 2u;
+        }
+        if (len) wire_copy_small(p + used, s, len);
+        used += len;
+    }
+    PITLANE_INLINE void append_str_fast(const char* s, uint32_t reserve) noexcept {
+        const uint32_t len = wire_cstr_len(s);
+        const uint64_t need = (len <= 254u ? 1ull : 3ull) + len + reserve;
+        if (unlikely(len > 65535u || need > kWireCompactCap || used > kWireCompactCap - need)) {
+            ok = 0;
+            return;
+        }
+        append_str_nc(s, len);
+    }
+    PITLANE_INLINE void append_str_checked(const char* s, uint32_t len) noexcept {
+        if (unlikely(!ok)) return;
+        const uint32_t need = (len <= 254u ? 1u : 3u) + len;
+        if (unlikely(len > 65535u || used > kWireCompactCap || need > kWireCompactCap - used)) {
+            ok = 0;
+            return;
+        }
+        append_str_nc(s, len);
+    }
+    PITLANE_INLINE void append_raw_checked(const void* src, uint32_t n) noexcept {
+        if (unlikely(!ok)) return;
+        if (unlikely(used > kWireCompactCap || n > kWireCompactCap - used)) {
+            ok = 0;
+            return;
+        }
+        append_raw(src, n);
+    }
+    PITLANE_INLINE bool append_i64_compact_checked(int64_t v) noexcept {
+        if (unlikely(!ok)) return false;
+        if (unlikely(used > kWireCompactCap - 8u)) {
+            ok = 0;
+            return false;
+        }
+        return append_i64_compact(v);
+    }
+    PITLANE_INLINE bool append_u64_compact_checked(uint64_t v) noexcept {
+        if (unlikely(!ok)) return false;
+        if (unlikely(used > kWireCompactCap - 8u)) {
+            ok = 0;
+            return false;
+        }
+        return append_u64_compact(v);
+    }
+};
+
+template <class T>
+PITLANE_INLINE constexpr uint8_t wire_compact_kind() noexcept {
+    using D = std::remove_cv_t<std::remove_reference_t<T>>;
+    if constexpr (std::is_same<D, LogLit>::value) {
+        return kWireKindLit;
+    } else if constexpr (std::is_same<D, const char*>::value || std::is_same<D, char*>::value) {
+        return kWireKindStr;
+    } else if constexpr (std::is_same<D, bool>::value) {
+        return kWireKindI32;
+    } else if constexpr (std::is_integral<D>::value && std::is_signed<D>::value && sizeof(D) <= 4) {
+        return kWireKindI32;
+    } else if constexpr (std::is_integral<D>::value && std::is_unsigned<D>::value && sizeof(D) <= 4) {
+        return kWireKindU32;
+    } else if constexpr (std::is_integral<D>::value && std::is_signed<D>::value) {
+        return kWireKindI64;
+    } else if constexpr (std::is_integral<D>::value && std::is_unsigned<D>::value) {
+        return kWireKindU64;
+    } else if constexpr (std::is_floating_point<D>::value) {
+        return kWireKindF64;
+    } else {
+        static_assert(sizeof(D) == 0, "unsupported wire type");
+        return 0;
+    }
+}
+
+template <class T>
+PITLANE_INLINE constexpr uint32_t wire_compact_arg_size() noexcept {
+    using D = std::remove_cv_t<std::remove_reference_t<T>>;
+    if constexpr (std::is_same<D, LogLit>::value) {
+        return 0u;
+    } else if constexpr (std::is_same<D, const char*>::value || std::is_same<D, char*>::value) {
+        return 0u;
+    } else if constexpr (std::is_integral<D>::value && sizeof(D) <= 4) {
+        return 4u;
+    } else if constexpr (std::is_integral<D>::value) {
+        return 8u;
+    } else if constexpr (std::is_floating_point<D>::value) {
+        return 8u;
+    } else {
+        return 0u;
+    }
+}
+
 struct WireLogStats {
     uint64_t published{0};
     uint64_t drained{0};
     uint64_t dropped{0};       // queue full or oversized record, normal lane
     uint64_t high_dropped{0};  // queue full or oversized record, high-priority lane
-    uint64_t filtered{0};      // suppressed by the runtime level threshold
+    uint64_t filtered{0};      // suppressed by runtime level checks on explicit log_at paths
     uint64_t write_errors{0};
     uint64_t bytes_written{0};
     uint64_t batches{0};
@@ -420,7 +767,10 @@ struct alignas(kCacheLine) WireLogShardMeta {
     // Mirror of the logger sleep state on the producer's hot line, so the hot
     // path checks it without touching a separate shared cache line.
     uint64_t sleeping;
-    uint64_t pad0[5];
+    uint32_t tid;
+    uint32_t shard_bytes;
+    uint8_t* data;
+    uint64_t pad0[3];
     uint64_t head;
     uint64_t pad1[7];
     uint64_t notify;  // tail position announced to the backend every few records
@@ -596,6 +946,13 @@ PITLANE_INLINE uint64_t wire_lit_key(uint64_t hash) noexcept {
     return (hash >> 16) | (1ull << 47);
 }
 
+struct WireLitCallEntry {
+    uint64_t sig;
+    uint16_t desc;
+    uint16_t pad0;
+    uint32_t pad1;
+};
+
 struct WireLogThreadCtx {
     // First cache line: every field read or written by the log() hot path.
     WireLogShardMeta* meta;
@@ -605,6 +962,8 @@ struct WireLogThreadCtx {
     uint64_t seq_next;
     uint64_t seq_end;
     uint32_t tid;
+    uint32_t shard_bytes;
+    uint32_t off;
     uint8_t use_tsc;
     uint8_t shared_shard;
     uint8_t exclusive;
@@ -626,17 +985,41 @@ struct WireLogThreadCtx {
 };
 
 struct WireLogTls {
+    // Cache line 0: the active context's hot fields. The hot log path reads
+    // and writes this line directly, so it does not chase a ctx pointer.
     uint64_t gen;
-    WireLogThreadCtx* ctx;
-    std::atomic<uint64_t>* filtered;
-    uint8_t exclusive;
+    WireLogShardMeta* meta;
+    uint64_t tail;
+    uint64_t seq_next;
+    uint8_t* data;
+    uint64_t desc_sig;
+    uint32_t used;
+    uint32_t seq_left;
+    uint32_t off;
+    uint8_t use_tsc;
+    uint8_t shared_shard;
+    uint16_t desc_id;
+    // Literal pointers for the current call, staged on the line right after
+    // the hot line. The fast path never reads this area; only the slow path
+    // restores LogLit wrappers from it, and the tuple staging for explicit
+    // log_at() calls shares the same buffer.
+    alignas(64) unsigned char slow_args[512];
+    // Two-way set-associative per-thread cache for call-site descriptors keyed
+    // by the compile-time signature. Each set is 32 bytes, so a lookup touches
+    // one cache line and skips all literal lookups and descriptor scans.
+    alignas(32) WireLitCallEntry lit_call[16];
+    // Cold line: active ctx pointer and per-logger slots.
+    alignas(64) WireLogThreadCtx* ctx;
     uint32_t cursor;
+    uint32_t pad1;
     WireLogThreadCtx slots[4];
 };
 
 inline thread_local WireLogTls g_wire_tls;
 
 WireLogThreadCtx* wire_attach_ctx(WireLog* log) noexcept;
+void wire_sync_tls_to_ctx(WireLogThreadCtx* ctx) noexcept;
+void wire_sync_ctx_to_tls(WireLogThreadCtx* ctx) noexcept;
 
 struct WireLogHot {
     alignas(kCacheLine) std::atomic<uint8_t> sleeping{0};
@@ -657,7 +1040,32 @@ struct WireLogHot {
 };
 
 bool wire_enqueue_slow(WireLog* log, WireLogThreadCtx* ctx, PackedLine& rec, bool high) noexcept;
+bool wire_enqueue_compact_slow(WireLog* log, WireLogThreadCtx* ctx, const CompactLine& rec, uint32_t used) noexcept;
 void wire_notify(WireLog* log) noexcept;
+
+inline constexpr uint64_t kWireCallSigSeed = 0x9E3779B97F4A7C15ull;
+
+template <class T>
+PITLANE_INLINE uint64_t wire_sig_mix(uint64_t s, const T& v) noexcept {
+    using D = std::remove_cv_t<std::remove_reference_t<T>>;
+    if constexpr (std::is_same<D, LogLit>::value) {
+        return (s ^ v.hash) * 1099511628211ull;
+    } else {
+        (void)v;
+        return (s ^ (static_cast<uint64_t>(wire_compact_kind<D>()) + 1ull) * 0x9E3779B97F4A7C15ull) *
+               1099511628211ull;
+    }
+}
+
+PITLANE_INLINE uint32_t wire_call_slot(uint64_t sig) noexcept {
+    return static_cast<uint32_t>((sig >> 32) & 7u);
+}
+
+template <class T>
+PITLANE_INLINE constexpr bool wire_is_loglit() noexcept {
+    using D = std::remove_cv_t<std::remove_reference_t<T>>;
+    return std::is_same<D, LogLit>::value;
+}
 
 // Async logger. log() packs binary arguments into a per-thread shard ring and
 // never formats, allocates, or takes a lock. A full lane drops the line;
@@ -688,31 +1096,247 @@ public:
     }
     int min_level() const noexcept { return min_.load(std::memory_order_relaxed); }
 
-    template <class... Ts>
-    PITLANE_HOT PITLANE_INLINE bool log(int level, Ts... xs) noexcept {
-        if (likely(level <= min_.load(std::memory_order_relaxed))) {
-            if (unlikely(!hot_)) return false;
-            WireLogThreadCtx* ctx = tls_ctx();
-            if (unlikely(!ctx)) return false;
-            if (likely(ctx->use_tsc != 0)) return log_at_impl(ctx, wire_tsc_ticks(), level, 1, xs...);
-            return log_at_impl(ctx, wire_sys_realtime_ns(), level, 0, xs...);
+    template <class T>
+    PITLANE_INLINE static constexpr uint32_t stage_scalar_size() noexcept {
+        using D = std::remove_cv_t<std::remove_reference_t<T>>;
+        if constexpr (std::is_same<D, LogLit>::value) {
+            return 0u;
+        } else if constexpr (std::is_same<D, const char*>::value || std::is_same<D, char*>::value) {
+            return 8u;
+        } else if constexpr (std::is_integral<D>::value && sizeof(D) <= 4) {
+            return 4u;
+        } else if constexpr (std::is_integral<D>::value) {
+            return 8u;
+        } else if constexpr (std::is_floating_point<D>::value) {
+            return 8u;
+        } else {
+            return 0u;
         }
-        note_filtered();
+    }
+
+    template <class... Ts>
+    PITLANE_INLINE static constexpr uint32_t stage_scalar_total() noexcept {
+        return (0u + ... + stage_scalar_size<Ts>());
+    }
+
+    template <class... Ts>
+    PITLANE_INLINE static constexpr uint32_t stage_scalar_offset(std::size_t idx) noexcept {
+        const bool islit[sizeof...(Ts) ? sizeof...(Ts) : 1] = {wire_is_loglit<Ts>()...};
+        const uint32_t sizes[sizeof...(Ts) ? sizeof...(Ts) : 1] = {stage_scalar_size<Ts>()...};
+        uint32_t off = 0;
+        for (std::size_t j = 0; j < idx && j < sizeof...(Ts); ++j) {
+            if (!islit[j]) off += sizes[j];
+        }
+        return off;
+    }
+
+    template <class... Ts>
+    PITLANE_INLINE static constexpr uint32_t stage_lit_offset(std::size_t idx) noexcept {
+        const bool islit[sizeof...(Ts) ? sizeof...(Ts) : 1] = {wire_is_loglit<Ts>()...};
+        uint32_t n = 0;
+        for (std::size_t j = 0; j < idx && j < sizeof...(Ts); ++j) {
+            if (islit[j]) ++n;
+        }
+        return n * 8u;
+    }
+
+    template <std::size_t I, class T, class... Ts>
+    PITLANE_INLINE static void stage_store_one(uint8_t* buf, const T& v) noexcept {
+        using D = std::remove_cv_t<std::remove_reference_t<T>>;
+        if constexpr (std::is_same<D, LogLit>::value) {
+            const char* p = v.p;
+            std::memcpy(buf + stage_lit_offset<Ts...>(I), &p, sizeof p);
+        } else if constexpr (std::is_same<D, const char*>::value || std::is_same<D, char*>::value) {
+            const char* p = v;
+            std::memcpy(buf + stage_scalar_offset<Ts...>(I), &p, sizeof p);
+        } else if constexpr (std::is_same<D, bool>::value) {
+            const int32_t x = v ? 1 : 0;
+            std::memcpy(buf + stage_scalar_offset<Ts...>(I), &x, sizeof x);
+        } else if constexpr (std::is_integral<D>::value && std::is_signed<D>::value && sizeof(D) <= 4) {
+            const int32_t x = static_cast<int32_t>(v);
+            std::memcpy(buf + stage_scalar_offset<Ts...>(I), &x, sizeof x);
+        } else if constexpr (std::is_integral<D>::value && std::is_unsigned<D>::value && sizeof(D) <= 4) {
+            const uint32_t x = static_cast<uint32_t>(v);
+            std::memcpy(buf + stage_scalar_offset<Ts...>(I), &x, sizeof x);
+        } else if constexpr (std::is_integral<D>::value && std::is_signed<D>::value) {
+            const int64_t x = static_cast<int64_t>(v);
+            std::memcpy(buf + stage_scalar_offset<Ts...>(I), &x, sizeof x);
+        } else if constexpr (std::is_integral<D>::value && std::is_unsigned<D>::value) {
+            const uint64_t x = static_cast<uint64_t>(v);
+            std::memcpy(buf + stage_scalar_offset<Ts...>(I), &x, sizeof x);
+        } else if constexpr (std::is_floating_point<D>::value) {
+            const double x = static_cast<double>(v);
+            std::memcpy(buf + stage_scalar_offset<Ts...>(I), &x, sizeof x);
+        }
+    }
+
+    template <class... Ts, std::size_t... I>
+    PITLANE_INLINE static void stage_store_all(uint8_t* buf, const Ts&... xs,
+                                               std::index_sequence<I...>) noexcept {
+        (stage_store_one<I, std::tuple_element_t<I, std::tuple<Ts...>>, Ts...>(buf, xs), ...);
+    }
+
+    template <std::size_t I, class T, class... Ts>
+    PITLANE_INLINE static void stage_store_lit_one(uint8_t* buf, const T& v) noexcept {
+        using D = std::remove_cv_t<std::remove_reference_t<T>>;
+        if constexpr (std::is_same<D, LogLit>::value) {
+            const char* p = v.p;
+            std::memcpy(buf + stage_lit_offset<Ts...>(I), &p, sizeof p);
+        } else {
+            (void)buf;
+            (void)v;
+        }
+    }
+
+    template <class... Ts, std::size_t... I>
+    PITLANE_INLINE static void stage_store_lits(uint8_t* buf, const Ts&... xs,
+                                                std::index_sequence<I...>) noexcept {
+        (stage_store_lit_one<I, std::tuple_element_t<I, std::tuple<Ts...>>, Ts...>(buf, xs), ...);
+    }
+
+    template <class T, bool Slow>
+    PITLANE_INLINE static T stage_load_scalar(const uint8_t* buf, uint32_t off) noexcept {
+        using D = std::remove_cv_t<std::remove_reference_t<T>>;
+        if constexpr (std::is_same<D, const char*>::value || std::is_same<D, char*>::value) {
+            const char* p = nullptr;
+            std::memcpy(&p, buf + off, sizeof p);
+            return const_cast<char*>(p);
+        } else if constexpr (std::is_same<D, bool>::value) {
+            int32_t x = 0;
+            std::memcpy(&x, buf + off, sizeof x);
+            return x != 0;
+        } else if constexpr (std::is_integral<D>::value && std::is_signed<D>::value && sizeof(D) <= 4) {
+            int32_t x = 0;
+            std::memcpy(&x, buf + off, sizeof x);
+            return static_cast<T>(x);
+        } else if constexpr (std::is_integral<D>::value && std::is_unsigned<D>::value && sizeof(D) <= 4) {
+            uint32_t x = 0;
+            std::memcpy(&x, buf + off, sizeof x);
+            return static_cast<T>(x);
+        } else if constexpr (std::is_integral<D>::value && std::is_signed<D>::value) {
+            int64_t x = 0;
+            std::memcpy(&x, buf + off, sizeof x);
+            return static_cast<T>(x);
+        } else if constexpr (std::is_integral<D>::value && std::is_unsigned<D>::value) {
+            uint64_t x = 0;
+            std::memcpy(&x, buf + off, sizeof x);
+            return static_cast<T>(x);
+        } else if constexpr (std::is_floating_point<D>::value) {
+            double x = 0;
+            std::memcpy(&x, buf + off, sizeof x);
+            return static_cast<T>(x);
+        } else {
+            return T{};
+        }
+    }
+
+    template <std::size_t I, class T, class... Ts>
+    PITLANE_INLINE static T stage_load_one_fast(const uint8_t* buf) noexcept {
+        using D = std::remove_cv_t<std::remove_reference_t<T>>;
+        if constexpr (std::is_same<D, LogLit>::value) {
+            (void)buf;
+            return LogLit{nullptr, 0ull};
+        } else {
+            return stage_load_scalar<T, false>(buf, stage_scalar_offset<Ts...>(I));
+        }
+    }
+
+    template <std::size_t I, class T, class... Ts>
+    PITLANE_INLINE static T stage_load_one_slow(const uint8_t* buf) noexcept {
+        using D = std::remove_cv_t<std::remove_reference_t<T>>;
+        if constexpr (std::is_same<D, LogLit>::value) {
+            const char* p = nullptr;
+            std::memcpy(&p, buf + stage_lit_offset<Ts...>(I), sizeof p);
+            const uint32_t len = p ? static_cast<uint32_t>(std::strlen(p)) : 0u;
+            return LogLit{p, p ? lit_hash(p, len) : 0ull};
+        } else {
+            return stage_load_scalar<T, true>(buf, stage_scalar_offset<Ts...>(I));
+        }
+    }
+
+    template <class... Ts, std::size_t... I>
+    PITLANE_INLINE bool call_stage_fast(const uint8_t* buf, int64_t ts, int level, uint8_t raw, uint16_t desc,
+                                        std::index_sequence<I...>) noexcept {
+        return log_at_impl(ts, level, raw, desc,
+                           stage_load_one_fast<I, std::tuple_element_t<I, std::tuple<Ts...>>, Ts...>(buf)...);
+    }
+
+    template <class... Ts>
+    PITLANE_INLINE bool log(int level, Ts... xs) noexcept {
+        if (likely(level <= min_.load(std::memory_order_relaxed))) {
+            uint64_t sig = 0;
+            constexpr int kLits = static_cast<int>((0 + ... + (wire_is_loglit<Ts>() ? 1 : 0)));
+            constexpr int kArgs = static_cast<int>(sizeof...(Ts));
+            if constexpr (kLits <= 12 && kArgs <= 16) {
+                sig = kWireCallSigSeed;
+                ((sig = wire_sig_mix(sig, xs)), ...);
+                if (unlikely(sig == 0)) sig = 1;
+                const uint8_t lvl = static_cast<uint8_t>(level < 0 ? 0 : (level > 3 ? 3 : level));
+                const bool fast_ok = (level > 1) & (g_wire_tls.gen == gen_) &
+                                     (g_wire_tls.desc_sig == sig);
+                if (likely(fast_ok)) {
+                    if (likely(log_known_leaf<Ts...>(
+                                static_cast<uint32_t>(lvl) |
+                                    (static_cast<uint32_t>(g_wire_tls.desc_id) << 8u),
+                                stage_arg(xs)...))) {
+                        return true;
+                    }
+                }
+                stage_store_lits<Ts...>(g_wire_tls.slow_args, xs..., std::index_sequence_for<Ts...>{});
+            }
+            return log_enabled_stage<Ts...>(level, sig, stage_arg(xs)...);
+        }
         return false;
     }
 
     // Same as log() but with a caller-supplied event timestamp in nanoseconds,
     // for paths that already read the clock for trading/audit logic.
     template <class... Ts>
-    PITLANE_HOT PITLANE_INLINE bool log_at(int64_t ts_ns, int level, Ts... xs) noexcept {
+    PITLANE_INLINE bool log_at(int64_t ts_ns, int level, Ts... xs) noexcept {
         if (unlikely(level > min_.load(std::memory_order_relaxed))) {
-            note_filtered();
+            if (unlikely(count_filtered_)) note_filtered();
             return false;
         }
         if (unlikely(!hot_)) return false;
-        WireLogThreadCtx* ctx = tls_ctx();
-        if (unlikely(!ctx)) return false;
-        return log_at_impl(ctx, ts_ns, level, 0, xs...);
+        if (unlikely(g_wire_tls.gen != gen_)) {
+            if (!wire_attach_ctx(this)) return false;
+        }
+        bool slow = level <= 1 || g_wire_tls.shared_shard != 0;
+        constexpr int kLits = static_cast<int>((0 + ... + (wire_is_loglit<Ts>() ? 1 : 0)));
+        constexpr int kArgs = static_cast<int>(sizeof...(Ts));
+        uint16_t desc = 0;
+        if constexpr (kLits <= 12 && kArgs <= 16) {
+            uint64_t sig = kWireCallSigSeed;
+            ((sig = wire_sig_mix(sig, xs)), ...);
+            if (unlikely(sig == 0)) sig = 1;
+            const bool cache_ok = (g_wire_tls.shared_shard == 0) & (g_wire_tls.use_tsc != 0);
+            if (likely(cache_ok && g_wire_tls.desc_sig == sig)) {
+                desc = g_wire_tls.desc_id;
+            } else {
+                const WireLitCallEntry* base = &g_wire_tls.lit_call[wire_call_slot(sig) * 2u];
+                if (likely(base[0].sig == sig)) {
+                    desc = base[0].desc;
+                    if (cache_ok) {
+                        g_wire_tls.desc_sig = sig;
+                        g_wire_tls.desc_id = desc;
+                    }
+                } else if (likely(base[1].sig == sig)) {
+                    desc = base[1].desc;
+                    if (cache_ok) {
+                        g_wire_tls.desc_sig = sig;
+                        g_wire_tls.desc_id = desc;
+                    }
+                } else {
+                    slow = true;
+                }
+            }
+        } else {
+            slow = true;
+        }
+        if (unlikely(slow)) {
+            return log_slow_dispatch(g_wire_tls.ctx, ts_ns, level, 0, xs...);
+        }
+        return log_at_impl(ts_ns, level, 0, desc, xs...);
     }
 
     void pump() noexcept;
@@ -726,109 +1350,488 @@ private:
     friend struct WireLogImpl;
     friend WireLogThreadCtx* wire_attach_ctx(WireLog* log) noexcept;
     friend bool wire_enqueue_slow(WireLog* log, WireLogThreadCtx* ctx, PackedLine& rec, bool high) noexcept;
+    friend bool wire_enqueue_compact_slow(WireLog* log, WireLogThreadCtx* ctx, const CompactLine& rec,
+                                          uint32_t used) noexcept;
     friend void wire_notify(WireLog* log) noexcept;
 
-    PITLANE_HOT PITLANE_INLINE WireLogThreadCtx* tls_ctx() noexcept {
-        if (likely(g_wire_tls.gen == gen_)) return g_wire_tls.ctx;
-        return wire_attach_ctx(this);
-    }
-
-    PITLANE_HOT PITLANE_INLINE void note_filtered() noexcept {
+    PITLANE_INLINE void note_filtered() noexcept {
         if (likely(g_wire_tls.gen == gen_)) {
-            wire_bump(g_wire_tls.filtered, g_wire_tls.exclusive);
+            WireLogThreadCtx* c = g_wire_tls.ctx;
+            if (c && c->filtered) wire_bump(c->filtered, c->exclusive);
             return;
         }
-        WireLogThreadCtx* ctx = wire_attach_ctx(this);
-        if (ctx) wire_bump(ctx->filtered, ctx->exclusive);
+        if (wire_attach_ctx(this)) {
+            WireLogThreadCtx* c = g_wire_tls.ctx;
+            if (c && c->filtered) wire_bump(c->filtered, c->exclusive);
+        }
+    }
+
+    template <class T>
+    PITLANE_INLINE void pack_compact_fast(WireCompactPacker& pk, T v, uint32_t fixed_total, uint32_t bit,
+                                          uint16_t& wide_mask) noexcept {
+        using D = std::remove_cv_t<std::remove_reference_t<T>>;
+        if constexpr (std::is_same<D, LogLit>::value) {
+            (void)v;
+            (void)fixed_total;
+            (void)bit;
+            (void)wide_mask;
+        } else if constexpr (std::is_same<D, const char*>::value || std::is_same<D, char*>::value) {
+            const char* s = v ? v : "";
+            if (pk.ok) pk.append_str_fast(s, fixed_total);
+        } else if constexpr (std::is_same<D, bool>::value) {
+            const int32_t x = v ? 1 : 0;
+            pk.append_raw(&x, sizeof x);
+        } else if constexpr (std::is_integral<D>::value && std::is_signed<D>::value && sizeof(D) <= 4) {
+            const int32_t x = static_cast<int32_t>(v);
+            pk.append_raw(&x, sizeof x);
+        } else if constexpr (std::is_integral<D>::value && std::is_unsigned<D>::value && sizeof(D) <= 4) {
+            const uint32_t x = static_cast<uint32_t>(v);
+            pk.append_raw(&x, sizeof x);
+        } else if constexpr (std::is_integral<D>::value && std::is_signed<D>::value) {
+            const int64_t x = static_cast<int64_t>(v);
+            if (pk.append_i64_compact(x)) wide_mask |= static_cast<uint16_t>(1u << bit);
+        } else if constexpr (std::is_integral<D>::value && std::is_unsigned<D>::value) {
+            const uint64_t x = static_cast<uint64_t>(v);
+            if (pk.append_u64_compact(x)) wide_mask |= static_cast<uint16_t>(1u << bit);
+        } else if constexpr (std::is_floating_point<D>::value) {
+            const double x = static_cast<double>(v);
+            pk.append_raw(&x, sizeof x);
+        } else {
+            static_assert(sizeof(D) == 0, "unsupported wire type");
+        }
     }
 
     template <class... Ts>
-    PITLANE_HOT PITLANE_INLINE bool log_at_impl(WireLogThreadCtx* ctx, int64_t ts, int level, uint8_t raw_tsc,
+    PITLANE_INLINE bool log_at_impl(int64_t ts, int level, uint8_t raw_tsc, uint16_t desc,
                                                 Ts... xs) noexcept {
-        if (unlikely(level <= 1 || ctx->shared_shard != 0)) {
-            return log_slow(ctx, ts, level, raw_tsc, xs...);
-        }
-        // Normal lane: reserve the slot first and encode the payload straight
-        // into the ring entry. Nothing becomes visible until the entry stamp
-        // and the shard tail are released below.
-        WireLogShardMeta* meta = ctx->meta;
-        uint64_t tail = ctx->tail;
-        uint64_t head = ctx->head_cache;
-        if (unlikely(tail - head + kWireMaxRecord > kWireShardBytes)) {
-            head = wire_load_acq(&meta->head);
-            ctx->head_cache = head;
-            if (unlikely(tail - head + kWireMaxRecord > kWireShardBytes)) {
-                note_drop(ctx, false);
+        // Normal lane: the exclusive producer writes one compact entry directly
+        // into the ring; tail release publishes it, so no per-entry stamp is
+        // needed. Interned literals live in the call-site descriptor and are
+        // not copied into the record at all.
+        WireLogShardMeta* meta = g_wire_tls.meta;
+        uint64_t tail = g_wire_tls.tail;
+        uint32_t used = g_wire_tls.used;
+        const uint32_t shard_bytes = meta->shard_bytes;
+        uint32_t off = g_wire_tls.off;
+        if (unlikely(used + kWireMaxRecord > shard_bytes)) {
+            const uint64_t head = wire_load_acq(&meta->head);
+            used = static_cast<uint32_t>(tail - head);
+            g_wire_tls.used = used;
+            if (unlikely(used + kWireMaxRecord > shard_bytes)) {
+                note_drop(g_wire_tls.ctx, false);
                 return false;
             }
         }
-        uint32_t off = static_cast<uint32_t>(tail & (kWireShardBytes - 1u));
-        if (unlikely(off + kWireMaxRecord > kWireShardBytes)) {
-            tail += kWireShardBytes - off;
+        if (unlikely(off + kWireMaxRecord > shard_bytes)) {
+            const uint32_t skip = shard_bytes - off;
+            tail += skip;
+            used += skip;
             off = 0;
-            if (unlikely(tail - head + kWireMaxRecord > kWireShardBytes)) {
-                head = wire_load_acq(&meta->head);
-                ctx->head_cache = head;
-                if (unlikely(tail - head + kWireMaxRecord > kWireShardBytes)) {
-                    note_drop(ctx, false);
+            if (unlikely(used + kWireMaxRecord > shard_bytes)) {
+                const uint64_t head = wire_load_acq(&meta->head);
+                used = static_cast<uint32_t>(tail - head);
+                g_wire_tls.used = used;
+                if (unlikely(used + kWireMaxRecord > shard_bytes)) {
+                    note_drop(g_wire_tls.ctx, false);
                     return false;
                 }
             }
         }
-        uint8_t* entry = ctx->data + off;
-        PackedLine* rec = reinterpret_cast<PackedLine*>(entry + 8);
-        // One capacity decision for the whole argument list; the fast packer
-        // then writes each argument at its running offset without per-argument
-        // bounds branches.
+        uint8_t* data = meta->data;
+        uint8_t* entry = data + off;
+        CompactLine* rec = reinterpret_cast<CompactLine*>(entry);
         uint32_t fixed_total = 0;
-        ((fixed_total += wire_arg_size(xs)), ...);
-        if (unlikely(fixed_total > PackedLine::Cap)) return log_slow(ctx, ts, level, raw_tsc, xs...);
-        WirePacker pk{rec->b, 0, 0, 1, 0};
-        (pack_arg<false>(pk, ctx, xs, fixed_total), ...);
-        if (unlikely(!pk.ok)) {
-            // An unregistered literal (or an oversized payload) aborts the
-            // direct write and retries through the out-of-line lane, keeping
-            // the hot function free of calls inside the packing sequence.
-            return log_slow(ctx, ts, level, raw_tsc, xs...);
+        ((fixed_total += wire_compact_arg_size<Ts>()), ...);
+        if (unlikely(fixed_total > kWireCompactCap)) {
+            note_drop(g_wire_tls.ctx, false);
+            return false;
         }
-        if (unlikely(ctx->seq_next >= ctx->seq_end)) refill_seq(ctx);
-        const uint64_t seq = ctx->seq_next++;
+        WireCompactPacker pk{rec->b, 0, 1, 0};
+        uint16_t wide_mask = 0;
+        uint32_t bit_idx = 0;
+        (pack_compact_fast(pk, xs, fixed_total, bit_idx++, wide_mask), ...);
+        if (unlikely(!pk.ok)) {
+            note_drop(g_wire_tls.ctx, false);
+            return false;
+        }
+        if (unlikely(g_wire_tls.seq_left == 0)) refill_seq(g_wire_tls.ctx);
+        const uint64_t seq = g_wire_tls.seq_next++;
+        --g_wire_tls.seq_left;
         const uint32_t lvl = static_cast<uint32_t>(level < 0 ? 0 : (level > 3 ? 3 : level));
-        const uint32_t word = pk.used | (static_cast<uint32_t>(pk.nargs) << 16) |
-                              ((lvl | 4u | (raw_tsc != 0 ? 8u : 0u)) << 24);
+        const uint32_t flags = lvl | 4u | (raw_tsc != 0 ? 8u : 0u);
 #if defined(__SSE2__) && defined(__x86_64__)
         _mm_storeu_si128(reinterpret_cast<__m128i*>(&rec->ts_ns), _mm_set_epi64x(
             static_cast<long long>(seq), static_cast<long long>(ts)));
-        const uint64_t tid_ck = static_cast<uint64_t>(ctx->tid);
-        std::memcpy(&rec->tid, &tid_ck, sizeof tid_ck);
-        std::memcpy(&rec->used, &word, sizeof word);
 #else
         rec->ts_ns = ts;
         rec->seq = seq;
-        rec->tid = ctx->tid;
-        rec->checksum = 0;
-        std::memcpy(&rec->used, &word, sizeof word);
 #endif
-        const uint32_t size = wire_entry_size(pk.used);
+        const uint64_t hw = static_cast<uint64_t>(pk.used) | (static_cast<uint64_t>(desc) << 16) |
+                            (static_cast<uint64_t>(flags) << 32) |
+                            (static_cast<uint64_t>(wide_mask) << 40);
+        std::memcpy(&rec->used, &hw, sizeof hw);
+        const uint32_t size = wire_compact_entry_size(pk.used);
         const uint64_t next_tail = tail + size;
-        __atomic_store_n(reinterpret_cast<uint64_t*>(entry), tail + 1, __ATOMIC_RELEASE);
         wire_store_rel(&meta->tail, next_tail);
-        ctx->tail = next_tail;
+        g_wire_tls.tail = next_tail;
+        g_wire_tls.used = used + size;
+        uint32_t next_off = off + size;
+        if (next_off == shard_bytes) next_off = 0;
+        g_wire_tls.off = next_off;
         wire_store_rlx(&meta->published, wire_load_rlx(&meta->published) + 1);
         if (unlikely((seq & 31u) == 0)) wire_store_rel(&meta->notify, next_tail);
         if (unlikely(__atomic_load_n(&meta->sleeping, __ATOMIC_SEQ_CST) != 0)) {
             __atomic_store_n(&meta->sleeping, 0, __ATOMIC_RELAXED);
             wire_notify(this);
         }
-        // Pull the next entry's lines into this core with write intent before
-        // returning; a sparse caller's sleep between log calls then starts
-        // from a warm line instead of a cold read-for-ownership miss.
-        uint32_t next_off = static_cast<uint32_t>(next_tail & (kWireShardBytes - 1u));
-        if (unlikely(next_off + kWireMaxRecord > kWireShardBytes)) next_off = 0;
-        __builtin_prefetch(ctx->data + next_off, 1, 3);
-        __builtin_prefetch(ctx->data + next_off + 64u, 1, 3);
-        __builtin_prefetch(ctx->data + next_off + 128u, 1, 3);
+        // Pull the next entry's line into this core with write intent; a
+        // compact record is one cache line for the common event shape.
+        uint32_t pf_off = next_off;
+        if (unlikely(pf_off + kWireMaxRecord > shard_bytes)) pf_off = 0;
+        __builtin_prefetch(data + pf_off, 1, 3);
         return true;
+    }
+
+    struct StagePackResult {
+        uint32_t used;
+        bool ok;
+    };
+
+    template <size_t I, class T, class... Ts>
+    PITLANE_INLINE static StagePackResult pack_stage_fast(uint8_t* p, uint32_t used, uint16_t& wide_mask,
+                                                   uint32_t fixed_total, StageArgT<T> v) noexcept {
+        using D = std::remove_cv_t<std::remove_reference_t<T>>;
+        if constexpr (std::is_same<D, LogLit>::value) {
+            (void)p; (void)used; (void)wide_mask; (void)fixed_total; (void)v;
+            return {used, true};
+        } else if constexpr (std::is_same<D, const char*>::value || std::is_same<D, char*>::value) {
+            const char* s = v ? v : "";
+            const uint32_t len = wire_cstr_len(s);
+            const uint64_t need = (len <= 254u ? 1ull : 3ull) + len + fixed_total;
+            if (unlikely(len > 65535u || need > kWireCompactCap || used > kWireCompactCap - need)) {
+                return {used, false};
+            }
+            if (len <= 254u) {
+                p[used++] = static_cast<uint8_t>(len);
+            } else {
+                p[used++] = 0xFFu;
+                const uint16_t l = static_cast<uint16_t>(len);
+                std::memcpy(p + used, &l, sizeof l);
+                used += 2u;
+            }
+            if (len) wire_copy_small(p + used, s, len);
+            return {used + len, true};
+        } else if constexpr (std::is_same<D, bool>::value) {
+            const int32_t x = v ? 1 : 0;
+            std::memcpy(p + used, &x, sizeof x);
+            return {used + 4u, true};
+        } else if constexpr (std::is_integral<D>::value && sizeof(D) <= 4) {
+            const uint32_t x = static_cast<uint32_t>(v);
+            std::memcpy(p + used, &x, sizeof x);
+            return {used + 4u, true};
+        } else if constexpr (std::is_integral<D>::value && std::is_signed<D>::value) {
+            const int64_t x = static_cast<int64_t>(v);
+            if (likely(x >= -2147483648ll && x <= 2147483647ll)) {
+                const int32_t y = static_cast<int32_t>(x);
+                std::memcpy(p + used, &y, sizeof y);
+                return {used + 4u, true};
+            }
+            std::memcpy(p + used, &x, sizeof x);
+            wide_mask |= static_cast<uint16_t>(1u << I);
+            return {used + 8u, true};
+        } else if constexpr (std::is_integral<D>::value) {
+            const uint64_t x = static_cast<uint64_t>(v);
+            if (likely(x <= 0xFFFFFFFFull)) {
+                const uint32_t y = static_cast<uint32_t>(x);
+                std::memcpy(p + used, &y, sizeof y);
+                return {used + 4u, true};
+            }
+            std::memcpy(p + used, &x, sizeof x);
+            wide_mask |= static_cast<uint16_t>(1u << I);
+            return {used + 8u, true};
+        } else if constexpr (std::is_floating_point<D>::value) {
+            const double x = static_cast<double>(v);
+            std::memcpy(p + used, &x, sizeof x);
+            return {used + 8u, true};
+        } else {
+            static_assert(sizeof(D) == 0, "unsupported wire type");
+            return {used, false};
+        }
+    }
+
+    template <class... Ts, std::size_t... I>
+    PITLANE_INLINE bool log_at_stage_fast_impl(int64_t ts, int level, uint8_t raw_tsc, uint16_t desc,
+                                               StageArgT<Ts>... xs, std::index_sequence<I...>) noexcept {
+        WireLogShardMeta* meta = g_wire_tls.meta;
+        uint64_t tail = g_wire_tls.tail;
+        uint32_t used = g_wire_tls.used;
+        const uint32_t shard_bytes = meta->shard_bytes;
+        uint32_t off = g_wire_tls.off;
+        uint8_t* data = g_wire_tls.data;
+        CompactLine* rec = reinterpret_cast<CompactLine*>(data + off);
+        const uint64_t seq = g_wire_tls.seq_next;
+        uint32_t lvl = static_cast<uint32_t>(level);
+        if (unlikely(level < 0)) lvl = 0u;
+        else if (unlikely(level > 3)) lvl = 3u;
+        const uint8_t flags = static_cast<uint8_t>(lvl | 4u | (raw_tsc != 0 ? 8u : 0u));
+#if defined(__SSE2__) && defined(__x86_64__)
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(&rec->ts_ns), _mm_set_epi64x(
+            static_cast<long long>(seq), static_cast<long long>(ts)));
+#else
+        rec->ts_ns = ts;
+        rec->seq = seq;
+#endif
+        rec->desc = desc;
+        rec->flags = flags;
+        rec->pad[2] = 0;
+        uint32_t fixed_total = 0;
+        ((fixed_total += wire_compact_arg_size<Ts>()), ...);
+        if (unlikely(fixed_total > kWireCompactCap)) {
+            note_drop(g_wire_tls.ctx, false);
+            return false;
+        }
+        uint16_t wide_mask = 0;
+        StagePackResult pr{0u, true};
+        ((pr = pack_stage_fast<I, std::tuple_element_t<I, std::tuple<Ts...>>, Ts...>(
+              rec->b, pr.used, wide_mask, fixed_total, xs)), ...);
+        if (unlikely(!pr.ok)) {
+            note_drop(g_wire_tls.ctx, false);
+            return false;
+        }
+        g_wire_tls.seq_next = seq + 1;
+        --g_wire_tls.seq_left;
+        rec->used = static_cast<uint16_t>(pr.used);
+        rec->pad[0] = static_cast<uint8_t>(wide_mask & 0xFFu);
+        rec->pad[1] = static_cast<uint8_t>((wide_mask >> 8) & 0xFFu);
+        const uint32_t size = wire_compact_entry_size(pr.used);
+        const uint64_t next_tail = tail + size;
+        wire_store_rel(&meta->tail, next_tail);
+        g_wire_tls.tail = next_tail;
+        g_wire_tls.used = used + size;
+        uint32_t next_off = off + size;
+        if (next_off == shard_bytes) next_off = 0;
+        g_wire_tls.off = next_off;
+        wire_store_rlx(&meta->published, wire_load_rlx(&meta->published) + 1);
+        if (unlikely((seq & 31u) == 0)) wire_store_rel(&meta->notify, next_tail);
+        uint32_t pf_off = next_off;
+        if (unlikely(pf_off + kWireMaxRecord > shard_bytes)) pf_off = 0;
+        __builtin_prefetch(data + pf_off, 1, 3);
+        return true;
+    }
+
+    template <class... Ts>
+    PITLANE_INLINE bool log_at_stage_fast(int64_t ts, int level, uint8_t raw_tsc, uint16_t desc,
+                                          StageArgT<Ts>... xs) noexcept {
+        return log_at_stage_fast_impl<Ts...>(ts, level, raw_tsc, desc, xs...,
+                                             std::index_sequence_for<Ts...>{});
+    }
+
+    template <class... Ts, std::size_t... I>
+    PITLANE_NOINLINE bool log_slow_stage_impl(WireLogThreadCtx* ctx, int64_t ts, int level, uint8_t raw,
+                                              const uint8_t* litbuf, std::index_sequence<I...>,
+                                              StageArgT<Ts>... xs) noexcept {
+        return log_slow(ctx, ts, level, raw, stage_restore_arg<I, Ts...>(litbuf, xs)...);
+    }
+
+    template <class... Ts>
+    PITLANE_NOINLINE bool log_slow_stage(WireLogThreadCtx* ctx, int64_t ts, int level, uint8_t raw,
+                                         StageArgT<Ts>... xs) noexcept {
+        return log_slow_stage_impl<Ts...>(ctx, ts, level, raw, g_wire_tls.slow_args,
+                                          std::index_sequence_for<Ts...>{}, xs...);
+    }
+
+    template <class... Ts>
+    PITLANE_NOINLINE bool log_attach_stage(int level, StageArgT<Ts>... xs) noexcept {
+        if (!wire_attach_ctx(this)) return false;
+        const uint8_t raw = g_wire_tls.use_tsc;
+        const int64_t ts = likely(raw != 0) ? wire_tsc_ticks() : wire_sys_realtime_ns();
+        return log_slow_stage<Ts...>(g_wire_tls.ctx, ts, level, raw, xs...);
+    }
+
+    struct FastPackState {
+        uint8_t* p;
+        uint32_t used;
+        bool ok;
+    };
+
+    template <std::size_t I>
+    PITLANE_INLINE static void pack_fast_rec(FastPackState&, uint32_t) noexcept {}
+
+    template <std::size_t I, class T, class... Ts>
+    PITLANE_INLINE static void pack_fast_rec(FastPackState& st, uint32_t fixed_total,
+                                             StageArgT<T> v, StageArgT<Ts>... rest) noexcept {
+        using D = std::remove_cv_t<std::remove_reference_t<T>>;
+        if constexpr (!std::is_same<D, LogLit>::value) {
+            if constexpr (std::is_same<D, const char*>::value || std::is_same<D, char*>::value) {
+                const char* s = v ? v : "";
+                uint64_t sbytes = 0;
+                const uint32_t len = wire_short_str(s, sbytes);
+                const uint64_t need = 1ull + len + fixed_total;
+                if (unlikely(len > 254u || need > kWireCompactCap ||
+                             st.used > kWireCompactCap - need ||
+                             st.used + 9u > kWireCompactCap)) {
+                    st.ok = false;
+                } else {
+                    uint8_t* d = st.p + st.used;
+                    d[0] = static_cast<uint8_t>(len);
+                    std::memcpy(d + 1u, &sbytes, sizeof sbytes);
+                    st.used += 1u + len;
+                }
+            } else if constexpr (std::is_same<D, bool>::value) {
+                const int32_t x = v ? 1 : 0;
+                std::memcpy(st.p + st.used, &x, sizeof x);
+                st.used += 4u;
+            } else if constexpr (std::is_integral<D>::value && sizeof(D) <= 4) {
+                const uint32_t x = static_cast<uint32_t>(v);
+                std::memcpy(st.p + st.used, &x, sizeof x);
+                st.used += 4u;
+            } else if constexpr (std::is_integral<D>::value && std::is_signed<D>::value) {
+                const int64_t x = static_cast<int64_t>(v);
+                if (unlikely(x < -2147483648ll || x > 2147483647ll)) {
+                    st.ok = false;
+                } else {
+                    const int32_t y = static_cast<int32_t>(x);
+                    std::memcpy(st.p + st.used, &y, sizeof y);
+                    st.used += 4u;
+                }
+            } else if constexpr (std::is_integral<D>::value) {
+                const uint64_t x = static_cast<uint64_t>(v);
+                if (unlikely(x > 0xFFFFFFFFull)) {
+                    st.ok = false;
+                } else {
+                    const uint32_t y = static_cast<uint32_t>(x);
+                    std::memcpy(st.p + st.used, &y, sizeof y);
+                    st.used += 4u;
+                }
+            } else if constexpr (std::is_floating_point<D>::value) {
+                const double x = static_cast<double>(v);
+                std::memcpy(st.p + st.used, &x, sizeof x);
+                st.used += 8u;
+            } else {
+                static_assert(sizeof(D) == 0, "unsupported wire type");
+                st.ok = false;
+            }
+        }
+        if constexpr (sizeof...(Ts) > 0) {
+            pack_fast_rec<I + 1, Ts...>(st, fixed_total, rest...);
+        }
+    }
+
+    template <class... Ts, std::size_t... I>
+    PITLANE_HOT PITLANE_NOINLINE static bool log_known_leaf_impl(uint32_t lvl_desc,
+                                                               std::index_sequence<I...>,
+                                                               StageArgT<Ts>... xs) noexcept {
+        const uint8_t lvl = static_cast<uint8_t>(lvl_desc);
+        const uint16_t desc = static_cast<uint16_t>(lvl_desc >> 8u);
+        uint8_t* data = g_wire_tls.data;
+        const uint32_t off = g_wire_tls.off;
+        __builtin_prefetch(data + off, 1, 3);
+        __builtin_prefetch(data + off + 64u, 1, 3);
+        const int64_t ts = static_cast<int64_t>(wire_tsc_ticks());
+        WireLogShardMeta* meta = g_wire_tls.meta;
+        const uint32_t shard_bytes = meta->shard_bytes;
+        const uint32_t seq_left = g_wire_tls.seq_left;
+        const uint32_t used = g_wire_tls.used;
+        if (unlikely((seq_left == 0) |
+                     (used + kWireMaxRecord > shard_bytes) |
+                     (off + kWireMaxRecord > shard_bytes))) {
+            return false;
+        }
+        const uint64_t tail = g_wire_tls.tail;
+        CompactLine* rec = reinterpret_cast<CompactLine*>(data + off);
+        const uint64_t seq = g_wire_tls.seq_next;
+        const uint8_t flags = static_cast<uint8_t>(lvl | 12u);
+#if defined(__SSE2__) && defined(__x86_64__)
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(&rec->ts_ns), _mm_set_epi64x(
+            static_cast<long long>(seq), static_cast<long long>(ts)));
+#else
+        rec->ts_ns = ts;
+        rec->seq = seq;
+#endif
+        uint32_t fixed_total = 0;
+        ((fixed_total += wire_compact_arg_size<Ts>()), ...);
+        if (unlikely(fixed_total > kWireCompactCap)) return false;
+        FastPackState st{rec->b, 0u, true};
+        pack_fast_rec<0, Ts...>(st, fixed_total, xs...);
+        if (unlikely(!st.ok)) return false;
+        const uint64_t hdr = static_cast<uint64_t>(st.used) |
+                             (static_cast<uint64_t>(desc) << 16) |
+                             (static_cast<uint64_t>(flags) << 32);
+        std::memcpy(reinterpret_cast<uint8_t*>(rec) + 16, &hdr, sizeof hdr);
+        g_wire_tls.seq_next = seq + 1;
+        --g_wire_tls.seq_left;
+        const uint32_t size = wire_compact_entry_size(st.used);
+        const uint64_t next_tail = tail + size;
+        wire_store_rel(&meta->tail, next_tail);
+        g_wire_tls.tail = next_tail;
+        g_wire_tls.used = used + size;
+        uint32_t next_off = off + size;
+        if (next_off == shard_bytes) next_off = 0;
+        g_wire_tls.off = next_off;
+        wire_store_rlx(&meta->published, wire_load_rlx(&meta->published) + 1);
+        if (unlikely((seq & 31u) == 0)) wire_store_rel(&meta->notify, next_tail);
+        uint32_t pf_off = next_off;
+        if (unlikely(pf_off + kWireMaxRecord > shard_bytes)) pf_off = 0;
+        __builtin_prefetch(data + pf_off, 1, 3);
+        if (unlikely(__atomic_load_n(&meta->sleeping, __ATOMIC_SEQ_CST) != 0)) {
+            __atomic_store_n(&meta->sleeping, 0, __ATOMIC_RELAXED);
+            wire_notify(g_wire_tls.ctx->owner);
+        }
+        return true;
+    }
+
+    template <class... Ts>
+    PITLANE_INLINE static bool log_known_leaf(uint32_t lvl_desc, StageArgT<Ts>... xs) noexcept {
+        return log_known_leaf_impl<Ts...>(lvl_desc, std::index_sequence_for<Ts...>{}, xs...);
+    }
+
+    template <class... Ts>
+    PITLANE_HOT PITLANE_NOINLINE bool log_enabled_stage(int level, uint64_t sig, StageArgT<Ts>... xs) noexcept {
+        if (unlikely(!hot_)) return false;
+        if (unlikely(g_wire_tls.gen != gen_)) {
+            return log_attach_stage<Ts...>(level, xs...);
+        }
+        bool slow = level <= 1 || g_wire_tls.shared_shard != 0;
+        uint16_t desc = 0;
+        if (likely(sig != 0)) {
+            const bool cache_ok = (g_wire_tls.shared_shard == 0) & (g_wire_tls.use_tsc != 0);
+            if (likely(cache_ok && g_wire_tls.desc_sig == sig)) {
+                desc = g_wire_tls.desc_id;
+            } else {
+                const WireLitCallEntry* base = &g_wire_tls.lit_call[wire_call_slot(sig) * 2u];
+                if (likely(base[0].sig == sig)) {
+                    desc = base[0].desc;
+                    if (cache_ok) {
+                        g_wire_tls.desc_sig = sig;
+                        g_wire_tls.desc_id = desc;
+                    }
+                } else if (likely(base[1].sig == sig)) {
+                    desc = base[1].desc;
+                    if (cache_ok) {
+                        g_wire_tls.desc_sig = sig;
+                        g_wire_tls.desc_id = desc;
+                    }
+                } else {
+                    slow = true;
+                }
+            }
+        } else {
+            slow = true;
+        }
+        const uint8_t raw = g_wire_tls.use_tsc;
+        const int64_t ts = likely(raw != 0) ? wire_tsc_ticks() : wire_sys_realtime_ns();
+        if (unlikely(slow)) {
+            return log_slow_stage<Ts...>(g_wire_tls.ctx, ts, level, raw, xs...);
+        }
+        WireLogShardMeta* meta = g_wire_tls.meta;
+        const uint32_t shard_bytes = meta->shard_bytes;
+        if (unlikely(g_wire_tls.seq_left == 0 ||
+                     __atomic_load_n(&meta->sleeping, __ATOMIC_SEQ_CST) != 0 ||
+                     g_wire_tls.used + kWireMaxRecord > shard_bytes ||
+                     g_wire_tls.off + kWireMaxRecord > shard_bytes)) {
+            return log_slow_stage<Ts...>(g_wire_tls.ctx, ts, level, raw, xs...);
+        }
+        return log_at_stage_fast<Ts...>(ts, level, raw, desc, xs...);
     }
 
     // Slow/priority lanes are rare: build a stack record, pay CRC32C here so
@@ -836,24 +1839,183 @@ private:
     // the multi-producer or reserved-lane path. Kept out of line so the normal
     // hot path has no stack record, canary, or slow-path register pressure.
     template <class... Ts>
+    PITLANE_NOINLINE bool log_slow_t(WireLogThreadCtx* ctx, int64_t ts, int level, uint8_t raw_tsc,
+                                     const std::tuple<Ts...>* args) noexcept {
+        return std::apply([&](const Ts&... xs) { return log_slow(ctx, ts, level, raw_tsc, xs...); }, *args);
+    }
+
+    template <class... Ts>
+    PITLANE_NOINLINE bool log_slow_dispatch(WireLogThreadCtx* ctx, int64_t ts, int level, uint8_t raw_tsc,
+                                            Ts... xs) noexcept {
+        using Tup = std::tuple<Ts...>;
+        static_assert(sizeof(Tup) <= sizeof(g_wire_tls.slow_args), "slow log arguments exceed TLS staging area");
+        Tup* tup = ::new (static_cast<void*>(g_wire_tls.slow_args)) Tup(xs...);
+        return log_slow_t(ctx, ts, level, raw_tsc, tup);
+    }
+
+    template <class... Ts>
     PITLANE_NOINLINE bool log_slow(WireLogThreadCtx* ctx, int64_t ts, int level, uint8_t raw_tsc, Ts... xs) noexcept {
+        wire_sync_tls_to_ctx(ctx);
+        struct SyncBack {
+            WireLogThreadCtx* c;
+            ~SyncBack() noexcept { wire_sync_ctx_to_tls(c); }
+        } sync_back{ctx};
         const uint8_t lvl = static_cast<uint8_t>(level < 0 ? 0 : (level > 255 ? 255 : level));
-        PackedLine rec;
-        WirePacker pk{rec.b, 0, 0, 1, 0};
-        (pack_arg<true>(pk, ctx, xs), ...);
-        if (unlikely(!pk.ok)) {
-            note_drop(ctx, level <= 1);
+        if (level <= 1 || ctx->shared_shard != 0) {
+            // High-priority and overflow lanes keep the tagged legacy payload,
+            // because their consumers are multi-producer and need the stamp.
+            PackedLine rec;
+            WirePacker pk{rec.b, 0, 0, 1, 0};
+            (pack_arg<true>(pk, ctx, xs), ...);
+            if (unlikely(!pk.ok)) {
+                note_drop(ctx, level <= 1);
+                return false;
+            }
+            rec.ts_ns = ts;
+            rec.tid = ctx->tid;
+            const uint32_t word = pk.used | (static_cast<uint32_t>(pk.nargs) << 16) |
+                                  (static_cast<uint32_t>((lvl & 3u) | 4u | (raw_tsc != 0 ? 8u : 0u)) << 24);
+            std::memcpy(&rec.used, &word, sizeof word);
+            if (unlikely(ctx->seq_next >= ctx->seq_end)) refill_seq(ctx);
+            rec.seq = ctx->seq_next++;
+            rec.checksum = wire_record_crc(&rec);
+            return wire_enqueue_slow(this, ctx, rec, level <= 1);
+        }
+        // Normal exclusive lane: resolve call-site literals, register/reuse a
+        // persistent descriptor, then write raw scalar bytes into a compact
+        // record. A call site is cached in TLS so subsequent calls take the
+        // inline fast path with zero literal work.
+        constexpr int kLits = static_cast<int>((0 + ... + (wire_is_loglit<Ts>() ? 1 : 0)));
+        constexpr int kArgs = static_cast<int>(sizeof...(Ts));
+        uint8_t kinds[kWireDescMaxArgs]{};
+        uint16_t lits[kWireDescMaxLits]{};
+        uint32_t nargs = 0;
+        uint32_t nlits = 0;
+        bool cacheable = true;
+        bool too_many = false;
+        auto classify = [&](const auto& v) {
+            using D = std::remove_cv_t<std::remove_reference_t<decltype(v)>>;
+            if (nargs >= kWireDescMaxArgs) {
+                too_many = true;
+                return;
+            }
+            if constexpr (std::is_same<D, LogLit>::value) {
+                const uint32_t vlen = v.p ? static_cast<uint32_t>(std::strlen(v.p)) : 0u;
+                if (v.hash != 0 && vlen <= kWireLitMaxLen) {
+                    const uint16_t ref = resolve_lit_ref_slow(ctx, v.p, vlen, v.hash);
+                    if (ref != kWireLitInline) {
+                        if (nlits >= kWireDescMaxLits) {
+                            too_many = true;
+                            return;
+                        }
+                        kinds[nargs] = kWireKindLit;
+                        const uint16_t id = static_cast<uint16_t>(((ref & 0x03u) << 8) | (ref >> 8));
+                        lits[nlits++] = id;
+                        ++nargs;
+                        return;
+                    }
+                }
+                cacheable = false;
+                kinds[nargs++] = kWireKindStr;
+            } else {
+                kinds[nargs++] = wire_compact_kind<D>();
+            }
+        };
+        (classify(xs), ...);
+        uint64_t sig = kWireCallSigSeed;
+        ((sig = wire_sig_mix(sig, xs)), ...);
+        if (sig == 0) sig = 1;
+        uint16_t desc = 0xFFFFu;
+        if (!too_many) desc = register_desc_slow(ctx, sig, static_cast<uint8_t>(nargs), kinds, lits);
+        if (desc != 0xFFFFu) {
+            if (cacheable && g_wire_tls.shared_shard == 0 && g_wire_tls.use_tsc != 0 &&
+                kArgs <= static_cast<int>(kWireDescMaxArgs) &&
+                kLits <= static_cast<int>(kWireDescMaxLits)) {
+                WireLitCallEntry* base = &g_wire_tls.lit_call[wire_call_slot(sig) * 2u];
+                WireLitCallEntry* dst = nullptr;
+                if (base[0].sig == sig) dst = &base[0];
+                else if (base[0].sig == 0) dst = &base[0];
+                else if (base[1].sig == sig) dst = &base[1];
+                else if (base[1].sig == 0) dst = &base[1];
+                else dst = &base[0];
+                dst->desc = desc;
+                dst->sig = sig;
+                g_wire_tls.desc_sig = sig;
+                g_wire_tls.desc_id = desc;
+            }
+            CompactLine rec;
+            WireCompactPacker pk{rec.b, 0, 1, 0};
+            uint32_t arg_idx = 0;
+            uint16_t wide_mask = 0;
+            auto pack = [&](const auto& v) {
+                using D = std::remove_cv_t<std::remove_reference_t<decltype(v)>>;
+                if (arg_idx >= nargs) {
+                    ++arg_idx;
+                    return;
+                }
+                if constexpr (std::is_same<D, LogLit>::value) {
+                    if (kinds[arg_idx] != kWireKindLit) {
+                        const char* s = v.p ? v.p : "";
+                        pk.append_str_checked(s, static_cast<uint32_t>(std::strlen(s)));
+                    }
+                } else if constexpr (std::is_same<D, const char*>::value || std::is_same<D, char*>::value) {
+                    const char* s = v ? v : "";
+                    pk.append_str_checked(s, static_cast<uint32_t>(std::strlen(s)));
+                } else if constexpr (std::is_same<D, bool>::value) {
+                    const int32_t x = v ? 1 : 0;
+                    pk.append_raw_checked(&x, sizeof x);
+                } else if constexpr (std::is_integral<D>::value && std::is_signed<D>::value && sizeof(D) <= 4) {
+                    const int32_t x = static_cast<int32_t>(v);
+                    pk.append_raw_checked(&x, sizeof x);
+                } else if constexpr (std::is_integral<D>::value && std::is_unsigned<D>::value && sizeof(D) <= 4) {
+                    const uint32_t x = static_cast<uint32_t>(v);
+                    pk.append_raw_checked(&x, sizeof x);
+                } else if constexpr (std::is_integral<D>::value && std::is_signed<D>::value) {
+                    const int64_t x = static_cast<int64_t>(v);
+                    if (pk.append_i64_compact_checked(x)) wide_mask |= static_cast<uint16_t>(1u << arg_idx);
+                } else if constexpr (std::is_integral<D>::value && std::is_unsigned<D>::value) {
+                    const uint64_t x = static_cast<uint64_t>(v);
+                    if (pk.append_u64_compact_checked(x)) wide_mask |= static_cast<uint16_t>(1u << arg_idx);
+                } else if constexpr (std::is_floating_point<D>::value) {
+                    const double x = static_cast<double>(v);
+                    pk.append_raw_checked(&x, sizeof x);
+                }
+                ++arg_idx;
+            };
+            (pack(xs), ...);
+            if (unlikely(!pk.ok)) {
+                note_drop(ctx, false);
+                return false;
+            }
+            rec.ts_ns = ts;
+            rec.used = static_cast<uint16_t>(pk.used);
+            rec.desc = desc;
+            rec.flags = static_cast<uint8_t>((lvl & 3u) | 4u | (raw_tsc != 0 ? 8u : 0u));
+            rec.pad[0] = static_cast<uint8_t>(wide_mask & 0xFFu);
+            rec.pad[1] = static_cast<uint8_t>((wide_mask >> 8) & 0xFFu);
+            rec.pad[2] = 0;
+            if (unlikely(ctx->seq_next >= ctx->seq_end)) refill_seq(ctx);
+            rec.seq = ctx->seq_next++;
+            return wire_enqueue_compact_slow(this, ctx, rec, pk.used);
+        }
+        // Fallback for unusual call sites (>16 args, >12 literals or a full
+        // descriptor table): tagged payload in the compact record.
+        PackedLine tmp;
+        WirePacker lpk{tmp.b, 0, 0, 1, 0};
+        (pack_arg<true>(lpk, ctx, xs), ...);
+        if (unlikely(!lpk.ok)) {
+            note_drop(ctx, false);
             return false;
         }
+        CompactLine rec;
+        std::memcpy(rec.b, tmp.b, lpk.used);
         rec.ts_ns = ts;
-        rec.tid = ctx->tid;
-        const uint32_t word = pk.used | (static_cast<uint32_t>(pk.nargs) << 16) |
-                              (static_cast<uint32_t>((lvl & 3u) | 4u | (raw_tsc != 0 ? 8u : 0u)) << 24);
-        std::memcpy(&rec.used, &word, sizeof word);
+        rec.used = static_cast<uint16_t>(lpk.used);
+        rec.desc = static_cast<uint16_t>(lpk.nargs);
+        rec.flags = static_cast<uint8_t>((lvl & 3u) | 4u | 16u | (raw_tsc != 0 ? 8u : 0u));
         if (unlikely(ctx->seq_next >= ctx->seq_end)) refill_seq(ctx);
         rec.seq = ctx->seq_next++;
-        rec.checksum = wire_record_crc(&rec);
-        return wire_enqueue_slow(this, ctx, rec, level <= 1);
+        return wire_enqueue_compact_slow(this, ctx, rec, lpk.used);
     }
 
     template <class T>
@@ -911,9 +2073,10 @@ private:
             if constexpr (!Slow) {
                 pk.ok = 0;
             } else {
-                const uint16_t ref = resolve_lit_ref_slow(ctx, v.p, v.len, v.hash);
+                const uint32_t vlen = v.p ? static_cast<uint32_t>(std::strlen(v.p)) : 0u;
+                const uint16_t ref = resolve_lit_ref_slow(ctx, v.p, vlen, v.hash);
                 if (ref != kWireLitInline) pk.append_ref(ref);
-                else pk.append_str(v.p ? v.p : "", v.len);
+                else pk.append_str(v.p ? v.p : "", vlen);
             }
         } else if constexpr (std::is_same<D, const char*>::value || std::is_same<D, char*>::value) {
             const char* s = v ? v : "";
@@ -949,6 +2112,8 @@ private:
     static PITLANE_NOINLINE uint16_t resolve_lit_ref_slow(WireLogThreadCtx* ctx, const char* p, uint32_t len,
                                                           uint64_t hash) noexcept;
     static uint16_t register_lit_ref(WireLogThreadCtx* ctx, LogLit s) noexcept;
+    static PITLANE_NOINLINE uint16_t register_desc_slow(WireLogThreadCtx* ctx, uint64_t sig, uint8_t nargs,
+                                                        const uint8_t* kinds, const uint16_t* lit_ids) noexcept;
     static PITLANE_NOINLINE void note_drop(WireLogThreadCtx* ctx, bool high) noexcept;
     static PITLANE_NOINLINE void refill_seq(WireLogThreadCtx* ctx) noexcept;
 
@@ -956,6 +2121,7 @@ private:
     uint64_t gen_{0};
     WireLogImpl* impl_{nullptr};
     WireLogHot* hot_{nullptr};
+    uint8_t count_filtered_{0};
 };
 
 }  // namespace pitlane

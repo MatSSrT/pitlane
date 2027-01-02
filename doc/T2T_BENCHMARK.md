@@ -111,21 +111,22 @@ to the history table below.
 
 | Scenario | Runs × batches × samples | p50 (ns) | p90 (ns) | p99 (ns) | p999 (ns) | raw p999 (ns) | max (ns) | stalls (median) | Result |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `t2t` | 5 × 5 × 2000 | 309 | 522 | 1325 | 2192 | 118338 | 2384 | 62 | PASS (relax gate) |
+| `t2t` | 5 × 5 × 2000 | 340 | 684 | 1766 | 2651 | 186980 | 2751 | 118 | PASS (relax gate) |
 
 All five independent runs passed the relax gates (50 ms / 100 ms); per-run p99
-was 1469 / 1463 / 1325 / 1305 / 1300 ns, all five runs at or below 2 µs, with a
-median p99 of 1325 ns. The T2T path itself is unchanged from the slot-layout
-round (large quote slots keep the publish word, hot body prefix and probe
-timestamp on one line; small intent slots keep body and publish word together;
-producers write-prefetch the next slot's second line; OMS does duplicate
-check/insert/lookup/remove in one hash probe; tag generation avoids localtime
-and modulo division; the cash budget skips division when the multiplier is
-one). This round re-measured on the same shared host after the tickcol, EMA,
-order-book and log-ring cache-line work: p50 335→309 ns, p99 1880→1325 ns,
-p999 2617→2192 ns, with all runs below 2 µs; host preemption still pushes
-`raw_p999` to 118 µs (`max` 2384 ns). On a dedicated host rerun with the strict
-build as follows:
+was 1698 / 1766 / 1769 / 1934 / 1759 ns, all five runs at or below 2 µs, with a
+median p99 of 1766 ns. The T2T path itself is unchanged: the large quote slots
+keep the publish word, hot body prefix and probe timestamp on one line; small
+intent slots keep body and publish word together; producers write-prefetch the
+next slot's second line; OMS does duplicate check/insert/lookup/remove in one
+hash probe; tag generation avoids localtime and modulo division; the cash
+budget skips division when the multiplier is one. This round re-measured on the
+same shared host after the logging module's non-core design adjustments
+(compact descriptor-backed records, per-thread TLS fast path, chunked page
+warm-up and filtered backend draining; log persistence remains outside the T2T
+span): p50 340 ns, p90 684 ns, p99 1766 ns, p999 2651 ns, with host preemption
+pushing `raw_p999` to 187 µs (`max` 2751 ns). On a dedicated host rerun with
+the strict build as follows:
 
 ## 5. Standard-protocol history
 
@@ -145,3 +146,4 @@ Re-run `t2t` after every hot-path adjustment and append here.
 | 2027-01-01 | `t2t` idle-host rerun after clearing residual processes (5×5×2000, 10000 warmup, relax gate) | 379 ns | 1995 ns | 2989 ns | median stalls 131, `raw_p999` 231783 ns; per-run p99 2216/1832/2136/1995/1981 ns, 4/5 runs ≤ 2 µs and median under 2 µs; shared-VM host scheduling tail remains, baseline JSON refreshed |
 | 2027-01-01 | `t2t` slot cache-line layout + second-line write prefetch + single-probe OMS/cash fast path (5×5×2000, 10000 warmup, relax gate) | 336 ns | 1817 ns | 2592 ns | median stalls 101, `raw_p999` 147221 ns; per-run p99 1730/2155/1689/1817/1838 ns, 4/5 runs ≤ 2 µs; large quote slots place publish word, hot body prefix and probe timestamp on one line while small slots keep body and publish word together, producers write-prefetch the next slot's second line, OMS does duplicate check/insert/lookup/remove in one probe, tag generation avoids localtime and modulo division, cash budget skips division when multiplier is one; p50 379→336 ns, p99 1995→1817 ns, p999 2989→2592 ns |
 | 2027-01-02 | `t2t` re-measurement after tickcol/order-book optimization (5×5×2000, 10000 warmup, relax gate) | 335 ns | 1880 ns | 2617 ns | median stalls 119, `raw_p999` 186886 ns; per-run p99 2003/1880/1900/1801/1873 ns, 4/5 runs ≤ 2 µs; T2T path unchanged, values within shared-host jitter; baseline JSON refreshed |
+| 2027-01-02 | `t2t` re-measurement after logging module design adjustment (5×5×2000, 10000 warmup, relax gate) | 340 ns | 1766 ns | 2651 ns | median stalls 118, `raw_p999` 186980 ns; per-run p99 1698/1766/1769/1934/1759 ns, 5/5 runs ≤ 2 µs; T2T path unchanged, values within shared-host jitter; baseline JSON refreshed |
