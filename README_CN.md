@@ -304,6 +304,24 @@ cmake --build build -j --target pitlane_book_bench
 python3 scripts/book_bench.py --build build --runs 5
 ```
 
+### 日志模块基准
+
+日志基准采用仓库外独立基准工程（当前 `/root/logbench`），用于在同一负载、主机与驱动脚本下与外部日志库对照：独立工程包含第三方源码副本、适配器与完整对照报告，避免将第三方代码并入核心仓库；仓库内保留测试机制、场景定义、统计口径、复现命令与 pitlane 侧基线，详见 [doc/LOG_BENCHMARK_CN.md](doc/LOG_BENCHMARK_CN.md)。基准覆盖 `latency_burst`、`latency_single`、`disabled` 与 `throughput` 四类场景（1/4 线程、统一 `order_accept` 六字段模板、`-O3 -DNDEBUG -march=native`、5 轮中位数），延迟只计 `log()` 调用，吞吐统计生产者、后台排空、CPU、峰值 RSS、输出字节与丢弃计数。
+
+| 日志基准（2027-01-02，5 轮中位数） | pitlane `WireLog` |
+| --- | --- |
+| `latency_burst` 1T / 4T（mean / p50 / p99，ns） | 82.3 / 73.7 / 152.6；83.1 / 69.0 / 178.7 |
+| `latency_single` 1T / 4T（mean / p50 / p99，ns） | 166.0 / 89.0 / 806.8；174.7 / 141.1 / 549.0 |
+| `disabled`（mean / p50 / p99，ns） | 0.689 / 0.652 / 0.677 |
+| `throughput` 1T / 4T（total ms / producer ms / rec/s / RSS KB） | 122.9 / 24.4 / 8.14M / 58,832；468.0 / 53.8 / 8.55M / 218,556 |
+
+```bash
+cd /root/logbench
+cmake --build build/pitlane -j8 --target pitlane
+cmake --build build/bench -j8 --target bench_pitlane
+python3 run_bench.py --rounds 5
+```
+
 ### 行情列式数据层（tickcol）
 
 `tickcol/` 提供可选的行情列式数据层（详见 [doc/TICKCOL_CN.md](doc/TICKCOL_CN.md)）：自描述 zstd 块压缩列存（`TickStoreWriter/Reader`，按市场/标的/频率分区、追加版本、列投影与时间范围跳块、payload 哈希/损坏/截断 fail-closed、块前缀单次读与整块 payload 缓冲复用）、64 字节对齐的 `TickFrame`/`TickFrameView` 与无锁发布前缀 `TickEngine`、库内算子（`tickcol_bars`、`tickcol_sma`、`tickcol_ema`、`tickcol_quote_stats`）、标准化特征张量（`TickFeatureBuilder`/`TickTensor`，可写 `.npy`，支持复用 scratch）、mmap 原始行情严格原始时间戳零拷贝转码（`I64x8`/`I32x6`，并可通过 `TickRawDecoderTable` 注册自定义交易所布局）以及基于既有 `ReplicaLog` 的 `TickReplicaSet` 异步/半同步复制语义。`PITLANE_ENABLE_TICKCOL`（默认 ON）创建携带 zstd `dl` 依赖的 `pitlane_tickcol` 接口目标；核心 `pitlane` 不再链接 `dl`，`-DPITLANE_ENABLE_TICKCOL=OFF` 可在不构建该模块时编译核心/交易项目。`tickcol/catalog.hpp` 提供不可变数据集快照清单（内容/前缀/schema 摘要、父快照来源、原子保存加载、完整性校验、增删改差异与按钉住版本/时间范围的快照隔离读取）。`pitlane-trading/tickcol_research.hpp` 提供可选的 `TickResearchPipeline`（`DepthSnap`/`RawFrame` 转 canonical quote、写引擎/列存、bars/盘口统计/特征张量），由 `trading_tickcol_research` 覆盖。`pitlane_tickcol_bench` 使用固定 `equity_mbo_v1` 投影行情（或 `--raw-file`）验证 1 写:2 查混合负载、zstd 列存读/投影/范围与原始转码；`scripts/tickcol_bench.py` 记录并发布前校验 [doc/benchmarks/tickcol_baseline.json](doc/benchmarks/tickcol_baseline.json)。当前包含 CPU 内核与连续张量/`.npy` 输出；CUDA/GDRCopy 运行时作为独立可选目标面向 GPU 主机。

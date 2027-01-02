@@ -263,6 +263,24 @@ cmake --build build -j --target pitlane_book_bench
 python3 scripts/book_bench.py --build build --runs 5
 ```
 
+### Logging benchmark
+
+The logging benchmark uses a standalone workspace outside the repository (currently `/root/logbench`) to compare against external logging libraries under the same workload, host, and driver script. The standalone project contains third-party source copies, adapters, and the full comparison report so that third-party code is not vendored into the core repository; the repository keeps the mechanism, scenario definitions, statistics, reproduction commands, and pitlane-side baseline in [doc/LOG_BENCHMARK.md](doc/LOG_BENCHMARK.md). It covers `latency_burst`, `latency_single`, `disabled`, and `throughput` (1/4 threads, one six-field `order_accept` template, `-O3 -DNDEBUG -march=native`, five-round medians); latency measures only the `log()` call, while throughput records producer time, backend drain, CPU, peak RSS, output bytes, and drops.
+
+| Log benchmark (2027-01-02, 5-round medians) | pitlane `WireLog` |
+| --- | --- |
+| `latency_burst` 1T / 4T (mean / p50 / p99, ns) | 82.3 / 73.7 / 152.6; 83.1 / 69.0 / 178.7 |
+| `latency_single` 1T / 4T (mean / p50 / p99, ns) | 166.0 / 89.0 / 806.8; 174.7 / 141.1 / 549.0 |
+| `disabled` (mean / p50 / p99, ns) | 0.689 / 0.652 / 0.677 |
+| `throughput` 1T / 4T (total ms / producer ms / rec/s / RSS KB) | 122.9 / 24.4 / 8.14M / 58,832; 468.0 / 53.8 / 8.55M / 218,556 |
+
+```bash
+cd /root/logbench
+cmake --build build/pitlane -j8 --target pitlane
+cmake --build build/bench -j8 --target bench_pitlane
+python3 run_bench.py --rounds 5
+```
+
 ### Columnar market-data layer (tickcol)
 
 `tickcol/` provides the optional columnar market-data layer outlined in [doc/TICKCOL.md](doc/TICKCOL.md): a self-describing zstd-block columnar file store (`TickStoreWriter/Reader`) with per market/instrument/frequency partition paths, append versions, column projection, time-range block skipping and fail-closed payload hash/corruption checks; 64-byte-aligned `TickFrame`/`TickFrameView` and a lock-free published-prefix `TickEngine`; in-library operators (`tickcol_bars`, `tickcol_sma`, `tickcol_ema`, `tickcol_quote_stats`); standardized feature tensors (`TickFeatureBuilder`/`TickTensor`, `.npy` export, reusable build scratch); memory-mapped raw quote transcode with strict exchange timestamps, zero-copy column writes (`I64x8`/`I32x6`) and custom venue layouts via `TickRawDecoderTable`; and `TickReplicaSet` async/semi-sync row-log replication over the existing `ReplicaLog`. `PITLANE_ENABLE_TICKCOL` (default ON) creates the `pitlane_tickcol` interface target that carries the zstd `dl` dependency; core `pitlane` no longer links `dl`, and `-DPITLANE_ENABLE_TICKCOL=OFF` builds core/trading without the module. `tickcol/catalog.hpp` adds immutable dataset snapshot manifests (content/prefix/schema digests, parent lineage, atomic save/load, integrity verification, add/remove/change diff and snapshot-isolated reads at the pinned version/time range). `pitlane-trading/tickcol_research.hpp` provides the optional `TickResearchPipeline` bridge (`DepthSnap`/`RawFrame` to canonical quotes, engine/store append, bars/stats/features) covered by `trading_tickcol_research`. `pitlane_tickcol_bench` validates it on quotes projected from the fixed `equity_mbo_v1` profile (or `--raw-file`) with a 1:2 mixed write/query load, zstd store roundtrip/projection/range and raw pump; `scripts/tickcol_bench.py` records/gates [doc/benchmarks/tickcol_baseline.json](doc/benchmarks/tickcol_baseline.json). CPU kernels and contiguous tensor/`.npy` outputs are included; CUDA/GDRCopy runtime support is a separate optional target for GPU hosts.
